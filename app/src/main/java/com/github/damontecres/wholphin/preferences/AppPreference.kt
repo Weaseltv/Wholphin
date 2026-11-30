@@ -1107,18 +1107,6 @@ val kidHiddenPreferences: Set<AppPreference<*, *>> =
         AppPreference.UpdateUrl,
     )
 
-/**
- * WeaselPlex offers only its own theme for now (owner, 2026-11-30: new themes will come later). The other themes stay
- * in the code; a profile that picked one before shows WeaselPlex (`AppShell.onPreferences`).
- */
-val WEASELPLEX_ONLY_THEME = BuildConfig.FLAVOR == "weaselfin"
-
-/**
- * Hidden from WeaselPlex Settings (owner, 2026-11-30), not deleted: Customize home page, Customize Navigation Drawer
- * Items and Requests connection. Nothing else opens them, so members can't reach them.
- */
-private val HIDE_OWNER_REMOVED_ROWS = BuildConfig.FLAVOR == "weaselfin"
-
 val basicPreferences =
     listOfNotNull(
         // Help sits at the top, before Interface; the user guide is its first row
