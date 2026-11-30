@@ -168,6 +168,7 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         val grid = listView as? VerticalGridView ?: return
         grid.clipChildren = false
         grid.clipToPadding = false
+        SettingsLook.clipToOwnBounds(grid)
         val horizontal = view.context.dp(page.listHorizontalPaddingDp)
         val vertical = view.context.dp(SettingsLook.LIST_EDGE_DP)
         grid.setPadding(horizontal, vertical, horizontal, vertical)

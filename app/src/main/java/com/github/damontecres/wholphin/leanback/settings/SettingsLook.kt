@@ -7,6 +7,7 @@ import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
@@ -278,6 +279,18 @@ internal object SettingsLook {
 
     /** The old `DialogListEdge`: vertical room for the first and last rows' focus border and glow */
     const val LIST_EDGE_DP = 20
+
+    /**
+     * Keeps a settings list's rows inside the list (owner, 2026-11-30: Application Theme's choices scrolled up over
+     * the panel title). The list lets its rows draw past their own edges for the focused row's glow, and its parents
+     * don't clip it, so a row scrolled off the top would draw over the heading. The glow still fits: the list's
+     * padding ([LIST_EDGE_DP] and the side padding) is wider than [ROW_GLOW_DP].
+     */
+    fun clipToOwnBounds(list: View) {
+        list.addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
+            view.clipBounds = Rect(0, 0, right - left, bottom - top)
+        }
+    }
 }
 
 /**

@@ -35,7 +35,9 @@ import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.homeMediaAppearanceView
 import com.github.damontecres.wholphin.leanback.theme.libraryAccent
 import com.github.damontecres.wholphin.leanback.theme.navigationSectionAccent
+import com.github.damontecres.wholphin.preferences.AppThemeColors
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.preferences.WEASELPLEX_ONLY_THEME
 import com.github.damontecres.wholphin.services.BackdropResult
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.HomeSettingsService
@@ -309,7 +311,7 @@ internal class AppShell(
         val first = preferences == null
         preferences = prefs
         val app = prefs.appPreferences
-        AppTheme.update(app.interfacePreferences.appThemeColors)
+        AppTheme.update(if (WEASELPLEX_ONLY_THEME) AppThemeColors.WEASELTV else app.interfacePreferences.appThemeColors)
         DebugLogTree.INSTANCE.enabled = app.debugLogging
         if (first) {
             deps.installImageLoader(prefs)

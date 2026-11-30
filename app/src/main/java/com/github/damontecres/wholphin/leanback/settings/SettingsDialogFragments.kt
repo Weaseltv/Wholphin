@@ -71,6 +71,7 @@ class SettingsListDialogFragment : LeanbackListPreferenceDialogFragmentCompat() 
         grid.setPadding(horizontal, vertical, horizontal, vertical)
         grid.clipToPadding = false
         grid.clipChildren = false
+        SettingsLook.clipToOwnBounds(grid)
         grid.addOnChildAttachStateChangeListener(
             object : RecyclerView.OnChildAttachStateChangeListener {
                 override fun onChildViewAttachedToWindow(child: View) = styleChoice(child, accent)

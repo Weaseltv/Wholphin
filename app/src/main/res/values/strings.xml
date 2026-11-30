@@ -605,6 +605,11 @@
         <item>@string/weaseltv</item>
     </string-array>
 
+    <!-- WeaselPlex shows only its own theme (owner, 2026-11-30); see WEASELPLEX_ONLY_THEME -->
+    <string-array name="app_theme_colors_weaselplex" translatable="false">
+        <item>@string/weaseltv</item>
+    </string-array>
+
     <string name="skip_ignore">Ignore</string>
     <string name="skip_automatically">Skip automatically</string>
     <string name="skip_ask">Ask to skip</string>

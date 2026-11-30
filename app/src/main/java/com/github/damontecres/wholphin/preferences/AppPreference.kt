@@ -503,9 +503,15 @@ sealed interface AppPreference<Pref, T> {
                 setter = { prefs, value ->
                     prefs.updateInterfacePreferences { appThemeColors = value }
                 },
-                displayValues = R.array.app_theme_colors,
-                indexToValue = { AppThemeColors.forNumber(it) },
-                valueToIndex = { if (it != AppThemeColors.UNRECOGNIZED) it.number else 0 },
+                displayValues = if (WEASELPLEX_ONLY_THEME) R.array.app_theme_colors_weaselplex else R.array.app_theme_colors,
+                indexToValue = { if (WEASELPLEX_ONLY_THEME) AppThemeColors.WEASELTV else AppThemeColors.forNumber(it) },
+                valueToIndex = {
+                    when {
+                        WEASELPLEX_ONLY_THEME -> 0
+                        it != AppThemeColors.UNRECOGNIZED -> it.number
+                        else -> 0
+                    }
+                },
             )
 
         val ShowLogos =
@@ -1101,6 +1107,18 @@ val kidHiddenPreferences: Set<AppPreference<*, *>> =
         AppPreference.UpdateUrl,
     )
 
+/**
+ * WeaselPlex offers only its own theme for now (owner, 2026-11-30: new themes will come later). The other themes stay
+ * in the code; a profile that picked one before shows WeaselPlex (`AppShell.onPreferences`).
+ */
+val WEASELPLEX_ONLY_THEME = BuildConfig.FLAVOR == "weaselfin"
+
+/**
+ * Hidden from WeaselPlex Settings (owner, 2026-11-30), not deleted: Customize home page, Customize Navigation Drawer
+ * Items and Requests connection. Nothing else opens them, so members can't reach them.
+ */
+private val HIDE_OWNER_REMOVED_ROWS = BuildConfig.FLAVOR == "weaselfin"
+
 val basicPreferences =
     listOfNotNull(
         // Help sits at the top, before Interface; the user guide is its first row
@@ -1144,8 +1162,10 @@ val basicPreferences =
                 buildList {
                     add(AppPreference.ProtectProfilePreference)
                     if (BuildConfig.KID_PROFILES_ENABLED) add(AppPreference.ProfilePicture)
-                    add(AppPreference.CustomizeHome)
-                    add(AppPreference.UserPinnedNavDrawerItems)
+                    if (!HIDE_OWNER_REMOVED_ROWS) {
+                        add(AppPreference.CustomizeHome)
+                        add(AppPreference.UserPinnedNavDrawerItems)
+                    }
                     add(AppPreference.UserInterfaceLanguage)
                     add(AppPreference.UserProfileSettings)
                 },
@@ -1166,7 +1186,7 @@ val basicPreferences =
                 buildList {
                     if (BuildConfig.DISCOVER_ENABLED) {
                         add(AppPreference.RequestNotifications)
-                        add(AppPreference.SeerrIntegration)
+                        if (!HIDE_OWNER_REMOVED_ROWS) add(AppPreference.SeerrIntegration)
                     }
                     add(AppPreference.AdvancedSettings)
                 },
