@@ -932,7 +932,7 @@ class AppSettingsFragment : SettingsPageFragment() {
     private fun showVersionDialog() {
         viewModel.fetchReleaseNotes()
         val ctx = requireContext()
-        val dialog = SettingsDialog(ctx, widthDp = 640)
+        val dialog = SettingsDialog(ctx, widthDp = 640, accent = accent)
         val text = scrollingText(ctx, "")
         SettingsMarkdown.styleNotes(text)
         text.maxHeight = (resources.displayMetrics.heightPixels * .7f).toInt()
