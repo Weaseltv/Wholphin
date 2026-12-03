@@ -134,7 +134,7 @@ class LicenseFragment : SettingsPageFragment() {
                     paragraph(license.url)
                 }
             }
-        val dialog = SettingsDialog(ctx, widthDp = 640)
+        val dialog = SettingsDialog(ctx, widthDp = 640, accent = accent)
         dialog.column.addView(
             androidx.appcompat.widget
                 .AppCompatTextView(ctx)

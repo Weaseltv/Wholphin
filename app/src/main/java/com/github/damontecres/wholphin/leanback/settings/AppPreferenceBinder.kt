@@ -36,6 +36,10 @@ import com.github.damontecres.wholphin.ui.preferences.PreferenceGroup as AppPref
  * - Groups become headed categories; conditional preferences show while their condition holds; [hidden] hides
  *   definitions (kid sessions).
  *
+ * In the WeaselPlex settings look ([SettingsLook.bold]) list, multiple choice and text rows show their value at the
+ * end ([SettingsValueRow.valueText]) and only a describing summary under the title ([SettingsValueRow.description]);
+ * switches leave out summaries that only name their state. The summaries other looks show are unchanged.
+ *
  * Each created row registers a refresh with the level, so a new value from the store updates values, summaries and
  * visibility in place (inserted and removed rows keep the focused row).
  */
@@ -73,6 +77,7 @@ internal class AppPreferenceBinder<P : Any>(
                     key = "${keyPrefix}g$groupIndex"
                     title = if (headed) context.getString(group.title) else null
                     large = largeCategories
+                    accent = this@AppPreferenceBinder.accent
                     if (!headed) layoutResource = R.layout.lb_settings_group_spacer
                 }
             parent.addPreference(category)
@@ -215,9 +220,11 @@ internal class AppPreferenceBinder<P : Any>(
                     val value = choice.getter(prefs)
                     val index = choice.valueToIndex(value)
                     row.value = index.toString()
-                    row.summary = choice.summary?.let(context::getString)
-                        ?: choice.summary(context, value)
-                        ?: plainEntry(row.entries, index)
+                    val description = choice.summary?.let(context::getString)
+                    val valueText = choice.summary(context, value) ?: plainEntry(row.entries, index)
+                    row.summary = description ?: valueText
+                    row.description = description
+                    row.valueText = valueText
                 }
             }
 
@@ -230,7 +237,15 @@ internal class AppPreferenceBinder<P : Any>(
                             .filter { multi.allValues[it] in selected }
                             .map { it.toString() }
                             .toSet()
-                    row.summary = multi.summary?.let(context::getString) ?: multi.summary(context, selected)
+                    val description = multi.summary?.let(context::getString)
+                    row.summary = description ?: multi.summary(context, selected)
+                    row.description = description
+                    // The WeaselPlex settings look shows the chosen values at the row's end
+                    row.valueText = multi.summary(context, selected)
+                        ?: multi.allValues.indices
+                            .filter { multi.allValues[it] in selected }
+                            .mapNotNull { plainEntry(row.entries, it) }
+                            .joinToString(", ")
                 }
             }
 
@@ -239,6 +254,8 @@ internal class AppPreferenceBinder<P : Any>(
                     val value = (pref as AppStringPreference<P>).getter(prefs)
                     row.text = value
                     row.summary = pref.summary(context, value) ?: pref.summary?.let(context::getString)
+                    row.description = pref.summary?.let(context::getString)
+                    row.valueText = value
                 }
             }
 
