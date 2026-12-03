@@ -147,18 +147,64 @@ internal object SettingsLook {
         view.setTextColor(titleColors(accent))
     }
 
-    /** A row's value: Neon `settingsValue` (Exo 2 15 / 600 / 1.3, accent), otherwise `bodySmall` */
+    /**
+     * A row's value: Neon `settingsValue` (Exo 2 15 / 600 / 1.3, accent), otherwise `bodySmall`. In the bold look
+     * the line under a title only describes the setting (`row-subtitle`, Exo 2 14 / 400, grey); values sit at the
+     * row's end ([styleValue]).
+     */
     fun styleSummary(
         view: TextView,
         accent: Int,
     ) {
-        if (neon) {
+        if (bold(accent)) {
+            view.setFont(14f, 400, 1.2f)
+        } else if (neon) {
             view.setFont(15f, 600, 1.3f)
         } else {
             view.applyTextRole(TextRole.BODY_SMALL)
         }
         view.setTextColor(summaryColors(accent))
     }
+
+    /**
+     * The current value at the end of a bold row (`settings-value`, Exo 2 16 / 600 in the accent, dark on the focused
+     * row); elsewhere a row's value is its summary ([styleSummary]).
+     */
+    fun styleValue(
+        view: TextView,
+        accent: Int,
+    ) {
+        if (!bold(accent)) return styleSummary(view, accent)
+        view.setFont(16f, 600, 1.25f)
+        view.setTextColor(onFillColors(accent))
+    }
+
+    /**
+     * A bold row's trailing text: grey (Exo 2 16 / 500, a hub row's `wtv-hubrow__subtitle`) or [color], dark on the
+     * focused row
+     */
+    fun styleTrailing(
+        view: TextView,
+        accent: Int,
+        color: Int = BOLD_VALUE,
+        weight: Int = 500,
+    ) {
+        if (!bold(accent)) return styleSummary(view, accent)
+        view.setFont(16f, weight, 1.25f)
+        view.setTextColor(onFillColors(color))
+    }
+
+    /** [color] at rest, [ON_FILL] on the focused (solid accent) row, faded when disabled */
+    fun onFillColors(color: Int): ColorStateList =
+        ColorStateList(
+            arrayOf(
+                intArrayOf(-android.R.attr.state_enabled),
+                intArrayOf(android.R.attr.state_focused),
+                intArrayOf(android.R.attr.state_pressed),
+                intArrayOf(),
+            ),
+            intArrayOf(withAlpha(color, NeonColors.DISABLED_ALPHA), ON_FILL, ON_FILL, color),
+        )
 
     /**
      * A group heading: Neon `titleMedium` at 22 / 28 bold, otherwise `titleMedium`. The bold look's headings are
@@ -267,6 +313,12 @@ internal object SettingsLook {
             cornerRadius = context.dpF(radiusDp)
         }
 
+    /** A bold section card's fill (`settings-panel`), corner radius, 1dp border and row dividers (Option B) */
+    const val CARD_FILL = 0xFF141719.toInt()
+    const val CARD_RADIUS_DP = 17f
+    const val CARD_BORDER_ALPHA = .5f
+    const val CARD_DIVIDER_ALPHA = .18f
+
     /** The bold look's heading tracking (2.5px on 18px in the approved mockup) */
     const val BOLD_HEADING_TRACKING = .14f
 
@@ -293,29 +345,67 @@ internal object SettingsLook {
     }
 }
 
+/** A row background that a section card ([SettingsCards]) tells where in the card its row sits */
+internal interface SettingsCardEdges {
+    /**
+     * [inCard]: the row is in a card; [first] / [last]: it is the card's top / bottom row, so the focused fill takes
+     * the card's rounded corners there and the glow stays inside the card. Returns whether anything changed.
+     */
+    fun setCardEdges(
+        inCard: Boolean,
+        first: Boolean,
+        last: Boolean,
+    ): Boolean
+}
+
 /**
  * The settings row background (`neonListItemColors/Border/Glow` on the WeaselTV theme, the stock tv-material3 list
  * item otherwise): transparent at rest; focused or pressed it is `chipOn(accent)` with a 1dp accent border and a
  * 10dp accent glow drawn outside the row (Neon, square corners), or `inverseSurface` with 8dp corners. In the
- * Settings area's bold look ([SettingsLook.bold]) it is the solid accent in the same glow, without the border.
+ * Settings area's bold look ([SettingsLook.bold]) it is the solid accent in the same glow, without the border; inside
+ * a section card ([SettingsCardEdges]) the fill takes the card's rounded corners on its first and last row and the
+ * glow spreads only over the neighbouring rows of the card (the card clips it, as `overflow: hidden` does in the
+ * design).
  *
  * The glow paints outside the view, so the list holding the rows must not clip its children.
  */
 internal class SettingsRowBackground(
     context: Context,
     private val accent: Int,
-) : Drawable() {
+) : Drawable(),
+    SettingsCardEdges {
     private val neon = SettingsLook.neon
     private val bold = SettingsLook.bold(accent)
     private val density = context.resources.displayMetrics.density
     private val radius = if (neon) 0f else 8f * density
     private val border = ApprovedHomeLayout.CARD_APPEARANCE.borderWidthDp * density
     private val glowSpread = SettingsLook.ROW_GLOW_DP * density
+
+    /** The card's inner corner radius (inside its 1dp border) */
+    private val cardRadius = (SettingsLook.CARD_RADIUS_DP - 1f) * density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
+    private val path = android.graphics.Path()
+    private val radii = FloatArray(8)
     private var active = false
     private var disabled = false
+    private var inCard = false
+    private var cardFirst = false
+    private var cardLast = false
+
+    override fun setCardEdges(
+        inCard: Boolean,
+        first: Boolean,
+        last: Boolean,
+    ): Boolean {
+        if (inCard == this.inCard && first == cardFirst && last == cardLast) return false
+        this.inCard = inCard
+        cardFirst = first
+        cardLast = last
+        if (active) invalidateSelf()
+        return true
+    }
 
     override fun isStateful(): Boolean = true
 
@@ -332,7 +422,29 @@ internal class SettingsRowBackground(
     override fun draw(canvas: Canvas) {
         if (!active) return
         rect.set(bounds)
-        if (bold) {
+        if (bold && inCard) {
+            // A row of a section card: the glow over the card's other rows only, the corners of the card
+            val save = canvas.save()
+            canvas.clipRect(
+                rect.left,
+                if (cardFirst) rect.top else rect.top - glowSpread,
+                rect.right,
+                if (cardLast) rect.bottom else rect.bottom + glowSpread,
+            )
+            // Only around the row: its rounded corners stay clear
+            @Suppress("DEPRECATION")
+            canvas.clipRect(rect, android.graphics.Region.Op.DIFFERENCE)
+            drawGlow(canvas)
+            canvas.restoreToCount(save)
+            val top = if (cardFirst) cardRadius else 0f
+            val bottom = if (cardLast) cardRadius else 0f
+            radii.fill(top, 0, 4)
+            radii.fill(bottom, 4, 8)
+            path.reset()
+            path.addRoundRect(rect, radii, android.graphics.Path.Direction.CW)
+            fill.color = accent
+            canvas.drawPath(path, fill)
+        } else if (bold) {
             // The bold look: a solid accent row in its glow, no outline
             drawGlow(canvas)
             fill.color = accent
