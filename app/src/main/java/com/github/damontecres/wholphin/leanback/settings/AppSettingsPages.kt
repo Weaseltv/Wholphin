@@ -121,19 +121,23 @@ class QuickConnectPage : SettingsPanelPage() {
     ) {
         val label =
             AppCompatTextView(context).apply {
-                applyTextRole(TextRole.TITLE_MEDIUM)
-                setTextColor(AppTheme.palette.onSecondaryContainer)
+                if (bold) {
+                    styleCardLabel()
+                } else {
+                    applyTextRole(TextRole.TITLE_MEDIUM)
+                    setTextColor(AppTheme.palette.onSecondaryContainer)
+                }
                 text = context.getString(R.string.quick_connect_code)
             }
         val error =
             AppCompatTextView(context).apply {
-                applyTextRole(TextRole.BODY_SMALL)
+                if (bold) styleCardError() else applyTextRole(TextRole.BODY_SMALL)
                 setTextColor(AppTheme.palette.error)
                 text = context.getString(R.string.quick_connect_code_error)
                 visibility = View.GONE
-                setPadding(context.dp(8), 0, 0, 0)
+                if (!bold) setPadding(context.dp(8), 0, 0, 0)
             }
-        val field = settingsEditText(context, accent)
+        val field = settingsDialogEditText(context, accent)
 
         fun isValid(code: String) = code.trim().let { it.length == 6 && it.all(Char::isDigit) }
 
@@ -166,10 +170,7 @@ class QuickConnectPage : SettingsPanelPage() {
         container.addView(error, lp(top = gap))
         container.addView(
             settingsButton(context, context.getString(R.string.submit), accent) { submit() },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = gap
-                gravity = Gravity.CENTER_HORIZONTAL
-            },
+            buttonParams(context, bold),
         )
         field.post { field.requestFocus() }
     }
@@ -198,6 +199,9 @@ class SeerrServerPage : SettingsPanelPage() {
     override fun title(context: Context): CharSequence =
         context.getString(if (method == METHOD_API_KEY) R.string.enter_url_api_key else R.string.username_or_password)
 
+    /** Wider than a choice list: server addresses and API keys are long */
+    override val cardWidthDp: Int get() = 520
+
     override fun onCreateContent(
         context: Context,
         container: LinearLayout,
@@ -213,13 +217,13 @@ class SeerrServerPage : SettingsPanelPage() {
         ): EditText {
             container.addView(
                 AppCompatTextView(context).apply {
-                    SettingsLook.styleBody(this)
+                    if (bold) styleCardLabel() else SettingsLook.styleBody(this)
                     text = context.getString(label)
                 },
                 lp(top = if (fields.isEmpty()) 0 else gap),
             )
             val field =
-                settingsEditText(context, accent).apply {
+                settingsDialogEditText(context, accent).apply {
                     inputType = input
                     imeOptions = ime
                     isSingleLine = true
@@ -262,19 +266,13 @@ class SeerrServerPage : SettingsPanelPage() {
         errorView =
             AppCompatTextView(context)
                 .apply {
-                    applyTextRole(TextRole.TITLE_LARGE)
+                    if (bold) styleCardError() else applyTextRole(TextRole.TITLE_LARGE)
                     setTextColor(AppTheme.palette.error)
                     visibility = View.GONE
                 }.also { container.addView(it, lp(top = gap)) }
         submitView =
             settingsButton(context, context.getString(R.string.submit), accent) { submit() }.also {
-                container.addView(
-                    it,
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = gap
-                        gravity = Gravity.CENTER_HORIZONTAL
-                    },
-                )
+                container.addView(it, buttonParams(context, bold))
             }
         updateSubmit()
         url.post { url.requestFocus() }
@@ -323,6 +321,19 @@ class SeerrServerPage : SettingsPanelPage() {
 
 private fun lp(top: Int = 0) =
     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = top }
+
+/** A page's Submit button: centred under the fields, or across the bold card under them */
+private fun buttonParams(
+    context: Context,
+    bold: Boolean,
+) = if (bold) {
+    lp(top = context.dp(SettingsDialogLook.SECTION_GAP_DP))
+} else {
+    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(8)
+        gravity = Gravity.CENTER_HORIZONTAL
+    }
+}
 
 private fun clearError(block: () -> Unit) =
     object : TextWatcher {
