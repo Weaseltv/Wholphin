@@ -94,6 +94,24 @@ internal open class SettingsClickPreference(
             }
         }
 
+    /** A hub row's icon tile ([SettingsIcons]); null for a plain row */
+    var hubIcon: Int? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
+
+    /** A chevron at the end of the row: it opens a page or a list */
+    var chevron: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
+
     init {
         initRow()
     }

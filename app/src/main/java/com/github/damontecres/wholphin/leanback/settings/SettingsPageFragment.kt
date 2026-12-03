@@ -191,6 +191,12 @@ abstract class SettingsPageFragment :
             .commit()
     }
 
+    /**
+     * Shows [fragment] (a choice list, a text box, a confirmation) over the current level, which stays on screen,
+     * dimmed, behind it; BACK closes it like a level
+     */
+    fun openOverlay(fragment: Fragment) = openPanel(fragment)
+
     /** Closes the top level or dialog; false when the first level is showing */
     fun closePanel(): Boolean {
         if (childFragmentManager.backStackEntryCount == 0 || childFragmentManager.isStateSaved) return false
@@ -237,7 +243,7 @@ abstract class SettingsPageFragment :
             }
         @Suppress("DEPRECATION")
         fragment.setTargetFragment(caller, 0)
-        openPanel(fragment)
+        openOverlay(fragment)
         return true
     }
 

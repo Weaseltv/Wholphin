@@ -172,6 +172,7 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         val horizontal = view.context.dp(page.listHorizontalPaddingDp)
         val vertical = view.context.dp(SettingsLook.LIST_EDGE_DP)
         grid.setPadding(horizontal, vertical, horizontal, vertical)
+        SettingsCards.install(grid, page.accent)
         // Keep the focused row a little away from the edges, as the old lists brought it into view
         grid.windowAlignment = BaseGridView.WINDOW_ALIGN_BOTH_EDGE
         grid.windowAlignmentOffsetPercent = 35f
