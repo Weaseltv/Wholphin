@@ -317,7 +317,7 @@ class UpdateFragment : DestinationFragment() {
     private fun showDownloadDialog(contentLength: Long) {
         if (downloadDialog?.isShowing == true) return
         val ctx = requireContext()
-        val dialog = SettingsDialog(ctx, widthDp = 420)
+        val dialog = SettingsDialog(ctx, widthDp = 420, accent = pageStyle.sectionAccent)
         val line =
             LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
