@@ -199,7 +199,10 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
             header =
                 SettingsPanelHeader(ctx, page.accent, plain = page.plainHeadings).also {
                     it.title = title
-                    root.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    root.addView(
+                        it,
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+                    )
                 }
         }
         (content as? ViewGroup)?.clipChildren = false
@@ -340,10 +343,17 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
             val weights =
                 items.map { item ->
                     when {
-                        !item.isVisible -> 0
-                        item is androidx.preference.PreferenceGroup ->
+                        !item.isVisible -> {
+                            0
+                        }
+
+                        item is androidx.preference.PreferenceGroup -> {
                             1 + (0 until item.preferenceCount).count { item.getPreference(it).isVisible }
-                        else -> 1
+                        }
+
+                        else -> {
+                            1
+                        }
                     }
                 }
             val total = weights.sum()

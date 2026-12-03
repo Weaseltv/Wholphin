@@ -96,7 +96,10 @@ internal class SettingsStatusCardPreference(
         frame.isFocusable = false
         frame.removeAllViews()
         frame.background = SettingsCardBackground(frame.context, accent, borderDp = 1.5f, glow = true)
-        frame.addView(content(frame.context), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        frame.addView(
+            content(frame.context),
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
+        )
     }
 
     private fun content(ctx: Context): View =
@@ -127,7 +130,20 @@ internal class SettingsStatusCardPreference(
                         },
                     )
                 }
-                addView(text(ctx, ctx.getString(R.string.settings_server), 16f, 400, SettingsCardLook.MID), margins(ctx, top = if (profileName == null) 21 else 0))
+                addView(
+                    text(ctx, ctx.getString(R.string.settings_server), 16f, 400, SettingsCardLook.MID),
+                    margins(
+                        ctx,
+                        top =
+                            if (profileName ==
+                                null
+                            ) {
+                                21
+                            } else {
+                                0
+                            },
+                    ),
+                )
                 addView(text(ctx, host, 22f, 700, SettingsCardLook.TEXT), margins(ctx, top = 4))
             }
         }
@@ -154,7 +170,13 @@ internal class SettingsStatusCardPreference(
                 LinearLayout.LayoutParams(ctx.dp(DOT_DP), ctx.dp(DOT_DP)).apply { marginEnd = ctx.dp(DOT_DP) },
             )
             addView(
-                text(ctx, ctx.getString(R.string.settings_connected).uppercase(Locale.getDefault()), 14f, 700, SettingsCardLook.ON_ACCENT).apply {
+                text(
+                    ctx,
+                    ctx.getString(R.string.settings_connected).uppercase(Locale.getDefault()),
+                    14f,
+                    700,
+                    SettingsCardLook.ON_ACCENT,
+                ).apply {
                     letterSpacing = PILL_TRACKING
                 },
             )

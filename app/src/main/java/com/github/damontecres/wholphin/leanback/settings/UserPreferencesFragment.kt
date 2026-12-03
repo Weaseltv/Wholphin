@@ -38,6 +38,7 @@ class UserPreferencesFragment : SettingsPageFragment() {
 
     /** One group, and the language lists add their rows as they filter: one column */
     override fun columnCount(key: String): Int = 1
+
     override val listHorizontalPaddingDp: Int = 16
 
     override fun panelBackground(): Int = SettingsLook.tonalSurface(1f, accent)

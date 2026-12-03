@@ -267,7 +267,12 @@ class AppSettingsFragment : SettingsPageFragment() {
                 val current = serverRepository.current.value
                 card.connected = current != null
                 card.profileName = current?.user?.shownName
-                card.serverHost = current?.server?.url?.let { url -> android.net.Uri.parse(url).host ?: url }
+                card.serverHost =
+                    current?.server?.url?.let { url ->
+                        android.net.Uri
+                            .parse(url)
+                            .host ?: url
+                    }
             }
             basicGroup(R.string.coach_help)?.let { group ->
                 val help = section(fragment, "hub.help", getString(group.title))
