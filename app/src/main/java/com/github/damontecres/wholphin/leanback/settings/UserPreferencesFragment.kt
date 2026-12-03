@@ -25,6 +25,8 @@ import timber.log.Timber
  * The settings taken from the profile on the server (`Destination.UserAppPreferences`, the old
  * `UserProfilePreferencesPage`) on Leanback Preference: preferred audio and subtitle languages (each a level with a
  * filter field over the server's languages) and the subtitle mode, saved to the signed-in profile.
+ *
+ * In the WeaselPlex settings look it is a whole page like Settings (Option B), in one centred column.
  */
 @AndroidEntryPoint
 class UserPreferencesFragment : SettingsPageFragment() {
@@ -32,6 +34,10 @@ class UserPreferencesFragment : SettingsPageFragment() {
 
     override val rootScreenKey: String = ROOT
     override val panelStripe: Boolean = false
+    override val fullScreen: Boolean = true
+
+    /** One group, and the language lists add their rows as they filter: one column */
+    override fun columnCount(key: String): Int = 1
     override val listHorizontalPaddingDp: Int = 16
 
     override fun panelBackground(): Int = SettingsLook.tonalSurface(1f, accent)
