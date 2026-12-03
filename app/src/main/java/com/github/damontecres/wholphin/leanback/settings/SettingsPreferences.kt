@@ -1,10 +1,19 @@
 package com.github.damontecres.wholphin.leanback.settings
 
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.InputType
+import android.text.TextUtils
+import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.content.ContextCompat
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
@@ -18,6 +27,7 @@ import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.RailAccents
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
+import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
 import com.github.damontecres.wholphin.preferences.AppThemeColors
 
@@ -34,6 +44,25 @@ internal interface SettingsRow {
     var onLongClick: (() -> Unit)?
     var onFocusChange: ((Boolean) -> Unit)?
 }
+
+/**
+ * A row whose current value the WeaselPlex settings look shows at its end, in the accent before a chevron
+ * (`.px-pick-value`), with only a description under the title. Without a [valueText] the summary is the value.
+ */
+internal interface SettingsValueRow {
+    /** A line under the title that describes the setting (not its value), or null */
+    var description: CharSequence?
+
+    /** The current value at the end of the row, or null to use the summary */
+    var valueText: CharSequence?
+}
+
+/** The row layout for [accent]: rows in the WeaselPlex settings look ([SettingsLook.bold]) sit in section cards */
+private fun rowLayout(accent: Int): Int = if (SettingsLook.bold(accent)) R.layout.lb_settings_row_card else R.layout.lb_settings_row
+
+/** The slider row layout for [accent] (see [rowLayout]) */
+private fun sliderLayout(accent: Int): Int =
+    if (SettingsLook.bold(accent)) R.layout.lb_settings_slider_row_card else R.layout.lb_settings_slider_row
 
 /** Styles a bound row: type, colours, focus background, long press and focus callbacks */
 internal fun PreferenceViewHolder.bindSettingsRow(row: SettingsRow) {
@@ -66,12 +95,171 @@ internal fun PreferenceViewHolder.bindSettingsRow(row: SettingsRow) {
     if (itemView.isFocused) row.onFocusChange?.invoke(true)
 }
 
-private fun Preference.initRow() {
-    layoutResource = R.layout.lb_settings_row
+private fun Preference.initRow(accent: Int) {
+    layoutResource = rowLayout(accent)
     isPersistent = false
     isIconSpaceReserved = false
     isSingleLineTitle = false
 }
+
+/**
+ * The end of a row in the WeaselPlex settings look: [text] (styled by [style], at most [VALUE_MAX_FRACTION] of the
+ * row and ellipsized) and a chevron when [chevron]. Both follow the row's state: dark on the focused row, faded when
+ * disabled. Rows with a widget of their own (the switch) don't use it.
+ */
+internal fun PreferenceViewHolder.setRowEnd(
+    accent: Int,
+    text: CharSequence?,
+    chevron: Boolean,
+    style: (TextView) -> Unit,
+) {
+    val frame = findViewById(android.R.id.widget_frame) as? LinearLayout ?: return
+    frame.removeAllViews()
+    if (text.isNullOrEmpty() && !chevron) {
+        frame.visibility = View.GONE
+        return
+    }
+    frame.visibility = View.VISIBLE
+    val c = frame.context
+    // Children that duplicate the row's state must say so before they are added, or the frame won't refresh them
+    if (!text.isNullOrEmpty()) {
+        frame.addView(
+            SettingsValueText(c).apply {
+                this.text = text
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                style(this)
+                isDuplicateParentStateEnabled = true
+            },
+        )
+    }
+    if (chevron) {
+        frame.addView(
+            ImageView(c).apply {
+                setImageResource(SettingsIcons.CHEVRON_RIGHT)
+                imageTintList = SettingsLook.onFillColors(accent)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isDuplicateParentStateEnabled = true
+            },
+            LinearLayout.LayoutParams(c.dp(CHEVRON_DP), c.dp(CHEVRON_DP)).apply {
+                if (!text.isNullOrEmpty()) marginStart = c.dp(CHEVRON_GAP_DP)
+            },
+        )
+    }
+}
+
+/** A value or chevron list row in the WeaselPlex settings look: the description under the title, the value at the end */
+private fun PreferenceViewHolder.bindValueRow(
+    accent: Int,
+    row: SettingsValueRow,
+    summary: CharSequence?,
+) {
+    (findViewById(android.R.id.summary) as? TextView)?.let { view ->
+        val description = row.description
+        view.text = description
+        view.visibility = if (description.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+    setRowEnd(accent, row.valueText ?: summary, chevron = true) { SettingsLook.styleValue(it, accent) }
+}
+
+/** A hub row's icon tile ([SettingsIcons]) in the WeaselPlex settings look, or none */
+private fun PreferenceViewHolder.bindHubIcon(
+    accent: Int,
+    icon: Int?,
+) {
+    val frame = findViewById(androidx.preference.R.id.icon_frame) ?: return
+    val image = findViewById(android.R.id.icon) as? ImageView ?: return
+    if (icon == null) {
+        frame.visibility = View.GONE
+        return
+    }
+    val c = frame.context
+    frame.visibility = View.VISIBLE
+    frame.background =
+        StateListDrawable().apply {
+            val focused = hubTile(c, NeonColors.ON_ACCENT, HUB_TILE_FOCUSED_FILL, HUB_TILE_FOCUSED_BORDER)
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(android.R.attr.state_pressed), focused)
+            addState(intArrayOf(), hubTile(c, accent, HUB_TILE_FILL, HUB_TILE_BORDER))
+        }
+    image.visibility = View.VISIBLE
+    image.setImageDrawable(ContextCompat.getDrawable(c, icon)?.mutate())
+    image.imageTintList = SettingsLook.onFillColors(accent)
+}
+
+/** The hub icon tile (`.wtv-hubrow__icon`): [color] at [fill] with a 1dp border at [border], 8.5dp corners */
+private fun hubTile(
+    context: Context,
+    color: Int,
+    fill: Float,
+    border: Float,
+): GradientDrawable =
+    GradientDrawable().apply {
+        cornerRadius = context.dpF(HUB_TILE_RADIUS_DP)
+        setColor(withAlpha(color, fill))
+        setStroke(context.dp(1), withAlpha(color, border))
+    }
+
+/** A value at the end of a row, at most [cap] wide ([SettingsCardRowLayout] sets it from the row's width) */
+private class SettingsValueText(
+    context: Context,
+) : AppCompatTextView(context) {
+    /** The widest the value may be in px, or 0 for no limit */
+    var cap: Int = 0
+
+    override fun onMeasure(
+        widthMeasureSpec: Int,
+        heightMeasureSpec: Int,
+    ) {
+        val limit = cap
+        val mode = MeasureSpec.getMode(widthMeasureSpec)
+        val spec =
+            when {
+                limit <= 0 -> widthMeasureSpec
+                mode == MeasureSpec.UNSPECIFIED -> MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST)
+                else -> MeasureSpec.makeMeasureSpec(minOf(MeasureSpec.getSize(widthMeasureSpec), limit), mode)
+            }
+        super.onMeasure(spec, heightMeasureSpec)
+    }
+}
+
+/**
+ * The root of a section card row (`lb_settings_row_card.xml`): before measuring, it gives the value at its end
+ * ([setRowEnd]) at most [VALUE_MAX_FRACTION] of the row's width, so a long value ellipsizes and the title keeps its
+ * room. (The limit comes from the row, as the row's own second measuring pass hands the value only its first width.)
+ */
+internal class SettingsCardRowLayout
+    @JvmOverloads
+    constructor(
+        context: Context,
+        attrs: AttributeSet? = null,
+    ) : LinearLayout(context, attrs) {
+        override fun onMeasure(
+            widthMeasureSpec: Int,
+            heightMeasureSpec: Int,
+        ) {
+            val width = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            val cap = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0 else (width * VALUE_MAX_FRACTION).toInt()
+            (findViewById<View>(android.R.id.widget_frame) as? ViewGroup)?.let { frame ->
+                for (i in 0 until frame.childCount) (frame.getChildAt(i) as? SettingsValueText)?.cap = cap
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+/** The share of a row a value may take before it is ellipsized */
+private const val VALUE_MAX_FRACTION = .55f
+
+/** The chevron at the end of a row and its gap after the value */
+private const val CHEVRON_DP = 17
+private const val CHEVRON_GAP_DP = 7
+
+/** The hub icon tile at rest (accent) and on the focused row (dark): fill and border strength, corner radius */
+private const val HUB_TILE_FILL = .12f
+private const val HUB_TILE_BORDER = .45f
+private const val HUB_TILE_FOCUSED_FILL = .10f
+private const val HUB_TILE_FOCUSED_BORDER = .55f
+private const val HUB_TILE_RADIUS_DP = 8.5f
 
 /** A row that does something when clicked (the old `ClickPreference`) */
 internal open class SettingsClickPreference(
@@ -79,6 +267,10 @@ internal open class SettingsClickPreference(
 ) : Preference(context),
     SettingsRow {
     override var accent: Int = RailAccents.SETTINGS
+        set(value) {
+            field = value
+            layoutResource = rowLayout(value)
+        }
     override var onLongClick: (() -> Unit)? = null
     override var onFocusChange: ((Boolean) -> Unit)? = null
 
@@ -113,16 +305,27 @@ internal open class SettingsClickPreference(
         }
 
     init {
-        initRow()
+        initRow(accent)
     }
 
     override fun onClick() {
         onClick?.invoke()
     }
 
+    /** The trailing text's look in the WeaselPlex settings look: grey (a hub row's status, a version) */
+    internal open fun styleTrailingText(view: TextView) = SettingsLook.styleTrailing(view, accent)
+
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.bindSettingsRow(this)
+        if (SettingsLook.bold(accent)) {
+            // A hub row: icon tile, title, trailing text, chevron, no summary line
+            val hub = hubIcon
+            holder.bindHubIcon(accent, hub)
+            if (hub != null) holder.findViewById(android.R.id.summary)?.visibility = View.GONE
+            holder.setRowEnd(accent, trailingText, chevron || hub != null, ::styleTrailingText)
+            return
+        }
         val frame = holder.findViewById(android.R.id.widget_frame) as? android.widget.LinearLayout ?: return
         val text = trailingText
         if (text != null) {
@@ -148,11 +351,15 @@ internal class SettingsSwitchPreference(
 ) : SwitchPreferenceCompat(context),
     SettingsRow {
     override var accent: Int = RailAccents.SETTINGS
+        set(value) {
+            field = value
+            layoutResource = rowLayout(value)
+        }
     override var onLongClick: (() -> Unit)? = null
     override var onFocusChange: ((Boolean) -> Unit)? = null
 
     init {
-        initRow()
+        initRow(accent)
         widgetLayoutResource = R.layout.lb_settings_widget_switch
     }
 
@@ -161,6 +368,21 @@ internal class SettingsSwitchPreference(
         holder.bindSettingsRow(this)
         // The switch follows the row's focus (duplicateParentState in its layout) for the bold look's solid row
         (holder.findViewById(androidx.preference.R.id.switchWidget) as? SettingsSwitchView)?.let { styleSwitch(it, accent) }
+        if (SettingsLook.bold(accent)) {
+            // The switch shows the state: a summary that only names it ("Enabled", "Disabled") is left out
+            val summaryView = holder.findViewById(android.R.id.summary) as? TextView ?: return
+            if (isStateWord(context, summaryView.text)) summaryView.visibility = View.GONE
+        }
+    }
+
+    private companion object {
+        /** Summaries that only repeat the switch's state */
+        val STATE_WORDS = intArrayOf(R.string.enabled, R.string.disabled, R.string.show, R.string.hide, R.string.automatic)
+
+        fun isStateWord(
+            context: Context,
+            text: CharSequence?,
+        ): Boolean = !text.isNullOrEmpty() && STATE_WORDS.any { context.getString(it).contentEquals(text) }
     }
 }
 
@@ -169,9 +391,10 @@ internal class SettingsSwitchPreference(
  * stock colours elsewhere (the Material 3 thumbs in `onPrimary` on the GREEN to BROWN themes). The outline of an off
  * switch is the off track colour on the Neon theme and the theme `border` colour elsewhere (tv-material3 defaults).
  *
- * The Settings area's bold look uses the phone apps' switch (`NeonBoard.switchTrackOff/ThumbOn/ThumbOff`): an
- * accent track with a dark knob when on, a `#343A3E` track with a white knob when off. On the focused (solid accent)
- * row an on switch turns dark with an accent knob so it stays visible.
+ * The Settings area's bold look uses the phone apps' switch (`NeonBoard.switchTrackOff/ThumbOn/ThumbOff`, 49 x 30dp):
+ * an accent track with a dark knob when on, a `#343A3E` track with a light knob when off. On the focused (solid
+ * accent) row an on switch turns dark with an accent knob, and an off one darkens its track with a dark knob, so both
+ * stay visible.
  */
 internal fun styleSwitch(
     switch: SettingsSwitchView,
@@ -200,6 +423,7 @@ internal fun styleSwitch(
     switch.trackOff = trackOff
     switch.outlineOff = if (AppTheme.theme == AppThemeColors.WEASELTV) NeonColors.LINE2 else palette.border
     if (SettingsLook.bold(accent)) {
+        switch.phone = true
         switch.thumbOn = BOLD_SWITCH_THUMB_ON
         switch.thumbOff = BOLD_SWITCH_THUMB_OFF
         switch.trackOn = accent
@@ -207,34 +431,61 @@ internal fun styleSwitch(
         switch.outlineOff = BOLD_SWITCH_TRACK_OFF
         switch.filledThumbOn = accent
         switch.filledTrackOn = BOLD_SWITCH_THUMB_ON
+        // Off on the focused (solid accent) row: a darkened track with a dark knob
+        switch.filledThumbOff = BOLD_SWITCH_THUMB_ON
+        switch.filledTrackOff = withAlpha(NeonColors.ON_ACCENT, BOLD_SWITCH_FOCUSED_TRACK_OFF_ALPHA)
     } else {
+        switch.phone = false
         switch.filledThumbOn = null
         switch.filledTrackOn = null
+        switch.filledThumbOff = null
+        switch.filledTrackOff = null
     }
     switch.invalidate()
 }
 
 /** The phone apps' switch colours (`NeonBoard.switchThumbOn`, `switchThumbOff`, `switchTrackOff`) */
 private const val BOLD_SWITCH_THUMB_ON = 0xFF090B0B.toInt()
-private const val BOLD_SWITCH_THUMB_OFF = 0xFFFFFFFF.toInt()
+private const val BOLD_SWITCH_THUMB_OFF = NeonColors.TEXT
 private const val BOLD_SWITCH_TRACK_OFF = 0xFF343A3E.toInt()
+private const val BOLD_SWITCH_FOCUSED_TRACK_OFF_ALPHA = .3f
 
 /** A single choice row; the choices open in Leanback's list panel (the old `ChoicePreference` dialog) */
 internal class SettingsListPreference(
     context: Context,
 ) : ListPreference(context),
-    SettingsRow {
+    SettingsRow,
+    SettingsValueRow {
     override var accent: Int = RailAccents.SETTINGS
+        set(value) {
+            field = value
+            layoutResource = rowLayout(value)
+        }
     override var onLongClick: (() -> Unit)? = null
     override var onFocusChange: ((Boolean) -> Unit)? = null
+    override var description: CharSequence? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
+    override var valueText: CharSequence? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
 
     init {
-        initRow()
+        initRow(accent)
     }
 
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.bindSettingsRow(this)
+        if (SettingsLook.bold(accent)) holder.bindValueRow(accent, this, summary)
     }
 }
 
@@ -242,18 +493,38 @@ internal class SettingsListPreference(
 internal class SettingsMultiListPreference(
     context: Context,
 ) : MultiSelectListPreference(context),
-    SettingsRow {
+    SettingsRow,
+    SettingsValueRow {
     override var accent: Int = RailAccents.SETTINGS
+        set(value) {
+            field = value
+            layoutResource = rowLayout(value)
+        }
     override var onLongClick: (() -> Unit)? = null
     override var onFocusChange: ((Boolean) -> Unit)? = null
+    override var description: CharSequence? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
+    override var valueText: CharSequence? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
 
     init {
-        initRow()
+        initRow(accent)
     }
 
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.bindSettingsRow(this)
+        if (SettingsLook.bold(accent)) holder.bindValueRow(accent, this, summary)
     }
 }
 
@@ -264,10 +535,29 @@ internal class SettingsMultiListPreference(
 internal class SettingsEditTextPreference(
     context: Context,
 ) : EditTextPreference(context),
-    SettingsRow {
+    SettingsRow,
+    SettingsValueRow {
     override var accent: Int = RailAccents.SETTINGS
+        set(value) {
+            field = value
+            layoutResource = rowLayout(value)
+        }
     override var onLongClick: (() -> Unit)? = null
     override var onFocusChange: ((Boolean) -> Unit)? = null
+    override var description: CharSequence? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
+    override var valueText: CharSequence? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyChanged()
+            }
+        }
 
     /** More than one line makes a multi-line editor (mpv.conf: 10) */
     var maxLines: Int = 1
@@ -280,7 +570,7 @@ internal class SettingsEditTextPreference(
     var beforeOpen: (() -> Unit)? = null
 
     init {
-        initRow()
+        initRow(accent)
     }
 
     override fun onClick() {
@@ -291,19 +581,25 @@ internal class SettingsEditTextPreference(
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.bindSettingsRow(this)
+        if (SettingsLook.bold(accent)) holder.bindValueRow(accent, this, summary)
     }
 }
 
 /**
  * A slider row (the old `SliderPreference` with its `SliderBar`): the title above the bar and its value beside it.
  * LEFT and RIGHT on the row move the value by [interval] between [min] and [max] (no wrap-around) and save it at
- * once; on the WeaselTV theme the row is black with a 1dp accent border when focused.
+ * once; on the WeaselTV theme the row is black with a 1dp accent border when focused. In the WeaselPlex settings
+ * look it is a section card row: the title and the value on one line above the bar, the solid accent focus.
  */
 internal class SettingsSliderPreference(
     context: Context,
 ) : Preference(context),
     SettingsRow {
     override var accent: Int = RailAccents.SETTINGS
+        set(value) {
+            field = value
+            layoutResource = sliderLayout(value)
+        }
     override var onLongClick: (() -> Unit)? = null
     override var onFocusChange: ((Boolean) -> Unit)? = null
 
@@ -326,8 +622,8 @@ internal class SettingsSliderPreference(
         }
 
     init {
-        initRow()
-        layoutResource = R.layout.lb_settings_slider_row
+        initRow(accent)
+        layoutResource = sliderLayout(accent)
     }
 
     private fun updateBound() {
@@ -343,21 +639,29 @@ internal class SettingsSliderPreference(
         val row = holder.itemView
         val title = holder.findViewById(android.R.id.title) as TextView
         val summaryView = holder.findViewById(android.R.id.summary) as TextView
-        SettingsLook.styleTitle(title)
-        SettingsLook.styleSummary(summaryView, accent)
+        val bold = SettingsLook.bold(accent)
+        SettingsLook.styleTitle(title, if (bold) accent else null)
         summaryView.visibility = View.VISIBLE
-        if (neon) {
-            // Neon: black slider rows, both texts `text`, the accent border while focused
-            title.setTextColor(NeonColors.TEXT)
-            summaryView.setTextColor(NeonColors.TEXT)
+        if (bold) {
+            // A section card's `.tv-slider`: the value in the accent at the end of the title line, the solid row focus
+            SettingsLook.styleValue(summaryView, accent)
+            row.background = SettingsLook.rowBackground(row.context, accent)
         } else {
-            val colors = SettingsLook.titleColors()
-            title.setTextColor(colors)
-            summaryView.setTextColor(colors)
+            SettingsLook.styleSummary(summaryView, accent)
+            if (neon) {
+                // Neon: black slider rows, both texts `text`, the accent border while focused
+                title.setTextColor(NeonColors.TEXT)
+                summaryView.setTextColor(NeonColors.TEXT)
+            } else {
+                val colors = SettingsLook.titleColors()
+                title.setTextColor(colors)
+                summaryView.setTextColor(colors)
+            }
+            row.background = SettingsSliderBackground(row.context, accent)
         }
-        row.background = SettingsSliderBackground(row.context, accent)
         val slider = holder.findViewById(R.id.lb_settings_slider) as SettingsSliderView
         slider.accent = accent
+        slider.card = bold
         slider.setValue(value, min, max)
         summaryView.text = summarizer?.invoke(value) ?: summary
         row.contentDescription = this.title
@@ -431,7 +735,11 @@ internal class SettingsCategory(
             title.applyTextRole(com.github.damontecres.wholphin.leanback.theme.TextRole.TITLE_MEDIUM)
             title.setTextColor(AppTheme.palette.onSurface)
         }
-        if (big) {
+        if (SettingsLook.bold(accent) && fixedRole == null) {
+            // A section card's label: 5dp in from the card's edge, 11dp above the card; the space above it comes
+            // from the cards (SettingsCards)
+            holder.itemView.setPadding(c.dp(5), 0, c.dp(5), c.dp(11))
+        } else if (big) {
             holder.itemView.setPadding(c.dp(8), c.dp(12 + 8), c.dp(8), c.dp(12 + 4))
         } else {
             holder.itemView.setPadding(0, c.dp(8), 0, c.dp(4))
@@ -440,7 +748,11 @@ internal class SettingsCategory(
     }
 }
 
-/** A row that only shows text (debug information, license details); focusable so the list can scroll through it */
+/**
+ * A row that only shows text (debug information, license details); focusable so the list can scroll through it. In
+ * the WeaselPlex settings look its trailing text is the value (`.wtv-infocell`: the label at the start, the value
+ * at the end).
+ */
 internal class SettingsInfoPreference(
     context: Context,
 ) : SettingsClickPreference(context) {
@@ -449,9 +761,18 @@ internal class SettingsInfoPreference(
     /** One line of information in `bodySmall` with little padding (the debug page's text) */
     var compact: Boolean = false
 
+    /** The value at the end of an information row is text, not a grey status (`.wtv-infocell__value`) */
+    override fun styleTrailingText(view: TextView) = SettingsLook.styleTrailing(view, accent, NeonColors.TEXT, 600)
+
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         val title = holder.findViewById(android.R.id.title) as? TextView
+        if (!compact && SettingsLook.bold(accent)) {
+            // `.wtv-infocell`: a lower row than the settings rows
+            val c = holder.itemView.context
+            holder.itemView.minimumHeight = c.dp(INFO_MIN_HEIGHT_DP)
+            holder.itemView.setPadding(c.dp(15), c.dp(8), c.dp(15), c.dp(8))
+        }
         if (compact && title != null) {
             title.applyTextRole(com.github.damontecres.wholphin.leanback.theme.TextRole.BODY_SMALL)
             title.maxLines = Int.MAX_VALUE
@@ -462,6 +783,9 @@ internal class SettingsInfoPreference(
         textColor?.let { title?.setTextColor(it) }
     }
 }
+
+/** The information row's minimum height in the WeaselPlex settings look */
+private const val INFO_MIN_HEIGHT_DP = 45
 
 /** The slider row background: Neon black with the 1dp accent border when focused; stock `inverseSurface` 8dp */
 private class SettingsSliderBackground(

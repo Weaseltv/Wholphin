@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A slider setting inside a section card (the WeaselPlex settings look, Option B): the title with the value at the
+     end, then the bar (`.tv-slider`). The bar reaches 8dp into the side padding so its knob, centred on the ends of a
+     track as wide as the text, is never cut off; LEFT/RIGHT change the value. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:clickable="true"
+    android:clipChildren="false"
+    android:clipToPadding="false"
+    android:descendantFocusability="blocksDescendants"
+    android:focusable="true"
+    android:minHeight="60dp"
+    android:orientation="vertical"
+    android:paddingStart="15dp"
+    android:paddingTop="13dp"
+    android:paddingEnd="15dp"
+    android:paddingBottom="8dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="true"
+        android:duplicateParentState="true"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@android:id/title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:duplicateParentState="true"
+            android:ellipsize="end"
+            android:maxLines="2" />
+
+        <TextView
+            android:id="@android:id/summary"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:duplicateParentState="true"
+            android:ellipsize="end"
+            android:maxLines="1" />
+    </LinearLayout>
+
+    <!-- 20dp: the 6dp track in the middle with room for the knob and the glow; 4dp + 7dp = the 11dp gap above the
+         track, 7dp + the 8dp padding = the 15dp below it -->
+    <com.github.damontecres.wholphin.leanback.settings.SettingsSliderView
+        android:id="@+id/lb_settings_slider"
+        android:layout_width="match_parent"
+        android:layout_height="20dp"
+        android:layout_marginStart="-8dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="-8dp"
+        android:duplicateParentState="true" />
+</LinearLayout>
