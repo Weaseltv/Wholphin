@@ -12,7 +12,6 @@ import android.widget.LinearLayout
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
-import androidx.leanback.widget.ViewHolderTask
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.model.BaseItem
@@ -67,11 +66,15 @@ import org.jellyfin.sdk.model.api.PersonKind
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.extensions.ticks
 import org.jellyfin.sdk.model.serializer.toUUID
+import timber.log.Timber
 import kotlin.time.Duration
 
 /** Room under the kid header for the episode row and the kid buttons (the adult page keeps 160dp) */
 private const val KID_BUTTONS_RESERVE_DP = 216f
 private const val ADULT_RESERVE_DP = 160f
+
+/** Re-selections before the episode row gives up scrolling to the page's episode (it normally needs none or one) */
+private const val MAX_EPISODE_SETTLE_ATTEMPTS = 3
 
 /**
  * The season / episode page (SeriesOverview.kt + SeriesOverviewContent.kt): the season tabs, the series' title or logo
@@ -329,6 +332,9 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
         /** The episode a new list must still be scrolled to (a Next Up episode, say); -1 once the strip is on it */
         private var pendingEpisode = -1
+
+        /** Times [settleOnEpisode] has selected the episode again for the current [pendingEpisode] */
+        private var settleAttempts = 0
         private var shownEpisodes: List<BaseItem?>? = null
         private val presenter =
             cardPresenter<BaseItem, BannerCardView>(::BannerCardView) { card, episode, index, _ ->
@@ -509,25 +515,45 @@ class SeriesOverviewFragment : DetailPageFragment() {
             }
         }
 
-        /** Bring the strip to [target], the new list's episode, and focus it if focus is in the strip */
+        /** Show [target], a new list's episode, in the strip: selected, scrolled to and, if focus is in the strip, focused */
+        private fun showEpisode(target: Int) {
+            pendingEpisode = target
+            settleAttempts = 0
+            strip.selectedPosition = target
+            strip.doOnNextLayout { strip.post { settleOnEpisode(target) } }
+        }
+
+        /**
+         * Once the strip has laid out, check that [target] is on screen; until it is, select it again and check after the
+         * next layout. Leanback ignores a selection of the position the strip already has, even when the strip isn't
+         * showing it (GridLayoutManager.setSelection), and a selection made while the page is still settling can be laid
+         * out from the first episode. Both left Next Up episodes past the end of the row with the row at episode 1
+         * (owner's Alpha, 2026-12-06).
+         */
         private fun settleOnEpisode(target: Int) {
             if (pendingEpisode != target) return
-            val holder = strip.findViewHolderForAdapterPosition(target)
-            if (holder != null && target == strip.selectedPosition) {
+            val card = strip.findViewHolderForAdapterPosition(target)?.itemView
+            if (card != null && target == strip.selectedPosition && isOnScreen(card)) {
                 pendingEpisode = -1
-                if (strip.hasFocus() && !holder.itemView.hasFocus()) {
-                    (holder.itemView as? BaseCardView)?.frame?.requestFocus() ?: holder.itemView.requestFocus()
-                }
+                if (strip.hasFocus() && !card.hasFocus()) (card as? BaseCardView)?.frame?.requestFocus() ?: card.requestFocus()
                 return
             }
-            strip.setSelectedPositionSmooth(
-                target,
-                ViewHolderTask { h ->
-                    if (pendingEpisode == target) pendingEpisode = -1
-                    if (strip.hasFocus()) (h.itemView as? BaseCardView)?.frame?.requestFocus() ?: h.itemView.requestFocus()
-                },
-            )
+            if (settleAttempts++ >= MAX_EPISODE_SETTLE_ATTEMPTS) {
+                Timber.w("Episode row didn't reach episode %d", target)
+                pendingEpisode = -1
+                return
+            }
+            if (strip.selectedPosition == target && (strip.adapter?.itemCount ?: 0) > 1) {
+                // Another position first, so selecting the episode again lays the strip out around it
+                strip.selectedPosition = if (target > 0) target - 1 else target + 1
+            }
+            strip.selectedPosition = target
+            strip.requestLayout()
+            strip.doOnNextLayout { strip.post { settleOnEpisode(target) } }
         }
+
+        /** [card] lies within the strip's width (a card past either end is laid out but can't be seen) */
+        private fun isOnScreen(card: View): Boolean = card.isLaidOut && card.left >= 0 && card.right <= strip.width
 
         /** Back from another page the episode row may show another episode: the page's position counts again */
         fun forgetClickedEpisode() {
@@ -641,16 +667,12 @@ class SeriesOverviewFragment : DetailPageFragment() {
                         shownEpisodes = eps.episodes
                         if (epPosition < 0) epPosition = pos.episodeRowIndex
                         val target = pos.episodeRowIndex.coerceIn(0, (eps.episodes.size - 1).coerceAtLeast(0))
-                        pendingEpisode = target
                         adapter.setItems(eps.episodes)
                         // Select the page's episode with the new list, so the page's first focus (which can come before
-                        // the strip has scrolled) aims at it rather than at the first episode
-                        strip.selectedPosition = target
-                        // Then scroll to it once the strip has laid out the new list, outside that layout pass. A plain
-                        // selection waits for a layout request the nested detail list doesn't always pass on, so the
-                        // strip stayed at its first episode; a smooth scroll moves the strip directly, like the D-pad.
-                        // If focus is already in the strip (the page's first focus), the episode takes it.
-                        strip.doOnNextLayout { strip.post { settleOnEpisode(target) } }
+                        // the strip has scrolled) aims at it rather than at the first episode, then make sure the strip
+                        // really shows it once laid out. If focus is already in the strip (the page's first focus), the
+                        // episode takes it.
+                        showEpisode(target)
                         if (requestFocusAfterSeason) {
                             // Changing seasons: move focus once the new episodes are loaded
                             requestFocusAfterSeason = false
