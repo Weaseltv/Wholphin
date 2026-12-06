@@ -32,16 +32,21 @@ private val notes1244 =
         "Shows that are still airing tell you when the next episode comes out.",
     )
 
+private val notes1253 =
+    listOf(
+        "Settings has a new full-page look, and the highlighted option pulses so it's easy to spot.",
+        "The official WeaselPlex user guide is in Settings under Help and opens right on your TV.",
+        "Home has the same rows for everyone, and Home rows that had gone missing are back.",
+        "When a request is ready, its pop-up stays selected until you pick Watch now or Dismiss, and closes after 10 seconds.",
+        "Searches that find nothing now say so.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
-        "1.2.53" to
-            listOf(
-                "Settings has a new full-page look, and the highlighted option pulses so it's easy to spot.",
-                "The official WeaselPlex user guide is in Settings under Help and opens right on your TV.",
-                "Home has the same rows for everyone, and Home rows that had gone missing are back.",
-                "When a request is ready, its pop-up stays selected until you pick Watch now or Dismiss, and closes after 10 seconds.",
-                "Searches that find nothing now say so.",
-            ),
+        // v1.2.54 (a Settings fix) shipped the same day as v1.2.53, so most viewers skip
+        // v1.2.53; both show its notes, as v1.2.45 did for v1.2.44.
+        "1.2.54" to notes1253,
+        "1.2.53" to notes1253,
         "1.2.52" to
             listOf(
                 "Fixed a crash on a show's season and episode page.",
