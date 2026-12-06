@@ -309,7 +309,8 @@ class KidHomeViewModelTest {
 
     private fun HomeState.configs() = settings.rows.map { it.config }
 
-    private fun HomeState.hasAdultRows() = configs().any { it is HomeRowConfig.NextUp }
+    /** Rows only an adult Home has: the fixed Home's JustWatch lists, or the saved layout's Next Up */
+    private fun HomeState.hasAdultRows() = configs().any { it is HomeRowConfig.JustWatch || it is HomeRowConfig.NextUp }
 
     private fun HomeState.collectionIds() = configs().filterIsInstance<HomeRowConfig.ByParent>().map { it.parentId }
 
@@ -325,12 +326,12 @@ class KidHomeViewModelTest {
             advanceUntilIdle()
             assertTrue(
                 homeSettings.currentSettings.value.rows
-                    .any { it.config is HomeRowConfig.NextUp },
+                    .any { it.config is HomeRowConfig.JustWatch },
             )
 
             val viewModel = viewModel()
             // The adult rows' requests are still out when the policy changes
-            gates[HomeRowConfig.NextUp::class] = CompletableDeferred()
+            gates[HomeRowConfig.JustWatch::class] = CompletableDeferred()
             viewModel.init()
             runCurrent()
             assertTrue(viewModel.state.value.hasAdultRows())
@@ -342,10 +343,10 @@ class KidHomeViewModelTest {
             assertFalse(duringPause!!.configs().any { it is HomeRowConfig.ByParent })
             val afterPublish = states.size - 1
 
-            gates.getValue(HomeRowConfig.NextUp::class).complete(Unit)
+            gates.getValue(HomeRowConfig.JustWatch::class).complete(Unit)
             advanceUntilIdle()
 
-            assertTrue(cancelled.any { it is HomeRowConfig.NextUp })
+            assertTrue(cancelled.any { it is HomeRowConfig.JustWatch })
             assertTrue(states.drop(afterPublish).none { it.hasAdultRows() })
             val last = viewModel.state.value
             assertEquals(LoadingState.Success, last.loadingState)
@@ -636,14 +637,14 @@ class KidHomeViewModelTest {
                     ?.userId,
             )
 
-            gates[HomeRowConfig.NextUp::class] = CompletableDeferred()
+            gates[HomeRowConfig.JustWatch::class] = CompletableDeferred()
             signIn(adult)
             runCurrent()
             val states = record(viewModel)
             signIn(second)
             val afterSecond = states.size
             runCurrent()
-            gates.getValue(HomeRowConfig.NextUp::class).complete(Unit)
+            gates.getValue(HomeRowConfig.JustWatch::class).complete(Unit)
             advanceUntilIdle()
 
             assertTrue(states.drop(afterSecond).none { it.hasAdultRows() })
