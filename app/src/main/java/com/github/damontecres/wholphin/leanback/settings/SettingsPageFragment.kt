@@ -196,12 +196,12 @@ abstract class SettingsPageFragment :
 
     /** The heading and columns of a full page, and the layer above them for overlays */
     private fun buildFullPage(ctx: Context) {
-        val heading = SettingsPageHeading(ctx, accent).also { heading = it }
+        val margin = ctx.dp(SettingsPageMetrics.PAGE_MARGIN_DP)
+        val heading = SettingsPageHeading(ctx, accent, ruleBleed = margin).also { heading = it }
         val columns =
             SettingsColumnsLayout(ctx) { column ->
                 columnList(column)?.listView as? VerticalGridView
             }.also { columns = it }
-        val margin = ctx.dp(SettingsPageMetrics.PAGE_MARGIN_DP)
         val columnsMargin = margin - ctx.dp(SettingsPageMetrics.COLUMN_EDGE_DP)
         val level =
             LinearLayout(ctx).apply {

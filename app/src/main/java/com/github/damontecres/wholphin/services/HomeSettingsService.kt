@@ -363,6 +363,12 @@ class HomeSettingsService
                 loadKidSettings(owner)
                 return
             }
+            if (BuildConfig.FLAVOR == "weaselfin") {
+                val home = StreamingCollections.withStreamingRow(fixedHome(userId))
+                publish(home.copy(owner = owner))
+                syncApprovedLayoutToServer(userId, home)
+                return
+            }
             Timber.v("Getting setting for %s", userId)
             // User local then server/remote otherwise create a default
             val settings =
@@ -407,6 +413,64 @@ class HomeSettingsService
                 }
             publish(homeSettings.copy(owner = owner))
             if (BuildConfig.FLAVOR == "weaselfin") syncApprovedLayoutToServer(userId, homeSettings)
+        }
+
+        /**
+         * WeaselPlex Home is the same for every member, and members can't change it (owner, 2026-12-05; Customize home
+         * page is hidden): Continue Watching, Streaming Services, Recently Added Movies and TV Shows, then the server's
+         * lists ([WeaselHomeRows.arrange]), all in the approved look, which is what a new member gets. A layout saved
+         * on the device or on the server is not used (the owner's Alpha had an empty one, so Home showed only Streaming
+         * Services), except for the Movies and TV Shows library ids in its Recently Added rows, so Home doesn't wait on
+         * the server for them. The fixed layout is saved on the device for that.
+         */
+        private suspend fun fixedHome(userId: UUID): HomePageResolvedSettings {
+            val saved =
+                try {
+                    loadFromLocal(userId)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.w(ex, "Error loading local settings")
+                    null
+                }
+            val savedRecent =
+                saved
+                    ?.rows
+                    .orEmpty()
+                    .filterIsInstance<HomeRowConfig.RecentlyAddedCombined>()
+                    .filter { it.parentIds.isNotEmpty() && it.collectionType in WeaselHomeRows.RecentlyAddedKinds }
+                    .distinctBy { it.collectionType }
+                    .map { it.copy(viewOptions = HomeRowViewOptions()) }
+            val haveAll = WeaselHomeRows.RecentlyAddedKinds.all { kind -> savedRecent.any { it.collectionType == kind } }
+            val libraries =
+                if (haveAll) {
+                    emptyList()
+                } else {
+                    try {
+                        homeLibraries(userId)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Home libraries unavailable")
+                        emptyList()
+                    }
+                }
+            val configs =
+                WeaselHomeRows.arrange(savedRecent, libraries).map { config ->
+                    config.updateViewOptions(
+                        ApprovedHomeLayout.upgrade(config.viewOptions, 0, StreamingCollections.isStreamingRow(config)),
+                    )
+                }
+            if ((haveAll || libraries.isNotEmpty()) && saved?.rows != configs) {
+                try {
+                    saveToLocal(userId, HomePageSettings(configs, SUPPORTED_HOME_PAGE_SETTINGS_VERSION))
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.w(ex, "Unable to save the fixed Home")
+                }
+            }
+            return HomePageResolvedSettings(configs.mapIndexed { index, config -> resolve(index, config) })
         }
 
         /**

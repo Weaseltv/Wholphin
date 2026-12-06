@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.preferences
 
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.Serializer
+import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings
 import com.google.protobuf.InvalidProtocolBufferException
 import java.io.InputStream
@@ -152,7 +153,15 @@ class AppPreferencesSerializer
 
         override suspend fun readFrom(input: InputStream): AppPreferences {
             try {
-                return AppPreferences.parseFrom(input)
+                val prefs = AppPreferences.parseFrom(input)
+                // WeaselPlex Home is the same for every member (owner, 2026-12-05): its options (row length, rewatching
+                // in Next Up, Next Up's day limit, click to play) were only on the hidden Customize home page, so a
+                // value saved there before is not used.
+                return if (BuildConfig.FLAVOR == "weaselfin") {
+                    prefs.update { homePagePreferences = defaultValue.homePagePreferences }
+                } else {
+                    prefs
+                }
             } catch (exception: InvalidProtocolBufferException) {
                 throw CorruptionException("Cannot read proto.", exception)
             }

@@ -14,7 +14,7 @@ import java.util.UUID
 /** WeaselPlex's Home rows, in the order the owner laid out on 2026-10-14. */
 object WeaselHomeRows {
     /** The two Recently Added rows' kinds of library, in Home's order (owner 2026-11-03). */
-    private val RecentlyAddedKinds = listOf(CollectionType.MOVIES, CollectionType.TVSHOWS)
+    val RecentlyAddedKinds = listOf(CollectionType.MOVIES, CollectionType.TVSHOWS)
 
     /**
      * The libraries in the Recently Added Movies ([type] MOVIES) or Recently Added TV Shows ([type]

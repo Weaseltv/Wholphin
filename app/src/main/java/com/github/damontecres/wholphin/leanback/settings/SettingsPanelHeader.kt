@@ -178,12 +178,15 @@ internal class FittedTitleView(
 /**
  * The heading of a full settings page (Option B, 2026-12-03, the phone design's `SettingsHeading`): the page or level
  * title in Audiowide capitals (22sp, #F2F5F9 in a soft yellow glow), the WeaselPlex crest at the far end of the row
- * and, 19dp below, a 4dp rule in the accent with a 16dp glow across the content width. It never takes focus.
+ * and, 19dp below, a 4dp rule in the accent with a 16dp glow. The rule runs the full width of the screen (owner,
+ * 2026-12-05: it stopped short on both sides): it reaches [ruleBleed] past the heading's sides, the page margin the
+ * heading sits in. It never takes focus.
  */
 @SuppressLint("ViewConstructor")
 internal class SettingsPageHeading(
     context: Context,
     accent: Int,
+    ruleBleed: Int = 0,
 ) : LinearLayout(context) {
     private val titleView: TextView
     private val rule: PageRuleView
@@ -245,7 +248,11 @@ internal class SettingsPageHeading(
         rule = PageRuleView(context, accent)
         addView(
             rule,
-            LayoutParams(LayoutParams.MATCH_PARENT, context.dp(RULE_DP)).apply { topMargin = context.dp(RULE_GAP_DP) },
+            LayoutParams(LayoutParams.MATCH_PARENT, context.dp(RULE_DP)).apply {
+                topMargin = context.dp(RULE_GAP_DP)
+                marginStart = -ruleBleed
+                marginEnd = -ruleBleed
+            },
         )
         glowTitle()
     }

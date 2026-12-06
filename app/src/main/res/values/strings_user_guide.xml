@@ -3,4 +3,6 @@
 <resources>
     <string name="user_guide_title">Official user guide</string>
     <string name="user_guide_summary">The WeaselPlex guide for this TV app</string>
+    <string name="user_guide_opening">Opening the guide…</string>
+    <string name="user_guide_unavailable">The guide can\'t open on this TV.</string>
 </resources>

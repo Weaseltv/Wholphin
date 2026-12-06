@@ -52,7 +52,9 @@ import com.github.damontecres.wholphin.ui.setup.userGuideUrl
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.io.File
@@ -959,15 +961,19 @@ class AppSettingsFragment : SettingsPageFragment() {
     }
 
     /**
-     * The official user guide, full screen in the app (UserGuide.kt). It opens at once; the one-time signed-in link
-     * loads when the website answers, or the guide's own address (its sign-in page) when it doesn't.
+     * The official user guide, full screen in the app (UserGuide.kt). It opens at once on a loading screen. The web
+     * view component loads in the background meanwhile ([warmUpWebView]), and then the one-time signed-in link loads
+     * when the website answers, or the guide's own address (its sign-in page) when it doesn't.
      */
     private fun openUserGuide(guideUrl: String) {
         val dialog = UserGuideDialog(requireContext())
         track(dialog).show()
         val token = viewModel.currentUser.value?.accessToken
+        val appContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch {
+            val warmUp = async(WholphinDispatchers.IO) { warmUpWebView(appContext) }
             val link = token?.let { userGuideLinkApi.signedInLink(it) }
+            warmUp.await()
             if (dialog.isShowing) dialog.load(link ?: guideUrl)
         }
     }

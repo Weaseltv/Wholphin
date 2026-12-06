@@ -1,8 +1,10 @@
 package com.github.damontecres.wholphin.leanback.settings
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -12,8 +14,10 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.util.TypedValue
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.TextView
 import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
@@ -329,6 +333,16 @@ internal object SettingsLook {
     const val ROW_GLOW_DP = 10f
     const val ROW_GLOW_ALPHA = .85f
 
+    /**
+     * The focused row pulses (owner, 2026-12-05: the highlight was hard to find): one breath every [FOCUS_PULSE_MS],
+     * the glow swelling from [PULSE_GLOW_LOW]× to [PULSE_GLOW_HIGH]× its spread and strength, and the fill lifting
+     * [PULSE_FILL_LIFT] towards white at the peak. Steady at the peak when the system turns animations off.
+     */
+    const val FOCUS_PULSE_MS = 1600L
+    const val PULSE_GLOW_LOW = .7f
+    const val PULSE_GLOW_HIGH = 1.6f
+    const val PULSE_FILL_LIFT = .32f
+
     /** The old `DialogListEdge`: vertical room for the first and last rows' focus border and glow */
     const val LIST_EDGE_DP = 20
 
@@ -367,6 +381,8 @@ internal interface SettingsCardEdges {
  * glow spreads only over the neighbouring rows of the card (the card clips it, as `overflow: hidden` does in the
  * design).
  *
+ * While focused the row pulses ([SettingsLook.FOCUS_PULSE_MS]).
+ *
  * The glow paints outside the view, so the list holding the rows must not clip its children.
  */
 internal class SettingsRowBackground(
@@ -394,6 +410,10 @@ internal class SettingsRowBackground(
     private var cardFirst = false
     private var cardLast = false
 
+    /** 1 at the peak of the focus pulse, 0 at its low */
+    private var pulse = 1f
+    private var pulseAnimator: ValueAnimator? = null
+
     override fun setCardEdges(
         inCard: Boolean,
         first: Boolean,
@@ -415,21 +435,68 @@ internal class SettingsRowBackground(
         val changed = focused != active || off != disabled
         active = focused
         disabled = off
-        if (changed) invalidateSelf()
+        if (changed) {
+            updatePulse()
+            invalidateSelf()
+        }
         return changed
     }
+
+    override fun setVisible(
+        visible: Boolean,
+        restart: Boolean,
+    ): Boolean {
+        val changed = super.setVisible(visible, restart)
+        updatePulse()
+        return changed
+    }
+
+    /** Runs the pulse only while the row is focused and on screen; it starts at the peak so focus lands bright */
+    private fun updatePulse() {
+        val run = active && !disabled && isVisible
+        if (!run) {
+            pulseAnimator?.cancel()
+            pulseAnimator = null
+            pulse = 1f
+            return
+        }
+        if (pulseAnimator != null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
+            pulse = 1f
+            return
+        }
+        pulseAnimator =
+            ValueAnimator.ofFloat(1f, 0f).apply {
+                duration = SettingsLook.FOCUS_PULSE_MS / 2
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener {
+                    pulse = it.animatedValue as Float
+                    invalidateSelf()
+                }
+                start()
+            }
+    }
+
+    private val pulseScale: Float
+        get() = SettingsLook.PULSE_GLOW_LOW + (SettingsLook.PULSE_GLOW_HIGH - SettingsLook.PULSE_GLOW_LOW) * pulse
+
+    /** The accent fill, lifted towards white at the pulse's peak */
+    private fun pulsedFill(color: Int): Int = compositeOver(withAlpha(Color.WHITE, SettingsLook.PULSE_FILL_LIFT * pulse), color)
 
     override fun draw(canvas: Canvas) {
         if (!active) return
         rect.set(bounds)
+        val spread = glowSpread * pulseScale
         if (bold && inCard) {
             // A row of a section card: the glow over the card's other rows only, the corners of the card
             val save = canvas.save()
             canvas.clipRect(
                 rect.left,
-                if (cardFirst) rect.top else rect.top - glowSpread,
+                if (cardFirst) rect.top else rect.top - spread,
                 rect.right,
-                if (cardLast) rect.bottom else rect.bottom + glowSpread,
+                if (cardLast) rect.bottom else rect.bottom + spread,
             )
             // Only around the row: its rounded corners stay clear
             @Suppress("DEPRECATION")
@@ -442,12 +509,12 @@ internal class SettingsRowBackground(
             radii.fill(bottom, 4, 8)
             path.reset()
             path.addRoundRect(rect, radii, android.graphics.Path.Direction.CW)
-            fill.color = accent
+            fill.color = pulsedFill(accent)
             canvas.drawPath(path, fill)
         } else if (bold) {
             // The bold look: a solid accent row in its glow, no outline
             drawGlow(canvas)
-            fill.color = accent
+            fill.color = pulsedFill(accent)
             canvas.drawRect(rect, fill)
         } else if (neon) {
             drawGlow(canvas)
@@ -463,16 +530,18 @@ internal class SettingsRowBackground(
         }
     }
 
-    /** A soft glow: rings fading out over [glowSpread] around the row (the tv-material3 `Glow`) */
+    /** A soft glow: rings fading out around the row (the tv-material3 `Glow`), as wide and strong as the pulse is */
     private fun drawGlow(canvas: Canvas) {
         val glow = SettingsLook.glowFor(accent)
-        val steps = (glowSpread / density).toInt().coerceAtLeast(1) * 2
-        val step = glowSpread / steps
+        val scale = pulseScale
+        val spread = glowSpread * scale
+        val steps = (spread / density).toInt().coerceAtLeast(1) * 2
+        val step = spread / steps
         stroke.strokeWidth = step + .5f
         for (i in 0 until steps) {
             val distance = step * (i + .5f)
-            val strength = (1f - distance / glowSpread).coerceIn(0f, 1f)
-            stroke.color = withAlpha(glow, SettingsLook.ROW_GLOW_ALPHA * strength * strength * .5f)
+            val strength = (1f - distance / spread).coerceIn(0f, 1f)
+            stroke.color = withAlpha(glow, (SettingsLook.ROW_GLOW_ALPHA * strength * strength * .5f * scale).coerceAtMost(1f))
             canvas.drawRect(
                 rect.left - distance,
                 rect.top - distance,
