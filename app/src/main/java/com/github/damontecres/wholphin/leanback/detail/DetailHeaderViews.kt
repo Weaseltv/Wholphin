@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.leanback.detail
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -17,6 +18,7 @@ import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
+import com.github.damontecres.wholphin.leanback.theme.NeonScope
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyTextStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
@@ -43,6 +45,7 @@ import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.MediaStream
 import org.jellyfin.sdk.model.api.PersonKind
 import org.jellyfin.sdk.model.extensions.ticks
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 
 /*
@@ -123,7 +126,10 @@ class StreamDetailsView(
         }
     }
 
-    /** `StreamLabel`: secondaryContainer at 50 % with 4dp corners, 4 / 6dp padding, an optional glyph and the text */
+    /**
+     * `StreamLabel`: secondaryContainer at 50 % with 4dp corners, 4 / 6dp padding, an optional glyph and the text. On the
+     * WeaselTV theme the chips are square with a white 1dp outline, like the season tabs.
+     */
     private fun addLabel(
         text: String,
         count: Int = 0,
@@ -160,7 +166,12 @@ class StreamDetailsView(
         label.background =
             GradientDrawable().apply {
                 setColor(withAlpha(AppTheme.palette.secondaryContainer, .5f))
-                cornerRadius = context.dpF(4f)
+                if (AppTheme.isNeon) {
+                    // Square, with the white 1dp outline of the season tabs over the artwork (owner, 2026-12-06)
+                    setStroke(context.dpF(1f).roundToInt().coerceAtLeast(1), NeonScope.OVER_ARTWORK.outlineRest ?: Color.WHITE)
+                } else {
+                    cornerRadius = context.dpF(4f)
+                }
             }
         label.setPadding(context.dp(6), context.dp(4), context.dp(6), context.dp(4))
         if (icon != null) {
