@@ -34,6 +34,14 @@ private val notes1244 =
 
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.53" to
+            listOf(
+                "Settings has a new full-page look, and the highlighted option pulses so it's easy to spot.",
+                "The official WeaselPlex user guide is in Settings under Help and opens right on your TV.",
+                "Home has the same rows for everyone, and Home rows that had gone missing are back.",
+                "When a request is ready, its pop-up stays selected until you pick Watch now or Dismiss, and closes after 10 seconds.",
+                "Searches that find nothing now say so.",
+            ),
         "1.2.52" to
             listOf(
                 "Fixed a crash on a show's season and episode page.",

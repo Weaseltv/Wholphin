@@ -59,6 +59,16 @@ interface SettingsListHost {
      * panel); answering true uses the request up
      */
     fun takeFocusForNewLevel(): Boolean = false
+
+    /** [takeFocusForNewLevel] for [fragment]: a full-page level has two lists and only one of them takes the focus */
+    fun takeFocusForNewLevel(fragment: SettingsListFragment): Boolean = takeFocusForNewLevel()
+
+    /**
+     * A full-page level ([SettingsPageFragment.fullScreen]) whose page puts each row in its column itself, reading
+     * [SettingsListFragment.column] in [buildScreen]. The other levels' groups are split over the two columns by the
+     * lists, balanced by rows and keeping their order.
+     */
+    fun placesColumns(key: String): Boolean = false
 }
 
 /**
@@ -67,6 +77,9 @@ interface SettingsListHost {
  * it ([SettingsListHost.buildScreen]) for [screenKey], and refreshed from the host's state ([refresh]).
  *
  * Like the old preference lists, UP on the first row wraps to the last and DOWN on the last wraps to the first.
+ *
+ * On a full settings page (Option B, 2026-12-03) a level is two of these side by side, one per [column], under the
+ * page's heading: each builds the level and keeps its own column's groups ([placesColumns] or a balanced split).
  */
 class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
     private var themedContext: Context? = null
@@ -75,6 +88,18 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
 
     /** The key of the screen this level shows, given to [SettingsPageFragment.buildScreen] */
     val screenKey: String get() = requireArguments().getString(ARG_SCREEN).orEmpty()
+
+    /** The column of a full-page level this list shows (0 the start, 1 the end); -1 for a level with its own heading */
+    val column: Int get() = arguments?.getInt(ARG_COLUMN, -1) ?: -1
+
+    /** Whether this list shows any row (a level's end column is empty when all its groups fit the start column) */
+    val hasRows: Boolean get() = (preferenceScreen?.preferenceCount ?: 0) > 0
+
+    /** This column had the focus last; BACK to its level gives the focus back to it */
+    internal var hadFocus = false
+
+    /** Whether this list's view was created before (BACK to its level) */
+    private var viewCreatedBefore = false
 
     private val page: SettingsListHost get() = requireParentFragment() as SettingsListHost
 
@@ -104,6 +129,25 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         page.buildScreen(this, screenKey, screen)
         title = page.screenTitle(screenKey)
         refresh()
+        if (column >= 0 && requireArguments().getBoolean(ARG_SPLIT) && !page.placesColumns(screenKey)) keepColumn(screen)
+        hadFocus = savedInstanceState?.getBoolean(STATE_HAD_FOCUS) ?: false
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_HAD_FOCUS, hadFocus)
+    }
+
+    /**
+     * Keeps this [column]'s share of the level's groups: the start column the first ones, the end column the rest,
+     * split where the two hold the most even number of rows. A level of one group stays in the start column. Both
+     * lists build the same level at the same moment, so they split it at the same place.
+     */
+    private fun keepColumn(screen: PreferenceScreen) {
+        val items = (0 until screen.preferenceCount).map(screen::getPreference)
+        val split = balancedSplit(items) ?: items.size
+        val keep = if (column == 0) items.take(split) else items.drop(split)
+        items.filter { it !in keep }.forEach(screen::removePreference)
     }
 
     /** Repaints this level in [accent] (the page's section accent changed) */
@@ -115,6 +159,7 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
                 val pref = group.getPreference(i)
                 (pref as? SettingsRow)?.accent = accent
                 (pref as? SettingsSearchPreference)?.accent = accent
+                (pref as? SettingsCategory)?.accent = accent
                 if (pref is androidx.preference.PreferenceGroup) walk(pref)
             }
         }
@@ -149,11 +194,17 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
                 clipChildren = false
                 clipToPadding = false
             }
-        header =
-            SettingsPanelHeader(ctx, page.accent, plain = page.plainHeadings).also {
-                it.title = title
-                root.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            }
+        // A column of a full-page level sits under the page's heading
+        if (column < 0) {
+            header =
+                SettingsPanelHeader(ctx, page.accent, plain = page.plainHeadings).also {
+                    it.title = title
+                    root.addView(
+                        it,
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+                    )
+                }
+        }
         (content as? ViewGroup)?.clipChildren = false
         root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         return root
@@ -167,9 +218,11 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         val grid = listView as? VerticalGridView ?: return
         grid.clipChildren = false
         grid.clipToPadding = false
+        SettingsLook.clipToOwnBounds(grid)
         val horizontal = view.context.dp(page.listHorizontalPaddingDp)
         val vertical = view.context.dp(SettingsLook.LIST_EDGE_DP)
         grid.setPadding(horizontal, vertical, horizontal, vertical)
+        SettingsCards.install(grid, page.accent)
         // Keep the focused row a little away from the edges, as the old lists brought it into view
         grid.windowAlignment = BaseGridView.WINDOW_ALIGN_BOTH_EDGE
         grid.windowAlignmentOffsetPercent = 35f
@@ -178,7 +231,12 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         page.onListViewCreated(this, grid)
         // Replacing a level removes the focused row with the old level's view and nothing hands the focus on, so a
         // level opened or closed from inside the panel takes it (Home settings' levels were left with no focus)
-        if (page.takeFocusForNewLevel()) view.post { if (isAdded && grid.isAttachedToWindow) grid.requestFocus() }
+        // A full-page level takes it in the column that had it (BACK) or in the start column (a new level)
+        val wantsFocus = column < 0 || (if (viewCreatedBefore) hadFocus else column == 0)
+        viewCreatedBefore = true
+        if (wantsFocus && page.takeFocusForNewLevel(this)) {
+            view.post { if (isAdded && grid.isAttachedToWindow) grid.requestFocus() }
+        }
     }
 
     override fun onStart() {
@@ -258,8 +316,61 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
 
     companion object {
         private const val ARG_SCREEN = "lb_settings.screen"
+        private const val ARG_COLUMN = "lb_settings.column"
+        private const val ARG_SPLIT = "lb_settings.split"
+        private const val STATE_HAD_FOCUS = "lb_settings.hadFocus"
 
-        fun newInstance(screenKey: String): SettingsListFragment =
-            SettingsListFragment().apply { arguments = bundleOf(ARG_SCREEN to screenKey) }
+        /**
+         * The list of the level [screenKey]; on a full page, of its [column], which keeps its share of the level's
+         * groups when the level is [split] over two columns
+         */
+        fun newInstance(
+            screenKey: String,
+            column: Int = -1,
+            split: Boolean = false,
+        ): SettingsListFragment =
+            SettingsListFragment().apply {
+                arguments = bundleOf(ARG_SCREEN to screenKey, ARG_COLUMN to column, ARG_SPLIT to split)
+            }
+
+        /**
+         * Where to split a level's top-level [items] (groups, or rows outside a group) into two columns: the index of
+         * the first item of the end column, where the two columns hold the most even number of shown rows (a group
+         * counts its heading and its shown rows). Null when there is nothing to split (one item, or the rest is empty).
+         */
+        internal fun balancedSplit(items: List<androidx.preference.Preference>): Int? {
+            if (items.size < 2) return null
+            val weights =
+                items.map { item ->
+                    when {
+                        !item.isVisible -> {
+                            0
+                        }
+
+                        item is androidx.preference.PreferenceGroup -> {
+                            1 + (0 until item.preferenceCount).count { item.getPreference(it).isVisible }
+                        }
+
+                        else -> {
+                            1
+                        }
+                    }
+                }
+            val total = weights.sum()
+            var best: Int? = null
+            var bestDiff = Int.MAX_VALUE
+            var left = 0
+            for (k in 1 until items.size) {
+                left += weights[k - 1]
+                val right = total - left
+                if (left == 0 || right == 0) continue
+                val diff = kotlin.math.abs(left - right)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    best = k
+                }
+            }
+            return best
+        }
     }
 }

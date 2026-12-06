@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- WeaselPlex Settings as a full page (Option B, 2026-12-03): section labels, hub rows and the Status card -->
+    <string name="settings_status">Status</string>
+    <string name="settings_categories">Categories</string>
+    <string name="settings_requests">Requests</string>
+    <string name="settings_signed_in_as">Signed in as</string>
+    <string name="settings_server">Server</string>
+    <string name="settings_connected">Connected</string>
+    <string name="settings_advanced">Advanced settings</string>
+    <string name="settings_release_notes">Release notes</string>
+</resources>

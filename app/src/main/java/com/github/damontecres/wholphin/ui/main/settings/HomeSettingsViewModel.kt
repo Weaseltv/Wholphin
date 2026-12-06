@@ -89,6 +89,14 @@ class HomeSettingsViewModel
         private var originalLocalSettings: HomePageSettings? = null
         private var originalRemoteSettings: HomePageSettings? = null
 
+        /**
+         * The rows have loaded. Until then [state] holds no rows, and saving it when the page closes would replace the
+         * member's Home with an empty one (owner's Alpha, 2026-11-29: Customize home page closed before it loaded left
+         * Home with only the Streaming Services row).
+         */
+        @Volatile
+        private var loaded = false
+
         init {
             addCloseable { saveToLocal() }
             viewModelScope.launchIO {
@@ -106,6 +114,7 @@ class HomeSettingsViewModel
                         rows = currentSettings.rows,
                     )
                 }
+                loaded = true
                 fetchRowData()
             }
         }
@@ -520,6 +529,10 @@ class HomeSettingsViewModel
         }
 
         fun saveToLocal() {
+            if (!loaded) {
+                Timber.d("saveToLocal: closed before the rows loaded, nothing to save")
+                return
+            }
             // This uses injected ioScope so that it will still run when the page is closing
             ioScope.launchIO {
                 serverRepository.currentUser?.let { user ->

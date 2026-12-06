@@ -17,6 +17,7 @@ import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
+import com.github.damontecres.wholphin.leanback.theme.withAlpha
 import java.util.Locale
 
 /**
@@ -35,12 +36,30 @@ internal class SettingsPanelHeader(
     private val neon = SettingsLook.neon && !plain
     private var rule: SettingsRuleView? = null
 
-    /** The page accent (the rule) */
+    /** The page accent (the rule, and the title in the Settings area's bold look) */
     var accent: Int = accent
         set(value) {
             field = value
             rule?.accent = value
+            styleBoldTitle()
         }
+
+    /** The bold look ([SettingsLook.bold]): the title in the accent with a soft glow, otherwise as built */
+    private fun styleBoldTitle() {
+        if (!neon) return
+        if (SettingsLook.bold(accent)) {
+            titleView.setTextColor(accent)
+            titleView.setShadowLayer(
+                resources.displayMetrics.density * BOLD_TITLE_GLOW_DP,
+                0f,
+                0f,
+                withAlpha(SettingsLook.glowFor(accent), BOLD_TITLE_GLOW_ALPHA),
+            )
+        } else {
+            titleView.setTextColor(AppTheme.palette.onSurface)
+            titleView.setShadowLayer(0f, 0f, 0f, 0)
+        }
+    }
 
     init {
         orientation = VERTICAL
@@ -76,6 +95,7 @@ internal class SettingsPanelHeader(
                 },
             )
         }
+        styleBoldTitle()
     }
 
     var title: CharSequence
@@ -83,6 +103,12 @@ internal class SettingsPanelHeader(
         set(value) {
             titleView.text = if (neon) value.toString().uppercase(Locale.getDefault()) else value
         }
+
+    private companion object {
+        /** The bold title's glow (10px at 40 % in the approved mockup) */
+        const val BOLD_TITLE_GLOW_DP = 8f
+        const val BOLD_TITLE_GLOW_ALPHA = .4f
+    }
 }
 
 /**
@@ -146,5 +172,156 @@ internal class FittedTitleView(
     private companion object {
         const val MAX_SP = 40f
         const val MIN_SP = 18f
+    }
+}
+
+/**
+ * The heading of a full settings page (Option B, 2026-12-03, the phone design's `SettingsHeading`): the page or level
+ * title in Audiowide capitals (22sp, #F2F5F9 in a soft yellow glow), the WeaselPlex crest at the far end of the row
+ * and, 19dp below, a 4dp rule in the accent with a 16dp glow. The rule runs the full width of the screen (owner,
+ * 2026-12-05: it stopped short on both sides): it reaches [ruleBleed] past the heading's sides, the page margin the
+ * heading sits in. It never takes focus.
+ */
+@SuppressLint("ViewConstructor")
+internal class SettingsPageHeading(
+    context: Context,
+    accent: Int,
+    ruleBleed: Int = 0,
+) : LinearLayout(context) {
+    private val titleView: TextView
+    private val rule: PageRuleView
+
+    /** The page accent (the title's glow and the rule) */
+    var accent: Int = accent
+        set(value) {
+            field = value
+            rule.accent = value
+            glowTitle()
+        }
+
+    var title: CharSequence
+        get() = titleView.text
+        set(value) {
+            titleView.text = value.toString().uppercase(Locale.getDefault())
+        }
+
+    init {
+        orientation = VERTICAL
+        clipChildren = false
+        clipToPadding = false
+        isFocusable = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        val row =
+            LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = context.dp(TITLE_ROW_MIN_DP)
+                clipChildren = false
+                clipToPadding = false
+            }
+        titleView =
+            AppCompatTextView(context).apply {
+                typeface = AppFonts.display(context)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SP)
+                letterSpacing = TITLE_TRACKING
+                setTextColor(com.github.damontecres.wholphin.leanback.theme.NeonColors.TEXT)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+            }
+        row.addView(
+            titleView,
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(CREST_GAP_DP) },
+        )
+        SettingsIcons.crest(context)?.let { crest ->
+            row.addView(
+                android.widget.ImageView(context).apply {
+                    setImageDrawable(crest)
+                    adjustViewBounds = true
+                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(CREST_DP)),
+            )
+        }
+        addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        rule = PageRuleView(context, accent)
+        addView(
+            rule,
+            LayoutParams(LayoutParams.MATCH_PARENT, context.dp(RULE_DP)).apply {
+                topMargin = context.dp(RULE_GAP_DP)
+                marginStart = -ruleBleed
+                marginEnd = -ruleBleed
+            },
+        )
+        glowTitle()
+    }
+
+    private fun glowTitle() {
+        titleView.setShadowLayer(
+            resources.displayMetrics.density * TITLE_GLOW_DP,
+            0f,
+            0f,
+            withAlpha(accent, TITLE_GLOW_ALPHA),
+        )
+    }
+
+    /** The 4dp rule with its glow drawn around it, outside the view (the parents don't clip) */
+    private class PageRuleView(
+        context: Context,
+        accent: Int,
+    ) : android.view.View(context) {
+        private val line = android.graphics.Paint().apply { color = accent }
+        private val glowAbove = android.graphics.Paint()
+        private val glowBelow = android.graphics.Paint()
+        private val spread = context.resources.displayMetrics.density * RULE_GLOW_DP
+
+        var accent: Int = accent
+            set(value) {
+                field = value
+                line.color = value
+                updateGlow()
+                invalidate()
+            }
+
+        override fun onSizeChanged(
+            w: Int,
+            h: Int,
+            oldw: Int,
+            oldh: Int,
+        ) = updateGlow()
+
+        private fun updateGlow() {
+            val h = height.toFloat()
+            val strong = withAlpha(accent, RULE_GLOW_ALPHA)
+            val clear = withAlpha(accent, 0f)
+            glowAbove.shader =
+                android.graphics.LinearGradient(0f, -spread, 0f, 0f, clear, strong, android.graphics.Shader.TileMode.CLAMP)
+            glowBelow.shader =
+                android.graphics.LinearGradient(0f, h, 0f, h + spread, strong, clear, android.graphics.Shader.TileMode.CLAMP)
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            canvas.drawRect(0f, -spread, w, 0f, glowAbove)
+            canvas.drawRect(0f, h, w, h + spread, glowBelow)
+            canvas.drawRect(0f, 0f, w, h, line)
+        }
+    }
+
+    private companion object {
+        /** 23.65px at 1.25x on the 1280px board */
+        const val TITLE_SP = 22f
+        const val TITLE_TRACKING = .06f
+        const val TITLE_GLOW_DP = 11f
+        const val TITLE_GLOW_ALPHA = .35f
+        const val TITLE_ROW_MIN_DP = 32
+        const val CREST_DP = 30
+        const val CREST_GAP_DP = 17
+        const val RULE_DP = 4
+        const val RULE_GAP_DP = 19
+        const val RULE_GLOW_DP = 12f
+        const val RULE_GLOW_ALPHA = .35f
     }
 }

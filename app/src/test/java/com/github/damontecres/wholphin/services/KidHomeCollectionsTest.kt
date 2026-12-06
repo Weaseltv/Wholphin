@@ -154,9 +154,15 @@ class KidHomeCollectionsTest {
         }
     }
 
-    /** An adult layout saved on this TV for [userId], which a kids Home must never show */
+    /**
+     * An adult layout saved on this TV for [userId], which a kids Home must never show. WeaselPlex ignores it for adults
+     * too: every adult gets the same fixed Home (owner, 2026-12-05).
+     */
     private suspend fun HomeSettingsService.saveAdultLayout(userId: UUID) =
         saveToLocal(userId, HomePageSettings(listOf(HomeRowConfig.NextUp()), SUPPORTED_HOME_PAGE_SETTINGS_VERSION))
+
+    /** A row only an adult Home has: the fixed Home's JustWatch lists, or the saved layout's Next Up */
+    private fun isAdultRow(config: HomeRowConfig) = config is HomeRowConfig.JustWatch || config is HomeRowConfig.NextUp
 
     private fun HomeSettingsService.collectionIds() =
         currentSettings.value.rows
@@ -282,7 +288,7 @@ class KidHomeCollectionsTest {
                 assertTrue(service.isCurrent(service.currentSettings.value))
                 assertFalse(
                     service.currentSettings.value.rows
-                        .any { it.config is HomeRowConfig.NextUp },
+                        .any { isAdultRow(it.config) },
                 )
             }
         }
@@ -308,7 +314,7 @@ class KidHomeCollectionsTest {
             service.saveAdultLayout(adult.id)
             service.loadCurrentSettings(adult.id, adult)
             val adultHome = service.currentSettings.value
-            assertTrue(adultHome.rows.first().config is HomeRowConfig.NextUp)
+            assertTrue(adultHome.rows.any { it.config is HomeRowConfig.JustWatch })
             assertTrue(service.isCurrent(adultHome))
 
             // Room now says kid; the session still says adult (the refresh hasn't published yet). The listener's load
@@ -336,7 +342,7 @@ class KidHomeCollectionsTest {
             assertEquals(owner(kid), service.currentSettings.value.owner)
             assertFalse(
                 service.currentSettings.value.rows
-                    .any { it.config is HomeRowConfig.NextUp },
+                    .any { isAdultRow(it.config) },
             )
         }
 
@@ -458,7 +464,7 @@ class KidHomeCollectionsTest {
         }
 
     @Test
-    fun `Adults keep their own Home and never ask for the kids collections`() =
+    fun `Adults get the fixed Home and never ask for the kids collections`() =
         runTest {
             val adult = user(PolicyState.ADULT)
             signIn(adult)
@@ -468,8 +474,15 @@ class KidHomeCollectionsTest {
             val configs =
                 service.currentSettings.value.rows
                     .map { it.config }
-            assertTrue(configs.first() is HomeRowConfig.NextUp)
-            assertFalse(configs.any { it is HomeRowConfig.ByParent || it is HomeRowConfig.ContinueWatchingCombined })
+            assertTrue(configs.first() is HomeRowConfig.ContinueWatchingCombined)
+            assertTrue(configs.any { it is HomeRowConfig.JustWatch })
+            // Not the saved layout, and none of the kids collections
+            assertFalse(configs.any { it is HomeRowConfig.ByParent || it is HomeRowConfig.NextUp })
+            assertEquals(
+                false,
+                service.currentSettings.value.owner
+                    ?.kid,
+            )
             assertTrue(service.isCurrent(service.currentSettings.value))
             service.refreshKidHome()
             advanceUntilIdle()

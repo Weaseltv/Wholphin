@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A full-page settings level (Option B): its two column containers and the layer for choices and dialogs -->
+    <item name="lb_settings_column_start" type="id" />
+    <item name="lb_settings_column_end" type="id" />
+    <item name="lb_settings_overlay" type="id" />
+    <!-- The descendant focusability a layer had before an overlay blocked it -->
+    <item name="lb_settings_saved_focusability" type="id" />
+</resources>

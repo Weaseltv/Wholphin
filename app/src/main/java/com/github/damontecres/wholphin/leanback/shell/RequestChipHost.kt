@@ -8,9 +8,11 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -45,7 +47,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 
-private const val REQUEST_CHIP_TIMEOUT_MILLIS = 60_000L
+/** The ready card closes itself 10 seconds after the last button press (owner, 2026-12-05; was a minute) */
+private const val REQUEST_CHIP_TIMEOUT_MILLIS = 10_000L
 private const val REQUEST_SUBMISSION_TIMEOUT_MILLIS = 6_000L
 
 /**
@@ -54,7 +57,9 @@ private const val REQUEST_SUBMISSION_TIMEOUT_MILLIS = 6_000L
  * focus), text entry or the tour; a chip hidden by one of those is not used up.
  *
  * The card takes focus when it appears (after 500 ms, so navigation settles), OK only counts 700 ms after it appeared,
- * BACK closes it, and it closes itself after a minute without input. Closing gives focus back to where it was.
+ * BACK closes it, and it closes itself 10 seconds after the last button press. While it is up the remote stays on it:
+ * arrows only move between its buttons, and a page that takes the focus gives it straight back (owner, 2026-12-05: an
+ * arrow press could leave the card, and nothing led back to it). Closing gives focus back to where it was.
  */
 internal class RequestChipHost(
     private val host: FrameLayout,
@@ -82,6 +87,20 @@ internal class RequestChipHost(
     private var nextPresentationAt = 0L
     private var displayed = false
     private var returnFocus: View? = null
+
+    /** The ready card holds the focus (see the class notes) */
+    private var focusLocked = false
+    private var lockedTree: ViewTreeObserver? = null
+    private val focusLock =
+        ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
+            val c = card
+            if (!focusLocked || c == null || cardIsSubmission || newFocus == null || newFocus is EditText) {
+                return@OnGlobalFocusChangeListener
+            }
+            if (isInside(c, newFocus)) return@OnGlobalFocusChangeListener
+            // Posted: taking the focus back inside a focus change would fight the view that is taking it
+            host.post { if (focusLocked && card === c && !c.hasFocus()) c.focusPrimary() }
+        }
 
     private var lastInput = 0L
     private var shownAt = 0L
@@ -265,6 +284,7 @@ internal class RequestChipHost(
             displayJob =
                 scope.launch {
                     val focused = card?.focusPrimary() == true
+                    if (focused) lockFocus()
                     if (!focused) {
                         nextPresentationAt = SystemClock.uptimeMillis() + 5_000
                         events = emptyList()
@@ -349,6 +369,7 @@ internal class RequestChipHost(
     }
 
     private fun removeCard() {
+        unlockFocus()
         card?.let { host.removeView(it) }
         card = null
     }
@@ -359,6 +380,13 @@ internal class RequestChipHost(
         if (event.keyCode == KeyEvent.KEYCODE_BACK && chipFocused) {
             if (event.action == KeyEvent.ACTION_UP) close()
             return true
+        }
+        // An arrow that would leave the card does nothing (see the class notes)
+        val direction = arrowDirections[event.keyCode]
+        if (direction != null && chipFocused) {
+            val c = card
+            val from = c?.findFocus()
+            if (c == null || from == null || FocusFinder.getInstance().findNextFocus(c, from, direction) == null) return true
         }
         if (event.keyCode in okKeys) {
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -372,7 +400,34 @@ internal class RequestChipHost(
         return false
     }
 
+    private fun lockFocus() {
+        unlockFocus()
+        val tree = host.viewTreeObserver.takeIf { it.isAlive } ?: return
+        tree.addOnGlobalFocusChangeListener(focusLock)
+        lockedTree = tree
+        focusLocked = true
+    }
+
+    private fun unlockFocus() {
+        focusLocked = false
+        lockedTree?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusLock)
+        lockedTree = null
+    }
+
+    private fun isInside(
+        parent: View,
+        view: View,
+    ): Boolean {
+        var v: View? = view
+        while (v != null) {
+            if (v === parent) return true
+            v = v.parent as? View
+        }
+        return false
+    }
+
     private fun restore() {
+        unlockFocus()
         // Transfer focus while the chip is still attached, so removing it cannot select the rail
         val target = returnFocus
         returnFocus = null
@@ -381,6 +436,7 @@ internal class RequestChipHost(
     }
 
     private fun close(restoreFocus: Boolean = true) {
+        unlockFocus()
         if (events.isNotEmpty()) {
             closedKeys = closedKeys + events.map { it.presentationKey() }
             repository.delivered(events)
@@ -398,6 +454,13 @@ internal class RequestChipHost(
 
     private companion object {
         val okKeys = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
+        val arrowDirections =
+            mapOf(
+                KeyEvent.KEYCODE_DPAD_UP to View.FOCUS_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN to View.FOCUS_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT to View.FOCUS_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT to View.FOCUS_RIGHT,
+            )
     }
 }
 

@@ -18,6 +18,7 @@ import androidx.preference.PreferenceScreen
 import coil3.SingletonImageLoader
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
+import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.kids.KidSessionGateImpl
 import com.github.damontecres.wholphin.kids.PinCheckResult
 import com.github.damontecres.wholphin.kids.PinRules
@@ -42,14 +43,18 @@ import com.github.damontecres.wholphin.services.UpdateChecker
 import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.preferences.LocaleChoiceViewModel
+import com.github.damontecres.wholphin.ui.preferences.PreferenceGroup
 import com.github.damontecres.wholphin.ui.preferences.PreferenceScreenOption
 import com.github.damontecres.wholphin.ui.preferences.PreferencesViewModel
 import com.github.damontecres.wholphin.ui.setup.UpdateViewModel
 import com.github.damontecres.wholphin.ui.setup.seerr.SwitchSeerrViewModel
+import com.github.damontecres.wholphin.ui.setup.userGuideUrl
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.io.File
@@ -65,6 +70,11 @@ import javax.inject.Inject
  * external player, interface language, experimental features and mpv.conf.
  *
  * The panel sits on the right 40%; while an "Install update" row has focus the release notes show beside it.
+ *
+ * In the WeaselPlex settings look the page is a whole page in the phone app's design (Option B, 2026-12-03): the main
+ * Settings page shows the Status card and Help in its start column and the Categories hub (Interface, Playback,
+ * Profile, About, Advanced settings) and Requests in its end column; each category opens a level of its own with the
+ * same rows the basic screen had, in two columns (About: its rows, and the release notes beside them).
  */
 @AndroidEntryPoint
 class AppSettingsFragment : SettingsPageFragment() {
@@ -78,6 +88,10 @@ class AppSettingsFragment : SettingsPageFragment() {
     @Inject lateinit var requestStatus: RequestStatusRepository
 
     @Inject lateinit var coachMarkTour: CoachMarkTour
+
+    @Inject lateinit var userGuideLinkApi: UserGuideLinkApi
+
+    @Inject lateinit var serverRepository: ServerRepository
 
     private val option: PreferenceScreenOption get() = requireDestination<Destination.Settings>().screen
 
@@ -93,15 +107,32 @@ class AppSettingsFragment : SettingsPageFragment() {
 
     override val rootScreenKey: String = ROOT
     override val wrapAroundRows: Boolean = true
+    override val fullScreen: Boolean = true
 
     override fun screenTitle(key: String): CharSequence =
         getString(
             when (key) {
                 NAV_PINS -> R.string.nav_drawer_pins
                 SEERR_LOGIN -> R.string.seerr_login
+                CAT_INTERFACE -> R.string.ui_interface
+                CAT_PLAYBACK -> R.string.playback
+                CAT_PROFILE -> R.string.profile
+                CAT_ABOUT -> R.string.about
                 else -> option.titleRes
             },
         )
+
+    /** The main page's hub (the basic screen in the full page) */
+    private val showsHub: Boolean get() = isFullScreen && option == PreferenceScreenOption.BASIC
+
+    override fun columnCount(key: String): Int =
+        when (key) {
+            ROOT -> if (showsHub || option.groups.size > 1) 2 else 1
+            CAT_PLAYBACK, CAT_ABOUT -> 2
+            else -> 1
+        }
+
+    override fun placesColumns(key: String): Boolean = isFullScreen && ((key == ROOT && showsHub) || key == CAT_ABOUT)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,15 +161,14 @@ class AppSettingsFragment : SettingsPageFragment() {
         when (key) {
             NAV_PINS -> NavDrawerPinsScreen.build(this, fragment, screen)
             SEERR_LOGIN -> buildSeerrLogin(fragment, screen)
-            else -> buildRoot(fragment, screen)
+            CAT_INTERFACE, CAT_PLAYBACK, CAT_PROFILE -> buildCategory(fragment, key, screen)
+            CAT_ABOUT -> buildAbout(fragment, screen)
+            else -> if (showsHub) buildHub(fragment, screen) else buildRoot(fragment, screen)
         }
     }
 
-    private fun buildRoot(
-        fragment: SettingsListFragment,
-        screen: PreferenceScreen,
-    ) {
-        val ctx = fragment.preferenceManager.context
+    /** The binder of a level's rows, with this page's special rows */
+    private fun newBinder(fragment: SettingsListFragment): AppPreferenceBinder<AppPreferences> {
         val binder =
             AppPreferenceBinder<AppPreferences>(
                 fragment = fragment,
@@ -149,13 +179,19 @@ class AppSettingsFragment : SettingsPageFragment() {
                 },
                 navigate = viewModel.navigationManager::navigateTo,
                 onClickable = {},
-                hidden = { pref ->
-                    (kidSession && BuildConfig.KID_PROFILES_ENABLED && pref in kidHiddenPreferences) ||
-                        (pref == AppPreference.SignInAuto && signInAlwaysOn)
-                },
+                hidden = ::hidden,
             )
         binder.special = { pref -> special(fragment, binder, pref) }
         binder.afterAdd = { pref, _, parent -> afterAdd(fragment, pref, parent) }
+        return binder
+    }
+
+    private fun buildRoot(
+        fragment: SettingsListFragment,
+        screen: PreferenceScreen,
+    ) {
+        val ctx = fragment.preferenceManager.context
+        val binder = newBinder(fragment)
         if (option == PreferenceScreenOption.BASIC && UpdateChecker.ACTIVE) {
             // The release found by the update check, above the groups
             val install =
@@ -173,6 +209,205 @@ class AppSettingsFragment : SettingsPageFragment() {
             }
         }
         binder.addGroups(screen, option.groups)
+    }
+
+    /** The basic screen's group titled [title], if it is there */
+    private fun basicGroup(title: Int): PreferenceGroup<AppPreferences>? = basicPreferences.firstOrNull { it.title == title }
+
+    /** A section label with its card ([SettingsCards]) */
+    private fun section(
+        fragment: SettingsListFragment,
+        key: String,
+        title: CharSequence,
+    ): SettingsCategory =
+        SettingsCategory(fragment.preferenceManager.context).apply {
+            this.key = key
+            this.title = title
+            accent = this@AppSettingsFragment.accent
+        }
+
+    /**
+     * The main Settings page in the full page (Option B): the start column has the release found by the update check
+     * (while there is one), the Status card and Help; the end column the Categories hub and Requests. Every row of the
+     * basic screen stays reachable: the hub rows open the groups as levels ([buildCategory], [buildAbout]).
+     */
+    private fun buildHub(
+        fragment: SettingsListFragment,
+        screen: PreferenceScreen,
+    ) {
+        val ctx = fragment.preferenceManager.context
+        val binder = newBinder(fragment)
+        if (fragment.column == 0) {
+            if (UpdateChecker.ACTIVE) {
+                val updates = section(fragment, "hub.updates", getString(R.string.updates))
+                screen.addPreference(updates)
+                val install =
+                    SettingsClickPreference(ctx).apply {
+                        key = INSTALL_ROW
+                        accent = this@AppSettingsFragment.accent
+                        title = getString(R.string.install_update)
+                        hubIcon = SettingsIcons.REFRESH
+                        chevron = true
+                        onClick = { viewModel.navigationManager.navigateTo(Destination.UpdateApp()) }
+                    }
+                updates.addPreference(install)
+                fragment.onRefresh {
+                    updates.isVisible = showUpdate
+                    install.isVisible = showUpdate
+                    install.trailingText = release?.version?.toString()
+                }
+            }
+            val status = section(fragment, "hub.status", getString(R.string.settings_status))
+            screen.addPreference(status)
+            val card =
+                SettingsStatusCardPreference(ctx).apply {
+                    key = "hub.status.card"
+                    accent = this@AppSettingsFragment.accent
+                }
+            status.addPreference(card)
+            fragment.onRefresh {
+                val current = serverRepository.current.value
+                card.connected = current != null
+                card.profileName = current?.user?.shownName
+                card.serverHost =
+                    current?.server?.url?.let { url ->
+                        android.net.Uri
+                            .parse(url)
+                            .host ?: url
+                    }
+            }
+            basicGroup(R.string.coach_help)?.let { group ->
+                val help = section(fragment, "hub.help", getString(group.title))
+                screen.addPreference(help)
+                group.preferences.forEachIndexed { index, pref ->
+                    val row = binder.add(help, pref, "$HUB_HELP_ROW$index") { !hidden(pref) }
+                    (row as? SettingsClickPreference)?.apply {
+                        hubIcon = if (pref == AppPreference.CoachMarkTour) SettingsIcons.TOUR else SettingsIcons.HELP
+                        summary = null
+                    }
+                }
+            }
+        } else {
+            val categories = section(fragment, "hub.categories", getString(R.string.settings_categories))
+            screen.addPreference(categories)
+
+            fun hubRow(
+                key: String,
+                title: CharSequence,
+                icon: Int,
+                onClick: () -> Unit,
+            ) = SettingsClickPreference(ctx).also { row ->
+                row.key = key
+                row.accent = accent
+                row.title = title
+                row.hubIcon = icon
+                row.chevron = true
+                row.onClick = onClick
+                categories.addPreference(row)
+            }
+            if (basicGroup(R.string.ui_interface) != null) {
+                hubRow("hub.interface", getString(R.string.ui_interface), SettingsIcons.INTERFACE) { openScreen(CAT_INTERFACE) }
+            }
+            if (basicGroup(R.string.playback) != null || basicGroup(R.string.next_up) != null) {
+                hubRow("hub.playback", getString(R.string.playback), SettingsIcons.PLAYBACK) { openScreen(CAT_PLAYBACK) }
+            }
+            if (basicGroup(R.string.profile_specific_settings) != null) {
+                hubRow("hub.profile", getString(R.string.profile), SettingsIcons.PROFILE) { openScreen(CAT_PROFILE) }
+            }
+            if (basicGroup(R.string.about) != null) {
+                hubRow("hub.about", getString(R.string.about), SettingsIcons.ABOUT) { openScreen(CAT_ABOUT) }.apply {
+                    trailingText = installedVersion.toString()
+                }
+            }
+            val more = basicGroup(R.string.more)?.preferences.orEmpty()
+            if (AppPreference.AdvancedSettings in more) {
+                hubRow("hub.advanced", getString(R.string.settings_advanced), SettingsIcons.ADVANCED) {
+                    viewModel.navigationManager.navigateTo(AppPreference.AdvancedSettings.destination)
+                }
+            }
+            // Request notifications (and, where it shows, the Seerr server)
+            val requestRows = more.filter { it != AppPreference.AdvancedSettings }
+            if (requestRows.isNotEmpty()) {
+                val requests = section(fragment, "hub.requests", getString(R.string.settings_requests))
+                screen.addPreference(requests)
+                val rows =
+                    requestRows.mapIndexed { index, pref ->
+                        binder.add(requests, pref, "hub.requests.$index") { !hidden(pref) }.also { row ->
+                            if (pref == AppPreference.RequestNotifications) row.summary = null
+                        }
+                    }
+                fragment.onRefresh { requests.isVisible = rows.any { it.isVisible } }
+            }
+        }
+    }
+
+    /** Definitions this page hides (kid sessions, the always-on sign-in) */
+    private fun hidden(pref: AppPreference<AppPreferences, *>): Boolean =
+        (kidSession && BuildConfig.KID_PROFILES_ENABLED && pref in kidHiddenPreferences) ||
+            (pref == AppPreference.SignInAuto && signInAlwaysOn)
+
+    /** A category of the hub as a level: its groups of the basic screen, split over the two columns */
+    private fun buildCategory(
+        fragment: SettingsListFragment,
+        key: String,
+        screen: PreferenceScreen,
+    ) {
+        val groups =
+            when (key) {
+                CAT_INTERFACE -> {
+                    listOfNotNull(basicGroup(R.string.ui_interface))
+                }
+
+                // Playback's rows are the skip buttons' steps (the "Skip" card), next to Next Up
+                CAT_PLAYBACK -> {
+                    listOfNotNull(basicGroup(R.string.playback)?.copy(title = R.string.skip), basicGroup(R.string.next_up))
+                }
+
+                else -> {
+                    listOfNotNull(basicGroup(R.string.profile_specific_settings))
+                }
+            }
+        newBinder(fragment).addGroups(screen, groups, keyPrefix = "$key.")
+    }
+
+    /**
+     * About as a level: the installed version and the update row in the start column, the release notes in the end
+     * column (the update's notes while there is one, which showed beside a focused "Install update" row; otherwise the
+     * installed version's)
+     */
+    private fun buildAbout(
+        fragment: SettingsListFragment,
+        screen: PreferenceScreen,
+    ) {
+        if (fragment.column == 0) {
+            newBinder(fragment).addGroups(screen, listOfNotNull(basicGroup(R.string.about)), keyPrefix = "$CAT_ABOUT.")
+            return
+        }
+        val ctx = fragment.preferenceManager.context
+        val section = section(fragment, "about.notes", getString(R.string.settings_release_notes))
+        screen.addPreference(section)
+        val notes =
+            SettingsNotesPreference(ctx).apply {
+                key = "about.notes.card"
+                accent = this@AppSettingsFragment.accent
+            }
+        section.addPreference(notes)
+        if (!(release != null && updateAvailable) && viewModel.releaseNotes.value == DataLoadingState.Pending) {
+            viewModel.fetchReleaseNotes()
+        }
+        fragment.onRefresh {
+            val update = release?.takeIf { updateAvailable }
+            if (update != null) {
+                notes.notes = SettingsMarkdown.render(ctx, update.content)
+                return@onRefresh
+            }
+            notes.notes =
+                when (val state = viewModel.releaseNotes.value) {
+                    is DataLoadingState.Error -> "Error: ${state.message ?: state.exception?.localizedMessage}"
+                    DataLoadingState.Pending, DataLoadingState.Loading -> getString(R.string.loading)
+                    is DataLoadingState.Success -> SettingsMarkdown.render(ctx, state.data.content)
+                }
+        }
     }
 
     private val signInAlwaysOn: Boolean
@@ -255,6 +490,14 @@ class AppSettingsFragment : SettingsPageFragment() {
                             )
                         row.summary = if (updateAvailable) release?.version?.toString() else null
                     }
+                }
+            }
+
+            AppPreference.UserGuide -> {
+                SettingsClickPreference(ctx).apply {
+                    title = getString(pref.title)
+                    summary = pref.summary(ctx, null)
+                    onClick = { userGuideUrl()?.let(::openUserGuide) }
                 }
             }
 
@@ -341,7 +584,7 @@ class AppSettingsFragment : SettingsPageFragment() {
                     onClick = {
                         if (viewModel.currentUser.value != null) {
                             viewModel.resetQuickConnectStatus()
-                            openPanel(QuickConnectPage())
+                            openOverlay(QuickConnectPage())
                         }
                     }
                 }
@@ -685,7 +928,7 @@ class AppSettingsFragment : SettingsPageFragment() {
                     this.title = getString(title)
                     onClick = {
                         seerrViewModel.resetStatus()
-                        openPanel(SeerrServerPage.newInstance(method))
+                        openOverlay(SeerrServerPage.newInstance(method))
                     }
                 },
             )
@@ -696,7 +939,7 @@ class AppSettingsFragment : SettingsPageFragment() {
     private fun showVersionDialog() {
         viewModel.fetchReleaseNotes()
         val ctx = requireContext()
-        val dialog = SettingsDialog(ctx, widthDp = 640)
+        val dialog = SettingsDialog(ctx, widthDp = 640, accent = accent)
         val text = scrollingText(ctx, "")
         SettingsMarkdown.styleNotes(text)
         text.maxHeight = (resources.displayMetrics.heightPixels * .7f).toInt()
@@ -715,6 +958,24 @@ class AppSettingsFragment : SettingsPageFragment() {
                 }
             }
         dialog.setOnDismissListener { job.cancel() }
+    }
+
+    /**
+     * The official user guide, full screen in the app (UserGuide.kt). It opens at once on a loading screen. The web
+     * view component loads in the background meanwhile ([warmUpWebView]), and then the one-time signed-in link loads
+     * when the website answers, or the guide's own address (its sign-in page) when it doesn't.
+     */
+    private fun openUserGuide(guideUrl: String) {
+        val dialog = UserGuideDialog(requireContext())
+        track(dialog).show()
+        val token = viewModel.currentUser.value?.accessToken
+        val appContext = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val warmUp = async(WholphinDispatchers.IO) { warmUpWebView(appContext) }
+            val link = token?.let { userGuideLinkApi.signedInLink(it) }
+            warmUp.await()
+            if (dialog.isShowing) dialog.load(link ?: guideUrl)
+        }
     }
 
     private fun track(dialog: Dialog): Dialog {
@@ -761,6 +1022,71 @@ class AppSettingsFragment : SettingsPageFragment() {
     ) {
         super.onViewCreated(view, savedInstanceState)
         val ctx = requireContext()
+        // The full page has no side pane: About shows the notes beside its rows
+        if (!isFullScreen) addNotesPane(ctx)
+        updateCacheUsage()
+
+        viewModel.preferenceDataStore.data.collectWhileStarted { latest ->
+            prefs = latest
+            onPreferences(latest)
+            refreshScreens()
+        }
+        viewModel.currentUser.collectWhileStarted {
+            viewModel.refreshKidProtection()
+            refreshScreens()
+        }
+        if (isFullScreen) {
+            serverRepository.current.collectWhileStarted { refreshScreens() }
+            viewModel.releaseNotes.collectWhileStarted { refreshScreens() }
+        }
+        kidSessionGate.isKidSession.collectWhileStarted {
+            kidSession = it
+            refreshScreens()
+        }
+        viewModel.multiProfile.collectWhileStarted { refreshScreens() }
+        viewModel.deviceProtected.collectWhileStarted { refreshScreens() }
+        viewModel.canTurnOffProtection.collectWhileStarted { refreshScreens() }
+        viewModel.seerrConnection.collectWhileStarted { refreshScreens() }
+        viewModel.externalPlayers.collectWhileStarted { refreshScreens() }
+        localeViewModel.state.collectWhileStarted { refreshScreens() }
+        requestStatus.state.collectWhileStarted { refreshScreens() }
+        updateViewModel.state.collectWhileStarted {
+            val before = topList?.selectedKey
+            refreshScreens()
+            renderNotes()
+            // The update row appeared: take focus only if the user hasn't moved from the first row
+            if (showUpdate && before == firstRowKey) {
+                // After the list has added the row (Preference visibility changes apply on the next frame)
+                view.post { listWith(INSTALL_ROW)?.selectPreference(INSTALL_ROW) }
+            }
+        }
+        viewModel.quickConnectStatus.collectWhileStarted { status ->
+            when (status) {
+                LoadingState.Success -> {
+                    toast(getString(R.string.quick_connect_success))
+                    (topFragment as? QuickConnectPage)?.close()
+                }
+
+                is LoadingState.Error -> {
+                    toast(status.message ?: "Authorization failed")
+                }
+
+                else -> {}
+            }
+        }
+        seerrViewModel.serverConnectionStatus.collectWhileStarted { status ->
+            (topFragment as? SeerrServerPage)?.onStatus(status)
+            if (status == LoadingState.Success && topFragment is SeerrServerPage) {
+                toast(getString(R.string.seerr_server_added))
+                // Back to the settings list: the form and the sign-in choice close
+                closePanel()
+                closePanel()
+            }
+        }
+    }
+
+    /** The side pane's release notes, shown beside a focused "Install update" row */
+    private fun addNotesPane(ctx: android.content.Context) {
         val card =
             AppCompatTextView(ctx).apply {
                 SettingsMarkdown.styleNotes(this)
@@ -783,65 +1109,10 @@ class AppSettingsFragment : SettingsPageFragment() {
                         FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
                     )
                 }
-        updateCacheUsage()
-
-        viewModel.preferenceDataStore.data.collectWhileStarted { latest ->
-            prefs = latest
-            onPreferences(latest)
-            refreshScreens()
-        }
-        viewModel.currentUser.collectWhileStarted {
-            viewModel.refreshKidProtection()
-            refreshScreens()
-        }
-        kidSessionGate.isKidSession.collectWhileStarted {
-            kidSession = it
-            refreshScreens()
-        }
-        viewModel.multiProfile.collectWhileStarted { refreshScreens() }
-        viewModel.deviceProtected.collectWhileStarted { refreshScreens() }
-        viewModel.canTurnOffProtection.collectWhileStarted { refreshScreens() }
-        viewModel.seerrConnection.collectWhileStarted { refreshScreens() }
-        viewModel.externalPlayers.collectWhileStarted { refreshScreens() }
-        localeViewModel.state.collectWhileStarted { refreshScreens() }
-        requestStatus.state.collectWhileStarted { refreshScreens() }
-        updateViewModel.state.collectWhileStarted {
-            val before = topList?.selectedKey
-            refreshScreens()
-            renderNotes()
-            // The update row appeared: take focus only if the user hasn't moved from the first row
-            if (showUpdate && before == firstRowKey) {
-                // After the list has added the row (Preference visibility changes apply on the next frame)
-                view.post { topList?.selectPreference(INSTALL_ROW) }
-            }
-        }
-        viewModel.quickConnectStatus.collectWhileStarted { status ->
-            when (status) {
-                LoadingState.Success -> {
-                    toast(getString(R.string.quick_connect_success))
-                    (childFragmentManager.findFragmentById(R.id.lb_settings_panel) as? QuickConnectPage)?.close()
-                }
-
-                is LoadingState.Error -> {
-                    toast(status.message ?: "Authorization failed")
-                }
-
-                else -> {}
-            }
-        }
-        seerrViewModel.serverConnectionStatus.collectWhileStarted { status ->
-            (childFragmentManager.findFragmentById(R.id.lb_settings_panel) as? SeerrServerPage)?.onStatus(status)
-            if (status == LoadingState.Success && childFragmentManager.findFragmentById(R.id.lb_settings_panel) is SeerrServerPage) {
-                toast(getString(R.string.seerr_server_added))
-                // Back to the settings list: the form and the sign-in choice close
-                childFragmentManager.popBackStack()
-                childFragmentManager.popBackStack()
-            }
-        }
     }
 
     /** The first regular row of the groups (the update row takes focus only if the user is still there) */
-    private val firstRowKey: String = "g0.p0"
+    private val firstRowKey: String get() = if (showsHub) "${HUB_HELP_ROW}0" else "g0.p0"
 
     /** Side effects of a new preference value (the old LaunchedEffects) */
     private fun onPreferences(latest: AppPreferences) {
@@ -894,6 +1165,13 @@ class AppSettingsFragment : SettingsPageFragment() {
         const val ROOT = "root"
         const val NAV_PINS = "navpins"
         const val SEERR_LOGIN = "seerr.login"
+
+        /** The full page's category levels (Option B) */
+        const val CAT_INTERFACE = "cat.interface"
+        const val CAT_PLAYBACK = "cat.playback"
+        const val CAT_PROFILE = "cat.profile"
+        const val CAT_ABOUT = "cat.about"
+        private const val HUB_HELP_ROW = "hub.help."
         private const val INSTALL_ROW = "installUpdate"
         private const val CROSSFADE_MS = 300L
 

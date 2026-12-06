@@ -1,0 +1,272 @@
+package com.github.damontecres.wholphin.leanback.settings
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.view.View
+import androidx.core.content.ContextCompat
+import androidx.leanback.widget.VerticalGridView
+import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
+import androidx.preference.PreferenceGroupAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.github.damontecres.wholphin.leanback.theme.withAlpha
+import java.util.WeakHashMap
+
+/**
+ * WeaselPlex Settings in the phone design (Option B, 2026-12-03): each group of rows sits in a rounded card under its
+ * yellow caps label, like the WeaselPlex phone app's Settings. Only the WeaselPlex settings look
+ * ([SettingsLook.bold]) draws cards; other accents (view options panels) keep their plain lists.
+ *
+ * A card is a run of rows in the list's adapter: it starts after a label ([SettingsCategory]) or at the top of the
+ * list and ends at the next label, divider, search field, [SettingsStandalone] item or the end. Hidden rows are not
+ * in the adapter, so they never split or end a card. The cards are worked out from the adapter, not from the rows on
+ * screen, so a card that is partly scrolled away keeps its square middle and its rounded ends stay where they are.
+ */
+internal object SettingsCards {
+    /** Draws the cards (background, border, dividers) behind the rows of [grid] */
+    fun install(
+        grid: VerticalGridView,
+        accent: Int,
+    ) {
+        for (i in 0 until grid.itemDecorationCount) {
+            if (grid.getItemDecorationAt(i) is CardDecoration) return
+        }
+        grid.addItemDecoration(CardDecoration(grid.context, accent))
+    }
+
+    /** Space above a section label, and above the first one of a list */
+    const val LABEL_TOP_DP = 26f
+    const val FIRST_LABEL_TOP_DP = 4f
+
+    /** Space above a card that follows something other than a label (a divider, the Status card) */
+    const val CARD_GAP_DP = 12f
+
+    /** The card's border and the dividers between its rows */
+    const val BORDER_DP = 1f
+}
+
+/**
+ * Lays out and draws the section cards of one settings list: the rows of a card are inset by the 1dp border and
+ * separated by 1dp dividers (item offsets), and the card is painted under them. The card's accent comes from its rows,
+ * so a level repainted in another accent ([SettingsListFragment.applyAccent]) follows; [fallbackAccent] is for rows
+ * that carry none.
+ */
+private class CardDecoration(
+    context: Context,
+    private val fallbackAccent: Int,
+) : RecyclerView.ItemDecoration() {
+    private val density = context.resources.displayMetrics.density
+    private val border = Math.round(SettingsCards.BORDER_DP * density).coerceAtLeast(1)
+    private val labelTop = Math.round(SettingsCards.LABEL_TOP_DP * density)
+    private val firstLabelTop = Math.round(SettingsCards.FIRST_LABEL_TOP_DP * density)
+    private val cardGap = Math.round(SettingsCards.CARD_GAP_DP * density)
+    private val radius = SettingsLook.CARD_RADIUS_DP * density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val stroke =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = border.toFloat()
+        }
+    private val rect = RectF()
+    private val offsets = Rect()
+
+    /** The offsets each row view was last given, to notice rows whose place in a card changed since */
+    private val given = WeakHashMap<View, Rect>()
+    private var refreshPosted = false
+
+    private fun accentOf(pref: Preference): Int =
+        when (pref) {
+            is SettingsRow -> pref.accent
+            is SettingsCategory -> pref.accent
+            is SettingsSearchPreference -> pref.accent
+            else -> fallbackAccent
+        }
+
+    /** Whether [pref] is a row of a card */
+    private fun inCard(pref: Preference?): Boolean =
+        pref != null &&
+            pref !is PreferenceCategory &&
+            pref !is SettingsDividerPreference &&
+            pref !is SettingsSearchPreference &&
+            pref !is SettingsStandalone &&
+            SettingsLook.bold(accentOf(pref))
+
+    private fun itemAt(
+        adapter: PreferenceGroupAdapter,
+        position: Int,
+    ): Preference? = if (position in 0 until adapter.itemCount) adapter.getItem(position) else null
+
+    /** The offsets of the item at [position] */
+    private fun offsetsFor(
+        adapter: PreferenceGroupAdapter,
+        position: Int,
+        out: Rect,
+    ) {
+        out.setEmpty()
+        val pref = itemAt(adapter, position) ?: return
+        if (pref is PreferenceCategory) {
+            if (!SettingsLook.bold(accentOf(pref))) return
+            // The label's space above it; the label's own padding holds the space below
+            out.top =
+                when {
+                    position == 0 -> if (pref.title.isNullOrEmpty()) 0 else firstLabelTop
+                    else -> labelTop
+                }
+            return
+        }
+        if (!inCard(pref)) return
+        val previous = itemAt(adapter, position - 1)
+        val first = !inCard(previous)
+        val last = !inCard(itemAt(adapter, position + 1))
+        out.left = border
+        out.right = border
+        out.top =
+            when {
+                !first -> border
+                previous == null || previous is PreferenceCategory -> border
+                else -> border + cardGap
+            }
+        out.bottom = if (last) border else 0
+    }
+
+    override fun getItemOffsets(
+        outRect: Rect,
+        view: View,
+        parent: RecyclerView,
+        state: RecyclerView.State,
+    ) {
+        val adapter = parent.adapter as? PreferenceGroupAdapter
+        val position = parent.getChildAdapterPosition(view)
+        if (adapter == null || position == RecyclerView.NO_POSITION) {
+            // A row on its way out keeps its place
+            given[view]?.let(outRect::set) ?: outRect.setEmpty()
+            return
+        }
+        offsetsFor(adapter, position, outRect)
+        given.getOrPut(view, ::Rect).set(outRect)
+    }
+
+    override fun onDraw(
+        canvas: Canvas,
+        parent: RecyclerView,
+        state: RecyclerView.State,
+    ) {
+        val adapter = parent.adapter as? PreferenceGroupAdapter ?: return
+        val children =
+            (0 until parent.childCount)
+                .map { parent.getChildAt(it) }
+                .map { it to parent.getChildAdapterPosition(it) }
+                .filter { it.second != RecyclerView.NO_POSITION }
+                .sortedBy { it.second }
+        var stale = false
+        var cardStart = -1
+        var cardLeft = 0f
+        var cardTop = 0f
+        var cardRight = 0f
+        var cardBottom = 0f
+        var cardAccent = fallbackAccent
+        var lastPosition = -2
+        val members = mutableListOf<View>()
+
+        fun drawCard() {
+            if (cardStart < 0) return
+            rect.set(cardLeft, cardTop, cardRight, cardBottom)
+            fill.color = SettingsLook.CARD_FILL
+            canvas.drawRoundRect(rect, radius, radius, fill)
+            // The 1dp dividers between the rows, across the card inside its border
+            fill.color = withAlpha(cardAccent, SettingsLook.CARD_DIVIDER_ALPHA)
+            members.drop(1).forEach { row ->
+                val top = row.top + row.translationY
+                canvas.drawRect(cardLeft + border, top - border, cardRight - border, top, fill)
+            }
+            stroke.color = withAlpha(cardAccent, SettingsLook.CARD_BORDER_ALPHA)
+            val half = border / 2f
+            rect.inset(half, half)
+            canvas.drawRoundRect(rect, radius - half, radius - half, stroke)
+            cardStart = -1
+            members.clear()
+        }
+
+        for ((child, position) in children) {
+            offsetsFor(adapter, position, offsets)
+            if (given[child]?.equals(offsets) == false) stale = true
+            val pref = adapter.getItem(position)
+            if (!inCard(pref)) {
+                (child.background as? SettingsCardEdges)?.setCardEdges(false, false, false)
+                drawCard()
+                lastPosition = position
+                continue
+            }
+            val first = !inCard(itemAt(adapter, position - 1))
+            val last = !inCard(itemAt(adapter, position + 1))
+            (child.background as? SettingsCardEdges)?.setCardEdges(true, first, last)
+            val top = child.top + child.translationY
+            val bottom = child.bottom + child.translationY
+            if (cardStart >= 0 && (first || position != lastPosition + 1)) drawCard()
+            if (cardStart < 0) {
+                cardStart = position
+                cardAccent = accentOf(pref!!)
+                cardLeft = child.left + child.translationX - border
+                cardRight = child.right + child.translationX + border
+                // A card whose first row is not laid out continues past the top of the list
+                cardTop = if (first) top - border else minOf(top - border, 0f) - 2 * radius
+            }
+            members += child
+            cardBottom = if (last) bottom + border else maxOf(bottom, parent.height.toFloat()) + 2 * radius
+            lastPosition = position
+        }
+        drawCard()
+        if (stale) refreshOffsets(parent)
+    }
+
+    /** Rows whose place in a card changed (a row shown or hidden next to them) get new offsets */
+    private fun refreshOffsets(parent: RecyclerView) {
+        if (refreshPosted) return
+        refreshPosted = true
+        parent.post {
+            refreshPosted = false
+            if (parent.isComputingLayout) {
+                refreshOffsets(parent)
+            } else {
+                parent.invalidateItemDecorations()
+            }
+        }
+    }
+}
+
+/** A row that draws its own frame (the Status card, release notes): no section card is drawn behind it */
+internal interface SettingsStandalone
+
+/** The stroke icons of the phone design (`res/drawable/lb_settings_ic_*.xml`, white, tinted in code) and the crest */
+internal object SettingsIcons {
+    val HELP = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_help
+    val TOUR = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_play_circle
+    val INTERFACE = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_tv
+    val PLAYBACK = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_play
+    val PROFILE = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_person
+    val ABOUT = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_info
+    val ADVANCED = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_gear
+    val GUIDE = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_guide
+    val LIST = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_list
+    val REFRESH = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_refresh
+    val CHEVRON_RIGHT = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_chevron_right
+    val CHEVRON_LEFT = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_chevron_left
+    val CHECK = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_check
+
+    /** A mutable copy of the icon [res], tinted [color] */
+    fun tinted(
+        context: Context,
+        res: Int,
+        color: Int,
+    ): Drawable? = ContextCompat.getDrawable(context, res)?.mutate()?.also { it.setTint(color) }
+
+    /** The WeaselPlex mascot crest beside the Settings heading (weaselfin flavor only, so resolved by name) */
+    fun crest(context: Context): Drawable? {
+        val id = context.resources.getIdentifier("weaselplex_mascot", "drawable", context.packageName)
+        return if (id != 0) ContextCompat.getDrawable(context, id) else null
+    }
+}

@@ -14,6 +14,7 @@ import com.github.damontecres.wholphin.ui.preferences.ConditionalPreferences
 import com.github.damontecres.wholphin.ui.preferences.PreferenceGroup
 import com.github.damontecres.wholphin.ui.preferences.PreferenceScreenOption
 import com.github.damontecres.wholphin.ui.preferences.PreferenceValidation
+import com.github.damontecres.wholphin.ui.setup.userGuideUrl
 import com.github.damontecres.wholphin.util.DebugLogTree
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -502,9 +503,15 @@ sealed interface AppPreference<Pref, T> {
                 setter = { prefs, value ->
                     prefs.updateInterfacePreferences { appThemeColors = value }
                 },
-                displayValues = R.array.app_theme_colors,
-                indexToValue = { AppThemeColors.forNumber(it) },
-                valueToIndex = { if (it != AppThemeColors.UNRECOGNIZED) it.number else 0 },
+                displayValues = if (WEASELPLEX_ONLY_THEME) R.array.app_theme_colors_weaselplex else R.array.app_theme_colors,
+                indexToValue = { if (WEASELPLEX_ONLY_THEME) AppThemeColors.WEASELTV else AppThemeColors.forNumber(it) },
+                valueToIndex = {
+                    when {
+                        WEASELPLEX_ONLY_THEME -> 0
+                        it != AppThemeColors.UNRECOGNIZED -> it.number
+                        else -> 0
+                    }
+                },
             )
 
         val ShowLogos =
@@ -706,6 +713,13 @@ sealed interface AppPreference<Pref, T> {
                 displayValues = R.array.ffmpeg_extension_options,
                 indexToValue = { MediaExtensionStatus.forNumber(it) },
                 valueToIndex = { if (it != MediaExtensionStatus.UNRECOGNIZED) it.number else 0 },
+            )
+
+        /** Settings → Help: the official user guide on the website, full screen in the app (owner, 2026-11-28) */
+        val UserGuide =
+            AppClickablePreference<AppPreferences>(
+                title = R.string.user_guide_title,
+                summary = R.string.user_guide_summary,
             )
 
         /** Settings → Help: starts the coach-mark tour on Home */
@@ -1095,12 +1109,11 @@ val kidHiddenPreferences: Set<AppPreference<*, *>> =
 
 val basicPreferences =
     listOfNotNull(
-        // Help sits at the top, before Interface
-        if (BuildConfig.COACH_MARK_TOUR_ENABLED) {
-            PreferenceGroup(title = R.string.coach_help, preferences = listOf(AppPreference.CoachMarkTour))
-        } else {
-            null
-        },
+        // Help sits at the top, before Interface; the user guide is its first row
+        listOfNotNull(
+            AppPreference.UserGuide.takeIf { userGuideUrl() != null },
+            AppPreference.CoachMarkTour.takeIf { BuildConfig.COACH_MARK_TOUR_ENABLED },
+        ).takeIf { it.isNotEmpty() }?.let { PreferenceGroup(title = R.string.coach_help, preferences = it) },
         PreferenceGroup(
             title = R.string.ui_interface,
             preferences =
@@ -1137,8 +1150,10 @@ val basicPreferences =
                 buildList {
                     add(AppPreference.ProtectProfilePreference)
                     if (BuildConfig.KID_PROFILES_ENABLED) add(AppPreference.ProfilePicture)
-                    add(AppPreference.CustomizeHome)
-                    add(AppPreference.UserPinnedNavDrawerItems)
+                    if (!HIDE_OWNER_REMOVED_ROWS) {
+                        add(AppPreference.CustomizeHome)
+                        add(AppPreference.UserPinnedNavDrawerItems)
+                    }
                     add(AppPreference.UserInterfaceLanguage)
                     add(AppPreference.UserProfileSettings)
                 },
@@ -1159,7 +1174,7 @@ val basicPreferences =
                 buildList {
                     if (BuildConfig.DISCOVER_ENABLED) {
                         add(AppPreference.RequestNotifications)
-                        add(AppPreference.SeerrIntegration)
+                        if (!HIDE_OWNER_REMOVED_ROWS) add(AppPreference.SeerrIntegration)
                     }
                     add(AppPreference.AdvancedSettings)
                 },

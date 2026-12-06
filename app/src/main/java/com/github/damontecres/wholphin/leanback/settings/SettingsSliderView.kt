@@ -17,8 +17,14 @@ import com.github.damontecres.wholphin.preferences.AppThemeColors
 
 /**
  * The bar of a slider setting (the old `SliderBar` as the settings rows drew it): 6dp tall, 12dp while its row is
- * focused, inset 4dp, with a white knob at the value. On the WeaselTV theme it is a black pill outlined and filled in
+ * focused, with a white knob at the value (4dp beyond the bar's half height: 7dp, 10dp focused). The bar is inset by
+ * the focused knob's radius so the knob is never cut off at either end (it was at 0 and at the maximum). On the WeaselTV theme it is a black pill outlined and filled in
  * ice white; other themes draw the theme's active and inactive tracks. The row handles the keys.
+ *
+ * In a section card ([card], the WeaselPlex settings look) it is the design's `.tv-slider`: a 6dp `#2A303B` track
+ * with 3dp corners, the accent fill in a soft glow and a 15dp accent knob; on the focused (solid accent) row the track
+ * darkens and the fill and knob turn dark. The track is inset by [CARD_INSET_DP] on each side for the knob and glow
+ * (the row's layout lets the view reach that far into its padding), and it does not grow on focus.
  */
 class SettingsSliderView
     @JvmOverloads
@@ -31,11 +37,20 @@ class SettingsSliderView
         private val rect = RectF()
         private var percent = 0f
         private var focusedState = false
-        private var barHeight = 6f * density
+        private var barHeight = BAR_DP * density
         private var animator: ValueAnimator? = null
 
         /** The page accent (unused by the Neon recipe, which is ice white in settings) */
         var accent: Int = RailAccents.SETTINGS
+
+        /** The section card look (see the class notes) */
+        var card: Boolean = false
+            set(value) {
+                if (field != value) {
+                    field = value
+                    invalidate()
+                }
+            }
 
         fun setValue(
             value: Long,
@@ -52,8 +67,12 @@ class SettingsSliderView
             if (focused != focusedState) {
                 focusedState = focused
                 animator?.cancel()
+                if (card) {
+                    invalidate()
+                    return
+                }
                 animator =
-                    ValueAnimator.ofFloat(barHeight, (if (focused) 12f else 6f) * density).apply {
+                    ValueAnimator.ofFloat(barHeight, (if (focused) FOCUSED_BAR_DP else BAR_DP) * density).apply {
                         duration = NeonColors.FOCUS_MS
                         addUpdateListener {
                             barHeight = it.animatedValue as Float
@@ -65,7 +84,8 @@ class SettingsSliderView
         }
 
         override fun onDraw(canvas: Canvas) {
-            val inset = 4f * density
+            if (card) return drawCard(canvas)
+            val inset = (FOCUSED_BAR_DP / 2f + KNOB_EXTRA_DP + 1f) * density
             val left = paddingLeft + inset
             val right = width - paddingRight - inset
             val width = (right - left).coerceAtLeast(0f)
@@ -97,7 +117,50 @@ class SettingsSliderView
             }
             paint.style = Paint.Style.FILL
             paint.color = Color.WHITE
-            canvas.drawCircle(x, cy, barHeight + 2, paint)
+            canvas.drawCircle(x, cy, (barHeight / 2f + KNOB_EXTRA_DP * density).coerceAtMost(height / 2f), paint)
+        }
+
+        /** The section card's `.tv-slider` (see the class notes) */
+        private fun drawCard(canvas: Canvas) {
+            val inset = CARD_INSET_DP * density
+            val left = paddingLeft + inset
+            val right = (width - paddingRight - inset).coerceAtLeast(left)
+            val cy = height / 2f
+            val half = CARD_TRACK_DP * density / 2f
+            val radius = half
+            val x = left + (right - left) * percent
+            val alpha = if (isEnabled) 1f else NeonColors.DISABLED_ALPHA
+            paint.style = Paint.Style.FILL
+            paint.color =
+                if (focusedState) {
+                    withAlpha(NeonColors.ON_ACCENT, CARD_FOCUSED_TRACK_ALPHA * alpha)
+                } else {
+                    withAlpha(NeonColors.LINE2, alpha)
+                }
+            rect.set(left, cy - half, right, cy + half)
+            canvas.drawRoundRect(rect, radius, radius, paint)
+            if (x > left) {
+                if (!focusedState) {
+                    // The fill's soft glow (`box-shadow: 0 0 8px` at 60 %): rings fading out around it
+                    val spread = CARD_GLOW_DP * density
+                    val steps = (CARD_GLOW_DP * 2).toInt()
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = spread / steps + .5f
+                    for (i in 0 until steps) {
+                        val distance = spread * (i + .5f) / steps
+                        val strength = 1f - distance / spread
+                        paint.color = withAlpha(accent, CARD_GLOW_ALPHA * strength * strength * alpha)
+                        rect.set(left - distance, cy - half - distance, x + distance, cy + half + distance)
+                        canvas.drawRoundRect(rect, radius + distance, radius + distance, paint)
+                    }
+                    paint.style = Paint.Style.FILL
+                }
+                paint.color = withAlpha(if (focusedState) NeonColors.ON_ACCENT else accent, alpha)
+                rect.set(left, cy - half, x, cy + half)
+                canvas.drawRoundRect(rect, radius, radius, paint)
+            }
+            paint.color = withAlpha(if (focusedState) NeonColors.ON_ACCENT else accent, alpha)
+            canvas.drawCircle(x, cy, CARD_KNOB_DP * density / 2f, paint)
         }
 
         /** `sliderActiveColor`: the filled side */
@@ -130,6 +193,22 @@ class SettingsSliderView
                     withAlpha(palette.secondaryContainer, .66f)
                 }
             }
+        }
+
+        private companion object {
+            const val BAR_DP = 6f
+            const val FOCUSED_BAR_DP = 12f
+
+            /** How far the knob reaches beyond the bar's half height */
+            const val KNOB_EXTRA_DP = 4f
+
+            /** The section card's track, knob, fill glow and the room kept at each end for the knob */
+            const val CARD_TRACK_DP = 6f
+            const val CARD_KNOB_DP = 15f
+            const val CARD_GLOW_DP = 6f
+            const val CARD_GLOW_ALPHA = .3f
+            const val CARD_FOCUSED_TRACK_ALPHA = .25f
+            const val CARD_INSET_DP = 8f
         }
 
         override fun onDetachedFromWindow() {
