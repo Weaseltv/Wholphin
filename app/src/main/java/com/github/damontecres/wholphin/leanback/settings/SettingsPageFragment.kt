@@ -417,6 +417,12 @@ abstract class SettingsPageFragment :
             if (column == 0) R.id.lb_settings_column_start else R.id.lb_settings_column_end,
         ) as? SettingsListFragment
 
+    /**
+     * [columnList], but only a list on screen. With an empty column (a one-column level such as Interface or Profile),
+     * [columnList] finds the list the level below left there, kept for BACK.
+     */
+    private fun shownColumnList(column: Int): SettingsListFragment? = columnList(column)?.takeIf { it.isAdded && !it.isRemoving }
+
     /** What is on top: the top overlay, else the level (a full page: its start column) */
     val topFragment: Fragment?
         get() =
@@ -453,12 +459,16 @@ abstract class SettingsPageFragment :
 
     private val layersChanged = FragmentManager.OnBackStackChangedListener { onLayersChanged() }
 
-    /** Which column has the focus, so BACK to a level gives it back to that column */
+    /**
+     * Which column has the focus, so BACK to a level gives it back to that column. Only the lists on screen count: on
+     * a one-column level, the main page's end list (kept for BACK) lost its mark at every move, so BACK from Interface or
+     * Profile left the main page with no focused row (v1.2.53, found by the guide capture on 2026-12-06).
+     */
     private val focusChanged =
         ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
             val column = columns?.columnOf(newFocus) ?: return@OnGlobalFocusChangeListener
-            columnList(0)?.hadFocus = column == 0
-            columnList(1)?.hadFocus = column == 1
+            shownColumnList(0)?.hadFocus = column == 0
+            shownColumnList(1)?.hadFocus = column == 1
         }
 
     /**
@@ -491,14 +501,34 @@ abstract class SettingsPageFragment :
                     target.requestFocus()
                 } else {
                     // The level under it changed too (eg Seerr's sign-in closed both): its list takes the focus first
-                    top.post { if (isAdded && !panel.hasFocus()) top.requestFocus() }
+                    top.post { focusShownLayer(top) }
                 }
             }
 
             takeFocus -> {
-                top.post { if (isAdded && !panel.hasFocus()) top.requestFocus() }
+                top.post { focusShownLayer(top) }
             }
         }
+    }
+
+    /**
+     * After a change that should keep the focus on the page: unless a list or overlay now on screen has it, its column
+     * that had it last (else the start column) takes it. The closed level's rows fade out and can hold the focus
+     * meanwhile, so the panel having the focus isn't enough.
+     */
+    private fun focusShownLayer(top: View) {
+        if (!isAdded) return
+        val focused = panel.findFocus()
+        val overlay = overlays.lastOrNull()
+        if (overlay != null) {
+            val view = overlay.view ?: return
+            if (focused == null || !isInside(focused, view)) view.requestFocus()
+            return
+        }
+        val lists = listOfNotNull(shownColumnList(0), shownColumnList(1))
+        if (focused != null && lists.any { list -> list.view?.let { isInside(focused, it) } == true }) return
+        val list = lists.firstOrNull { it.hadFocus } ?: lists.firstOrNull()
+        if (list?.listView?.requestFocus() != true) top.requestFocus()
     }
 
     private fun isInside(
