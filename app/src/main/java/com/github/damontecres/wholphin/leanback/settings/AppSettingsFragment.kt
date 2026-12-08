@@ -134,6 +134,15 @@ class AppSettingsFragment : SettingsPageFragment() {
 
     override fun placesColumns(key: String): Boolean = isFullScreen && ((key == ROOT && showsHub) || key == CAT_ABOUT)
 
+    override fun onListViewCreated(
+        fragment: SettingsListFragment,
+        grid: androidx.leanback.widget.VerticalGridView,
+    ) {
+        super.onListViewCreated(fragment, grid)
+        // The hub's columns move only when they must, and never leave CATEGORIES half under the rule
+        if (showsHub && fragment.screenKey == ROOT) SettingsHubScroll.install(grid)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = initialAppPreferences
