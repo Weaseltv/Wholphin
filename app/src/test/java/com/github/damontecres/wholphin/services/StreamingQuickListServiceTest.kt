@@ -114,7 +114,13 @@ class StreamingQuickListServiceTest {
     }
 
     private suspend fun newest(service: StreamingQuickListService): List<UUID> =
-        withTimeout(5_000) { service.newest(userId, collectionId).last().items.map { it.id } }
+        withTimeout(5_000) {
+            service
+                .newest(userId, collectionId)
+                .last()
+                .items
+                .map { it.id }
+        }
 
     @Test
     fun `Members added on the server show the next time the page opens, without restarting`() =
