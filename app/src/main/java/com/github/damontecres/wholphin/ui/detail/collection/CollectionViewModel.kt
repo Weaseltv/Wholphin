@@ -129,6 +129,8 @@ class CollectionViewModel
 
         init {
             addCloseable { release() }
+            // A streaming collection's list is checked against the server's member count; asked for alongside the collection
+            if (BuildConfig.FLAVOR == "weaselfin") serverRepository.currentUser?.id?.let { quickListService.opening(it, itemId) }
             // Get global per-user view options for collections
             viewOptionsFlow.collectLatestIn(viewModelScope) { viewOptions ->
                 Timber.v("Updated viewOptions")
