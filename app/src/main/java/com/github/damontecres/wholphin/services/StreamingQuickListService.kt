@@ -7,6 +7,8 @@ import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.api.client.ApiClient
@@ -52,9 +55,13 @@ import kotlin.time.Duration.Companion.seconds
  * restarts. NEW, Popular, Trending and Top 10, and the ALL / MOVIES / SHOWS
  * filters, are then built from it instantly. Popular, Trending and Top 10 follow the server's saved
  * lists ([JustWatchRowService.serviceList]), or JustWatch's rankings matched here when it has none.
- * Snapshots older than [REFRESH_AFTER] are shown and refreshed in the background for next time;
- * older than [MAX_AGE] they're fetched again first. Watched and favourite changes made in the app since a snapshot was
- * taken are shown over it ([userDataChanged]).
+ * Snapshots older than [REFRESH_AFTER] are shown and refreshed in the background for next time, in memory as well as
+ * on disk; older than [MAX_AGE] they're fetched again first. Watched and favourite changes made in the app since a
+ * snapshot was taken are shown over it ([userDataChanged]).
+ *
+ * Opening a collection's page checks its snapshot against the server's member count ([opening], [isCurrent]): a
+ * snapshot with another count isn't shown, the members are fetched again first (owner, 2026-12-07: Fox Nation said
+ * "166 items" over the 32 it had that morning until the app was closed).
  *
  * Work runs in this service's own scope and is shared, so leaving a page or moving focus never
  * throws away a load, and asking again joins the load already running.
@@ -78,11 +85,18 @@ class StreamingQuickListService
             val items: List<BaseItemDto>,
             /** Kid content rules: the rules the items were filtered by ([rulesTag]), null for adults */
             val rules: String? = null,
+            /** [Snapshot.count]; null in snapshots saved before 2026-12-08 */
+            val count: Int? = null,
         )
 
         private class Snapshot(
             val savedAt: Long,
             val items: List<BaseItem>,
+            /**
+             * How many members the server had when [items] were fetched, before the kid content rules removed any:
+             * what [memberCount] answers while they're unchanged. Null if unknown
+             */
+            val count: Int?,
         ) {
             /** Members by "m:<tmdb id>" (movies) or "t:<tmdb id>" (shows). */
             val byTmdbId: Map<String, BaseItem> =
@@ -162,6 +176,38 @@ class StreamingQuickListService
 
         /** Collections loading on screen; background prefetching waits for these. */
         private val foregroundLoads = MutableStateFlow(0)
+
+        /** A page opening ([opening]): when, and the member count asked for then (null when there was nothing to check) */
+        private class OpenCheck(
+            val at: Long,
+            val count: Deferred<Int?>,
+        )
+
+        /** Pages opened whose snapshot hasn't been checked yet, by member and collection; guarded by itself */
+        private val openChecks = HashMap<Pair<UUID, UUID>, OpenCheck>()
+
+        /** Snapshots being refreshed in the background ([refreshIfOld]); guarded by itself */
+        private val refreshing = HashSet<Key>()
+
+        /**
+         * [collectionId]'s page is opening for [userId]: its list's snapshot is checked against the server's member count
+         * before it's shown ([isCurrent]). The count is asked for now, while the page loads the collection itself, so the
+         * list doesn't wait for it; only for a collection with a snapshot (only streaming collections have one).
+         */
+        fun opening(
+            userId: UUID,
+            collectionId: UUID,
+        ) {
+            val count =
+                scope.async {
+                    val loaded = lock.withLock { inMemory.keys.any { it.userId == userId && it.collectionId == collectionId } }
+                    if (loaded || file(userId, collectionId).exists()) countOrNull(userId, collectionId) else null
+                }
+            synchronized(openChecks) {
+                openChecks.values.removeAll { age(it.at) > OPEN_CHECK_KEEP.inWholeMilliseconds }
+                openChecks[userId to collectionId] = OpenCheck(System.currentTimeMillis(), count)
+            }
+        }
 
         /** The collection's members newest first, as pages arrive, ending with the complete list. */
         fun newest(
@@ -399,32 +445,47 @@ class StreamingQuickListService
                 inMemory.keys
                     .filter { it.userId != key.userId || it.rules != key.rules || it.epoch != key.epoch }
                     .forEach { stale -> inMemory.remove(stale)?.result?.cancel() }
+                // The first list of a page that just opened checks the snapshot against the server
+                val opened = synchronized(openChecks) { openChecks.remove(key.userId to key.collectionId) }
+                var previous: Snapshot? = null
                 inMemory[key]?.let { existing ->
                     val result = existing.result
-                    val failed = result.isCompleted && result.getCompletionExceptionOrNull() != null
-                    val expired = result.isCompleted && !failed && age(result.getCompleted().savedAt) > MAX_AGE.inWholeMilliseconds
-                    if (!failed && !expired) return@withLock existing
+                    // Being loaded right now
+                    if (!result.isCompleted) return@withLock existing
+                    val snapshot = if (result.getCompletionExceptionOrNull() == null) result.getCompleted() else null
+                    if (snapshot != null && age(snapshot.savedAt) < MAX_AGE.inWholeMilliseconds) {
+                        if (opened == null) {
+                            refreshIfOld(key, snapshot)
+                            return@withLock existing
+                        }
+                        previous = snapshot
+                    }
                 }
+                val count = opened?.takeIf { age(it.at) < OPEN_COUNT_FOR.inWholeMilliseconds }?.count
                 val progress = MutableStateFlow(Progress(emptyList(), false))
-                Load(progress, scope.async { load(key, progress) }).also {
+                Load(progress, scope.async { load(key, progress, previous, count) }).also {
                     inMemory[key] = it
                     while (inMemory.size > MEMORY_SNAPSHOTS) inMemory.remove(inMemory.keys.first())
                 }
             }
 
+        /**
+         * The snapshot for [key]: [previous] (the one in memory) or the saved one while it still has the server's members
+         * ([isCurrent], using the [count] its page asked for if any), else the members fetched now.
+         */
         private suspend fun load(
             key: Key,
             progress: MutableStateFlow<Progress>,
+            previous: Snapshot?,
+            count: Deferred<Int?>?,
         ): Snapshot =
             try {
-                val saved = readSaved(key)
-                if (saved != null && age(saved.savedAt) < MAX_AGE.inWholeMilliseconds) {
-                    if (age(saved.savedAt) > REFRESH_AFTER.inWholeMilliseconds) {
-                        // Show what's saved now and refresh it for next time
-                        scope.launch { runCatching { fetchAndSave(key, progress = null, background = true) } }
-                    }
-                    progress.value = Progress(saved.items, true, saved.savedAt)
-                    saved
+                val current = previous ?: readSaved(key)?.takeIf { age(it.savedAt) < MAX_AGE.inWholeMilliseconds }
+                if (current != null && isCurrent(key, current, count)) {
+                    // Shown now; an old one is refreshed for next time
+                    refreshIfOld(key, current)
+                    progress.value = Progress(current.items, true, current.savedAt)
+                    current
                 } else {
                     fetchAndSave(key, progress, background = false)
                 }
@@ -433,6 +494,113 @@ class StreamingQuickListService
                 progress.value = progress.value.copy(complete = true)
                 throw ex
             }
+
+        /**
+         * Whether [snapshot] still has the server's members, by their count (owner, 2026-12-07): [count] if its page
+         * asked for it, else one small request. The server applies the member's parental limits to the count, as it did
+         * to the snapshot; the kid content rules filter the snapshot afterwards, so it's compared with
+         * [Snapshot.count]. A count that can't be had within [CHECK_TIMEOUT] doesn't hold the list up: the snapshot is
+         * shown. A count can stay the same while members change (one in, one out); [refreshIfOld] covers that.
+         */
+        private suspend fun isCurrent(
+            key: Key,
+            snapshot: Snapshot,
+            count: Deferred<Int?>?,
+        ): Boolean {
+            val expected = snapshot.count ?: return false
+            val started = System.currentTimeMillis()
+            val now =
+                withTimeoutOrNull(CHECK_TIMEOUT) {
+                    count?.await() ?: countOrNull(key.userId, key.collectionId)
+                }
+            Timber.d(
+                "Snapshot check for %s: %s members, the server %s (waited %s ms)",
+                key.collectionId,
+                expected,
+                now,
+                System.currentTimeMillis() - started,
+            )
+            if (now == null) return true
+            if (now != expected) Timber.i("Snapshot for %s has %s members, the server %s: fetching again", key.collectionId, expected, now)
+            return now == expected
+        }
+
+        /** [memberCount], or null if the server couldn't say */
+        private suspend fun countOrNull(
+            userId: UUID,
+            collectionId: UUID,
+        ): Int? =
+            try {
+                memberCount(userId, collectionId)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Couldn't count the members of %s", collectionId)
+                null
+            }
+
+        /**
+         * How many members [collectionId] has for [userId] now, asked the way a snapshot is fetched but without any of
+         * them (0.01 s for Fox Nation's 166, 0.05-0.08 s for Netflix's 2,266 on the server, 2026-12-07). No items come
+         * back, so the kid content rules remove none: it's the server's count.
+         */
+        private suspend fun memberCount(
+            userId: UUID,
+            collectionId: UUID,
+        ): Int? {
+            val started = System.currentTimeMillis()
+            return GetItemsRequestHandler
+                .execute(
+                    api,
+                    GetItemsRequest(
+                        userId = userId,
+                        parentId = collectionId,
+                        includeItemTypes = StreamingCollections.types,
+                        recursive = false,
+                        limit = 0,
+                        enableTotalRecordCount = true,
+                        enableImages = false,
+                        enableUserData = false,
+                    ),
+                ).content.totalRecordCount
+                .also { Timber.d("Member count for %s: %s in %s ms", collectionId, it, System.currentTimeMillis() - started) }
+        }
+
+        /**
+         * Fetch [snapshot]'s members again in the background if it's older than [REFRESH_AFTER], and from then on show
+         * the new ones: in memory too, not only on disk, so a list kept in memory doesn't stay as it was for as long as
+         * the app runs. One refresh at a time per list.
+         */
+        private fun refreshIfOld(
+            key: Key,
+            snapshot: Snapshot,
+        ) {
+            if (age(snapshot.savedAt) <= REFRESH_AFTER.inWholeMilliseconds) return
+            if (!synchronized(refreshing) { refreshing.add(key) }) return
+            scope.launch {
+                try {
+                    val fresh = fetchAndSave(key, progress = null, background = true)
+                    lock.withLock {
+                        // Only over an older snapshot still in memory for this session, never over a load under way
+                        val shown = inMemory[key]?.result
+                        val older =
+                            shown != null &&
+                                shown.isCompleted &&
+                                shown.getCompletionExceptionOrNull() == null &&
+                                shown.getCompleted().savedAt < fresh.savedAt
+                        if (older && inEpoch(key)) {
+                            inMemory[key] = Load(MutableStateFlow(Progress(fresh.items, true, fresh.savedAt)), CompletableDeferred(fresh))
+                        }
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.w(ex, "Couldn't refresh the snapshot for %s", key.collectionId)
+                } finally {
+                    synchronized(refreshing) { refreshing.remove(key) }
+                }
+            }
+        }
 
         /**
          * Fetch the members newest first, all in one request.
@@ -476,15 +644,17 @@ class StreamingQuickListService
                     ),
                 )
             if (session != null && !session.made(kidContentGuard.sessionOf(response.headers))) throw StaleSessionException()
+            // Before the kid content rules removed any: what the server counts ([memberCount]) while the members stay
+            val count = response.content.items.size + (KidContentGuard.removedBy(response.headers) ?: 0)
             val items = response.content.items.distinctBy { it.id }
             Timber.d("Snapshot for %s: %s items in %s ms", key.collectionId, items.size, System.currentTimeMillis() - started)
             // The members as the server had them when asked: a change made while it answered is still shown over them
             val now = started
             stillCurrent()
             runCatching {
-                file(key).apply { parentFile?.mkdirs() }.writeText(json.encodeToString(SavedSnapshot(now, items, key.rules)))
+                file(key).apply { parentFile?.mkdirs() }.writeText(json.encodeToString(SavedSnapshot(now, items, key.rules, count)))
             }.onFailure { Timber.w(it, "Couldn't save snapshot for %s", key.collectionId) }
-            val snapshot = Snapshot(now, items.map { BaseItem(it, true) })
+            val snapshot = Snapshot(now, items.map { BaseItem(it, true) }, count)
             progress?.value = Progress(snapshot.items, true, snapshot.savedAt)
             return snapshot
         }
@@ -497,7 +667,11 @@ class StreamingQuickListService
                     ?.let { json.decodeFromString<SavedSnapshot>(it) }
                     // Kid content rules: only a snapshot filtered by this session's rules
                     ?.takeIf { it.rules == key.rules }
-                    ?.let { saved -> Snapshot(saved.savedAt, saved.items.map { BaseItem(it, true) }) }
+                    ?.let { saved ->
+                        // Saved before the count was: an adult's list is the server's whole answer
+                        val count = saved.count ?: saved.items.size.takeIf { saved.rules == null }
+                        Snapshot(saved.savedAt, saved.items.map { BaseItem(it, true) }, count)
+                    }
             }.onFailure { Timber.w(it, "Couldn't read snapshot for %s", key.collectionId) }
                 .getOrNull()
 
@@ -506,7 +680,12 @@ class StreamingQuickListService
 
         private fun age(time: Long) = System.currentTimeMillis() - time
 
-        private fun file(key: Key) = File(context.cacheDir, "streaming-collections/${key.userId}_${key.collectionId}.json")
+        private fun file(key: Key) = file(key.userId, key.collectionId)
+
+        private fun file(
+            userId: UUID,
+            collectionId: UUID,
+        ) = File(context.cacheDir, "streaming-collections/${userId}_$collectionId.json")
 
         private fun changesFile() = File(context.cacheDir, "streaming-collections/changes.json")
 
@@ -514,6 +693,15 @@ class StreamingQuickListService
             private const val MEMORY_SNAPSHOTS = 3
             private val REFRESH_AFTER = 30.minutes
             private val MAX_AGE = 24.hours
+
+            /** How long a snapshot's list waits for the server's member count before showing it unchecked */
+            private val CHECK_TIMEOUT = 2.seconds
+
+            /** A member count asked for when a page opened is used for this long; after that the list asks again */
+            private val OPEN_COUNT_FOR = 1.minutes
+
+            /** A page opened this long ago whose list never used a snapshot (eg a non-streaming collection) is forgotten */
+            private val OPEN_CHECK_KEEP = 30.minutes
 
             /** Home's background prefetch only refreshes lists older than this, to spare the server. */
             private val PREFETCH_REFRESH_AFTER = 6.hours
