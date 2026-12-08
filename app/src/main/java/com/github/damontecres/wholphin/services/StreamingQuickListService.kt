@@ -508,10 +508,19 @@ class StreamingQuickListService
             count: Deferred<Int?>?,
         ): Boolean {
             val expected = snapshot.count ?: return false
+            val started = System.currentTimeMillis()
             val now =
                 withTimeoutOrNull(CHECK_TIMEOUT) {
                     count?.await() ?: countOrNull(key.userId, key.collectionId)
-                } ?: return true
+                }
+            Timber.d(
+                "Snapshot check for %s: %s members, the server %s (waited %s ms)",
+                key.collectionId,
+                expected,
+                now,
+                System.currentTimeMillis() - started,
+            )
+            if (now == null) return true
             if (now != expected) Timber.i("Snapshot for %s has %s members, the server %s: fetching again", key.collectionId, expected, now)
             return now == expected
         }
@@ -538,8 +547,9 @@ class StreamingQuickListService
         private suspend fun memberCount(
             userId: UUID,
             collectionId: UUID,
-        ): Int? =
-            GetItemsRequestHandler
+        ): Int? {
+            val started = System.currentTimeMillis()
+            return GetItemsRequestHandler
                 .execute(
                     api,
                     GetItemsRequest(
@@ -553,6 +563,8 @@ class StreamingQuickListService
                         enableUserData = false,
                     ),
                 ).content.totalRecordCount
+                .also { Timber.d("Member count for %s: %s in %s ms", collectionId, it, System.currentTimeMillis() - started) }
+        }
 
         /**
          * Fetch [snapshot]'s members again in the background if it's older than [REFRESH_AFTER], and from then on show
