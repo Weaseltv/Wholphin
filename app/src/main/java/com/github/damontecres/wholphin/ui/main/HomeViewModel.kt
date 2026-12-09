@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -109,7 +110,10 @@ class HomeViewModel
         val shown: StateFlow<HomeState> =
             combine(_state, recentlyAddedShows.loaded) { state, loaded ->
                 state.copy(homeRows = recentlyAddedShows.withExtras(state.homeRows, loaded))
-            }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeState.EMPTY)
+            }
+                // The cards are made off the main thread, like their BaseItemUi
+                .flowOn(WholphinDispatchers.Default)
+                .stateIn(viewModelScope, SharingStarted.Eagerly, HomeState.EMPTY)
 
         init {
             datePlayedService.invalidateAll()

@@ -157,7 +157,8 @@ class RecentlyAddedShowsTest {
             // Exactly 24 hours before the newest still counts; a minute more doesn't
             episodes[show] = listOf(at(8, 12), at(8, 1), at(7, 12), at(7, 11).plusMinutes(59))
             assertEquals(3, service().latestBatch(user, show))
-            assertNull(service().latestBatch(user, UUID.randomUUID()))
+            // None: nothing new, and not a failure to ask again
+            assertEquals(0, service().latestBatch(user, UUID.randomUUID()))
         }
 
     @Test
@@ -232,6 +233,33 @@ class RecentlyAddedShowsTest {
             service.request(this, user, listOf(showsRow(series)))
             advanceUntilIdle()
             assertEquals(13, service.loaded.value.counts[series.id])
+        }
+
+    @Test
+    fun aCountIsTakenAgainOnceItsOldTheOldOneShownMeanwhile() =
+        runTest {
+            val service = service()
+            var now = 0L
+            service.clock = { now }
+            val season = card(BaseItemKind.SEASON, overview = "x")
+            episodes[season.id] = batch(3, at(8))
+            service.request(this, user, listOf(showsRow(season)))
+            advanceUntilIdle()
+
+            // Two more episodes of the same season, under the same card
+            episodes[season.id] = batch(5, at(9))
+            now += RecentlyAddedShows.COUNT_FRESH_FOR.inWholeMilliseconds - 1
+            service.request(this, user, listOf(showsRow(season)))
+            advanceUntilIdle()
+            assertEquals(1, countRequests().size)
+            assertEquals(3, service.loaded.value.counts[season.id])
+
+            now += 1
+            service.request(this, user, listOf(showsRow(season)))
+            assertEquals(3, service.loaded.value.counts[season.id])
+            advanceUntilIdle()
+            assertEquals(2, countRequests().size)
+            assertEquals(5, service.loaded.value.counts[season.id])
         }
 
     @Test

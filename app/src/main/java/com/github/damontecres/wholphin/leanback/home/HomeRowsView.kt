@@ -485,9 +485,18 @@ class HomeRowsView(
             h.bind(item)
             headerBound = true
         }
-        if (item != null && item != shownItem) callbacks.onUpdateBackdrop(item)
+        if (item != null && !sameBackdrop(item, shownItem)) callbacks.onUpdateBackdrop(item)
         shownItem = item
     }
+
+    /**
+     * Whether [a] and [b] show the same backdrop: the same title and images. A Recently Added TV Shows card getting its
+     * count or show overview doesn't start its backdrop again.
+     */
+    private fun sameBackdrop(
+        a: BaseItem,
+        b: BaseItem?,
+    ): Boolean = a.data == b?.data && a.useSeriesForPrimary == b.useSeriesForPrimary && a.imageUrlOverride == b.imageUrlOverride
 
     /**
      * The header's height budget (WeaselTV): keep the next kicker, title and rule above the viewport edge, using the

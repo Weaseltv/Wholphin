@@ -42,9 +42,10 @@ import kotlin.time.toJavaDuration
  *   the paging stops at that first older one.
  * - The show's overview, for a Season or Episode card without one of its own: one request for all such shows.
  *
- * One per Home screen (not a singleton): counts are kept per card and overviews per show for the screen's life, and a
- * card is never asked for twice while it's in flight. One that failed is asked again on a later Home update, at most
- * once per [RETRY_AFTER].
+ * One per Home screen (not a singleton): overviews are kept per show for the screen's life, and counts per card. As
+ * Home stays alive while the app runs, a count is taken again on a Home update once it's [COUNT_FRESH_FOR] old (a
+ * season can get more episodes under the same card), the old one shown until then. A card is never asked for twice
+ * while it's in flight; one that failed is asked again on a later Home update, at most once per [RETRY_AFTER].
  */
 class RecentlyAddedShows
     @Inject
@@ -71,6 +72,9 @@ class RecentlyAddedShows
         /** When a card's count or a show's overview last failed */
         private val failedAt = HashMap<UUID, Long>()
 
+        /** When each card's count was taken */
+        private val countedAt = HashMap<UUID, Long>()
+
         private val counting = Semaphore(MAX_PARALLEL)
 
         /** Exposed for tests */
@@ -94,6 +98,7 @@ class RecentlyAddedShows
                         this.userId = userId
                         inFlight.clear()
                         failedAt.clear()
+                        countedAt.clear()
                         _loaded.value = Loaded()
                     }
                     val loaded = _loaded.value
@@ -104,7 +109,7 @@ class RecentlyAddedShows
                             .filter { it.type == BaseItemKind.SEASON || it.type == BaseItemKind.SERIES }
                             .map { it.id }
                             .distinct()
-                            .filter { it !in loaded.counts && wanted(it) }
+                            .filter { id -> countedAt[id]?.let { now - it < COUNT_FRESH_FOR.inWholeMilliseconds } != true && wanted(id) }
                     val toDescribe =
                         cards
                             .filter {
@@ -139,8 +144,10 @@ class RecentlyAddedShows
                     if (this.userId == userId) {
                         inFlight -= cardId
                         if (counted != null) {
+                            countedAt[cardId] = clock()
                             _loaded.update { it.copy(counts = it.counts + (cardId to counted)) }
                         } else {
+                            // A count taken earlier stays until a new one is had
                             failedAt[cardId] = clock()
                         }
                     }
@@ -150,12 +157,12 @@ class RecentlyAddedShows
 
         /**
          * How many of [parentId]'s episodes (a season's or a show's) came in its latest batch: newest first, down to the
-         * first one added more than [BATCH_WINDOW] before the newest. Null when it has none.
+         * first one added more than [BATCH_WINDOW] before the newest. 0 when it has none.
          */
         internal suspend fun latestBatch(
             userId: UUID,
             parentId: UUID,
-        ): Int? {
+        ): Int {
             var cutoff: LocalDateTime? = null
             var count = 0
             var start = 0
@@ -185,7 +192,7 @@ class RecentlyAddedShows
                     if (created < oldest) return count
                     count++
                 }
-                if (page.size < PAGE_SIZE) return count.takeIf { cutoff != null }
+                if (page.size < PAGE_SIZE) return count
                 start += page.size
             }
             Timber.w("Recently added: %s has more than %s episodes in its latest batch", parentId, count)
@@ -282,6 +289,9 @@ class RecentlyAddedShows
 
             /** A card or show that failed is asked again after this long, on a later Home update */
             val RETRY_AFTER = 1.minutes
+
+            /** A card's count is taken again after this long, on a later Home update */
+            val COUNT_FRESH_FOR = 30.minutes
 
             private val SHOW_KINDS = setOf(BaseItemKind.SERIES, BaseItemKind.SEASON, BaseItemKind.EPISODE)
 
