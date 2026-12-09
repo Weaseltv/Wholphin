@@ -57,6 +57,7 @@ import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.showOverviews
 import com.github.damontecres.wholphin.ui.components.CollectionFolderState
 import com.github.damontecres.wholphin.ui.components.CollectionFolderViewActions
 import com.github.damontecres.wholphin.ui.components.ViewOptions
@@ -569,8 +570,12 @@ class FolderContentView(
             return true
         }
 
+        /** The item [bindDetails] shows */
+        private var detailsItem: BaseItem? = null
+
         fun bindDetails(item: BaseItem?) {
             if (!options.showDetails) return
+            detailsItem = item
             detailsTitle.bind(item, true, CardImages.imageUrlService(context))
             val url =
                 item?.imageUrlOverride
@@ -581,8 +586,14 @@ class FolderContentView(
             detailsImage.load(url) { crossfade(300) }
             detailsQuick.showIf(item != null)
             item?.let { detailsQuick.bind(it.ui.quickDetailsText, null) }
-            detailsOverview.setText(item?.data?.overview ?: "")
+            detailsOverview.setText(detailsOverviewOf(item))
         }
+
+        /** [item]'s overview; a season without one shows its show's, once that's in (owner 2026-12-09) */
+        private fun detailsOverviewOf(item: BaseItem?): String =
+            showOverviews(context)
+                .headerOverview(item) { if (detailsItem === item) detailsOverview.setText(detailsOverviewOf(item)) }
+                .orEmpty()
 
         private inner class ListAdapter : RecyclerView.Adapter<ListHolder>() {
             var items: List<BaseItem?> = emptyList()
@@ -623,8 +634,9 @@ class FolderContentView(
 
             fun bind(item: BaseItem?) {
                 row.setLeading(if (item?.favorite == true) ListLeading.Custom(heart) else null)
-                row.setHeadline(item?.title.orEmpty())
-                row.setSupporting(item?.subtitle)
+                // A season names its show: "Mia and Me" over "S4 · 2023" (owner 2026-12-09)
+                row.setHeadline(item?.cardTitle.orEmpty())
+                row.setSupporting(item?.cardSubtitle)
                 row.setTrailing(
                     item
                         ?.data

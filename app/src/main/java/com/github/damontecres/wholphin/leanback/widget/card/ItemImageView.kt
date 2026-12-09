@@ -41,6 +41,8 @@ data class ItemImageState(
     /** Colour of the WeaselTV progress bar (the item's type accent) */
     val progressAccent: Int = accent,
     val typeBadge: String? = null,
+    /** Shown in the count badge in place of [unwatchedCount] (a Recently Added TV Shows card's "S4 · 26 New") */
+    val countText: String? = null,
     val useFallbackText: Boolean = true,
     val scale: CardImageScale = CardImageScale.FIT,
     val fallback: ItemImageFallback = ItemImageFallback.DEFAULT,
@@ -290,11 +292,12 @@ class ItemImageView(
             val percent = state.watchedPercent
             val showWatched = state.watched && (percent == null || percent <= 0.0 || percent >= 100.0)
             watched.visibility = if (showWatched) View.VISIBLE else View.GONE
-            unwatched.visibility = if (state.unwatchedCount > 0) View.VISIBLE else View.GONE
-            if (state.unwatchedCount > 0) {
+            val countText = state.countText ?: state.unwatchedCount.takeIf { it > 0 }?.toString()
+            unwatched.visibility = if (countText != null) View.VISIBLE else View.GONE
+            if (countText != null) {
                 val bgAlpha = (countAppearance?.badgeBackgroundOpacityPercent ?: 50) / 100f
                 unwatched.bind(
-                    state.unwatchedCount.toString(),
+                    countText,
                     countSpec,
                     textAlpha,
                     (((bgAlpha.coerceIn(0f, 1f) * 255).toInt()) shl 24),

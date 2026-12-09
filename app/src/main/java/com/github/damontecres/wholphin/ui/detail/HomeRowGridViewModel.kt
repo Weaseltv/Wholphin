@@ -13,6 +13,7 @@ import com.github.damontecres.wholphin.services.HomeSettingsService
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.RecentlyAddedShows
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamChoiceService
 import com.github.damontecres.wholphin.services.ThemeSongPlayer
@@ -36,12 +37,20 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.jellyfin.sdk.model.api.BaseItemKind
 import timber.log.Timber
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
 
 /*
  * The More (MoreHomeRow) page's ViewModel and state, Compose-free (moved unchanged from HomeRowGrid.kt for the
@@ -64,6 +73,7 @@ class HomeRowGridViewModel
         private val mediaManagementService: MediaManagementService,
         val streamChoiceService: StreamChoiceService,
         val serverReportService: ServerReportService,
+        private val recentlyAddedShows: RecentlyAddedShows,
         @Assisted private val title: StringProvider,
         @Assisted private val rowConfig: HomeRowConfig,
     ) : ViewModel(),
@@ -77,8 +87,43 @@ class HomeRowGridViewModel
         }
 
         private val _state = MutableStateFlow(HomeRowGridState())
-        val state: StateFlow<HomeRowGridState> = _state
+
+        /** Recently Added TV Shows' page: its Season and Series cards' badges as in the row (owner 2026-12-09) */
+        private val showsRow = RecentlyAddedShows.isShowsRow(rowConfig)
+
+        val state: StateFlow<HomeRowGridState> =
+            if (showsRow) {
+                combine(_state, recentlyAddedShows.loaded) { state, loaded ->
+                    state.copy(loading = recentlyAddedShows.withExtras(listOf(state.loading), loaded).single())
+                }.flowOn(WholphinDispatchers.Default)
+                    .stateIn(viewModelScope, SharingStarted.Eagerly, HomeRowGridState())
+            } else {
+                _state
+            }
         val navigationLibraries = navDrawerService.state
+
+        /** Season and Series cards shown since the grid last stopped, the latest last (main thread only) */
+        private val shownCards = LinkedHashMap<UUID, BaseItem>()
+        private var countJob: Job? = null
+
+        /**
+         * A card came on screen. On Recently Added TV Shows' page, which can list hundreds, the cards on screen are
+         * counted once the grid stops moving: [COUNT_AFTER] without another card, the [MAX_COUNTED] shown last. Holding
+         * DOWN through the list doesn't count every card it passes.
+         */
+        fun onCardShown(item: BaseItem?) {
+            if (!showsRow || item == null || (item.type != BaseItemKind.SEASON && item.type != BaseItemKind.SERIES)) return
+            shownCards.remove(item.id)
+            shownCards[item.id] = item
+            countJob?.cancel()
+            countJob =
+                viewModelScope.launch {
+                    delay(COUNT_AFTER)
+                    val cards = shownCards.values.toList().takeLast(MAX_COUNTED)
+                    shownCards.clear()
+                    recentlyAddedShows.requestCards(viewModelScope, serverRepository.currentUser?.id, cards, withOverviews = false)
+                }
+        }
 
         init {
             viewModelScope.launchDefault {
@@ -221,6 +266,12 @@ class HomeRowGridViewModel
             }
         }
     }
+
+/** How long the "View more" grid stays still before its cards on screen are counted */
+private val COUNT_AFTER = 300.milliseconds
+
+/** At most this many cards counted per stop: a screenful and the rows bound beside it */
+private const val MAX_COUNTED = 48
 
 data class HomeRowGridState(
     val loading: HomeRowLoadingState = HomeRowLoadingState.Pending(StringStringProvider("")),

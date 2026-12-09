@@ -15,8 +15,6 @@ import coil3.load
 import coil3.svg.SvgDecoder
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
-import com.github.damontecres.wholphin.data.model.homeBannerOverview
-import com.github.damontecres.wholphin.data.model.homeBannerTitle
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
 import com.github.damontecres.wholphin.leanback.theme.NeonSections
@@ -34,6 +32,7 @@ import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
 import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.showOverviews
 import com.github.damontecres.wholphin.ui.components.itemKindLabel
 import org.jellyfin.sdk.model.api.BaseItemKind
 import java.util.EnumSet
@@ -199,7 +198,11 @@ class HomeHeaderView(
         )
     }
 
+    /** The item [bind] shows */
+    private var shownItem: BaseItem? = null
+
     override fun bind(item: BaseItem?) {
+        shownItem = item
         if (neon && item != null && StreamingCollections.isStreamingCollection(item.data)) {
             standard.visibility = GONE
             streaming.visibility = VISIBLE
@@ -238,9 +241,10 @@ class HomeHeaderView(
         quickDetails.setTextColor(palette.onSurface)
         quickDetails.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, item?.data?.endDate, displayToggles)
 
-        // A Recently Added TV Shows Season card names its show, and one without an overview shows the show's
-        val title = item?.homeBannerTitle
-        val overviewText = item?.homeBannerOverview
+        // A season reads "Show · Season 4" and, without an overview, shows its show's (a Recently Added TV Shows card's
+        // loads with the row; any other season's here, the banner showing it again once it's in) (owner 2026-12-09)
+        val title = item?.headerTitle
+        val overviewText = showOverviews(context).headerOverview(item) { if (shownItem === item) bind(item) }
         val logoUrl = logoUrlFor(item, imageUrlService)
         if (compactDetails) {
             val logo = showLogo && logoUrl != null

@@ -302,6 +302,42 @@ class RecentlyAddedShowsTest {
         }
 
     @Test
+    fun theViewMorePageCountsOnlyTheCardsItShowsWithoutOverviews() =
+        runTest {
+            val service = service()
+            val shown = card(BaseItemKind.SEASON, seriesId = UUID.randomUUID(), overview = "")
+            val offScreen = card(BaseItemKind.SERIES)
+            episodes[shown.id] = batch(26, at(8))
+            episodes[offScreen.id] = batch(79, at(8))
+            service.requestCards(this, user, listOf(shown), withOverviews = false)
+            // An episode has no count to take
+            service.requestCards(this, user, listOf(card(BaseItemKind.EPISODE, seriesId = UUID.randomUUID())), withOverviews = false)
+            advanceUntilIdle()
+            assertEquals(listOf(shown.id), requests.map { it.parentId })
+            val page = service.withExtras(listOf(showsRow(shown, offScreen)), service.loaded.value).single() as HomeRowLoadingState.Success
+            assertEquals(listOf("S4 · 26 New", null), page.items.map { it!!.ui.episodeUnplayedCornerText })
+        }
+
+    @Test
+    fun onlyTheCardsWhoseExtrasChangedAreNew() =
+        runTest {
+            val service = service()
+            val counted = card(BaseItemKind.SEASON, overview = "x")
+            val waiting = card(BaseItemKind.SERIES, overview = "x")
+            val movie = card(BaseItemKind.MOVIE)
+            episodes[counted.id] = batch(3, at(8))
+            val row = showsRow(counted, waiting, movie)
+            val before = (service.withExtras(listOf(row), service.loaded.value).single() as HomeRowLoadingState.Success).items
+            service.requestCards(this, user, listOf(counted))
+            advanceUntilIdle()
+            val after = (service.withExtras(listOf(row), service.loaded.value).single() as HomeRowLoadingState.Success).items
+            assertEquals("S4 · 3 New", after[0]!!.ui.episodeUnplayedCornerText)
+            assertTrue(before[0] !== after[0])
+            assertSame(before[1], after[1])
+            assertSame(movie, after[2])
+        }
+
+    @Test
     fun theSameRowAndExtrasGiveTheSameCards() =
         runTest {
             val service = service()

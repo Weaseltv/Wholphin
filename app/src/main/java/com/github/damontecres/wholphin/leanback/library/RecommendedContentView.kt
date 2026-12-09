@@ -544,8 +544,8 @@ class RecommendedContentView(
                             imageScale = CardImageScale.from(if (episode) options.episodeContentScale else options.contentScale),
                             useSeriesForPrimary = options.useSeries,
                             withTitle = options.showTitles,
-                            title = item?.title,
-                            subtitle = item?.subtitle,
+                            title = item?.cardTitle,
+                            subtitle = item?.cardSubtitle,
                         )
                     }
                 }

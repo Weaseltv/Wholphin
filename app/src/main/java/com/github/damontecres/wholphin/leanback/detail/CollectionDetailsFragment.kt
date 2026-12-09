@@ -704,8 +704,8 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 playPercent = item?.data?.userData?.playedPercentage ?: 0.0,
                 useSeriesForPrimary = viewOptions.useSeries,
                 withTitle = viewOptions.showTitles,
-                title = item?.title,
-                subtitle = item?.subtitle,
+                title = item?.cardTitle,
+                subtitle = item?.cardSubtitle,
             )
         }
 

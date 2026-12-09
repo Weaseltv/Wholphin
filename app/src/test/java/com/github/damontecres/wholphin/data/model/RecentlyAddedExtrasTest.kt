@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.UUID
 
-/** Recently Added TV Shows cards' badges and Home banner (owner 2026-12-08) */
+/** Recently Added TV Shows cards' badges and Home banner title (owner 2026-12-08); its overview: ShowOverviewsTest */
 class RecentlyAddedExtrasTest {
     private fun unplayed(count: Int) =
         UserItemDataDto(
@@ -60,7 +60,7 @@ class RecentlyAddedExtrasTest {
     fun seasonCardShowsItsSeasonAndTheLatestBatch() {
         assertEquals("S4", BaseItem(miaSeason4, recentlyAdded = RecentlyAddedExtras()).ui.episodeUnplayedCornerText)
         assertEquals("S4 · 26 New", BaseItem(miaSeason4, recentlyAdded = RecentlyAddedExtras(newCount = 26)).ui.episodeUnplayedCornerText)
-        assertEquals("S40 · 2 New", recentlyAddedBadge(BaseItemKind.SEASON, 40, 2))
+        assertEquals("S40 · 2 New", recentlyAddedBadge(BaseItemKind.SEASON, "S40", 2))
     }
 
     @Test
@@ -75,33 +75,16 @@ class RecentlyAddedExtrasTest {
     fun episodeCardKeepsItsBadge() {
         val elsewhere = BaseItem(wandaEpisode).ui.episodeUnplayedCornerText
         assertEquals(elsewhere, BaseItem(wandaEpisode, recentlyAdded = RecentlyAddedExtras()).ui.episodeUnplayedCornerText)
-        assertNull(recentlyAddedBadge(BaseItemKind.EPISODE, 2, 5))
+        assertNull(recentlyAddedBadge(BaseItemKind.EPISODE, null, 5))
     }
 
     @Test
     fun seasonBannerNamesTheShow() {
-        assertEquals("Mia and Me · Season 4", BaseItem(miaSeason4, recentlyAdded = RecentlyAddedExtras()).homeBannerTitle)
-        // Only in Recently Added TV Shows
-        assertEquals("Season 4", BaseItem(miaSeason4).homeBannerTitle)
-        assertEquals("Where's Wanda?", BaseItem(wandaEpisode, recentlyAdded = RecentlyAddedExtras()).homeBannerTitle)
-        assertEquals("The First 48", BaseItem(firstFortyEight, recentlyAdded = RecentlyAddedExtras()).homeBannerTitle)
-    }
-
-    @Test
-    fun bannerFallsBackToTheShowsOverview() {
-        val show = "Mia travels to Centopia."
-        assertEquals(show, BaseItem(miaSeason4, recentlyAdded = RecentlyAddedExtras(seriesOverview = show)).homeBannerOverview)
-        assertEquals(show, BaseItem(wandaEpisode, recentlyAdded = RecentlyAddedExtras(seriesOverview = show)).homeBannerOverview)
-        // Its own first
-        val season = BaseItem(miaSeason4.copy(overview = "Mia returns."), recentlyAdded = RecentlyAddedExtras(seriesOverview = show))
-        assertEquals("Mia returns.", season.homeBannerOverview)
-        // Not loaded yet, or not in the row
-        assertNull(BaseItem(miaSeason4, recentlyAdded = RecentlyAddedExtras()).homeBannerOverview)
-        assertNull(BaseItem(miaSeason4).homeBannerOverview)
-        assertEquals(
-            "Homicide detectives race the clock.",
-            BaseItem(firstFortyEight, recentlyAdded = RecentlyAddedExtras()).homeBannerOverview,
-        )
+        assertEquals("Mia and Me · Season 4", BaseItem(miaSeason4, recentlyAdded = RecentlyAddedExtras()).headerTitle)
+        // Every season's banner does since 2026-12-09
+        assertEquals("Mia and Me · Season 4", BaseItem(miaSeason4).headerTitle)
+        assertEquals("Where's Wanda?", BaseItem(wandaEpisode, recentlyAdded = RecentlyAddedExtras()).headerTitle)
+        assertEquals("The First 48", BaseItem(firstFortyEight, recentlyAdded = RecentlyAddedExtras()).headerTitle)
     }
 
     @Test

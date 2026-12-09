@@ -60,6 +60,29 @@ data class BaseItem(
 
     val title get() = if (type == BaseItemKind.EPISODE) data.seriesName else name
 
+    /** A season's short name (owner 2026-12-09): S4, or its own name (Specials) without a number above 0 */
+    val seasonLabel: String?
+        get() =
+            if (type == BaseItemKind.SEASON) {
+                data.indexNumber?.takeIf { it > 0 }?.let { "S$it" } ?: name?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+
+    /** Whether this is a season whose card and header name its show (owner 2026-12-09) */
+    private val namesShow get() = type == BaseItemKind.SEASON && !data.seriesName.isNullOrBlank()
+
+    /** The title under a card: a season's show (with [cardSubtitle] S4), anything else its [title] */
+    val cardTitle: String? get() = if (namesShow) data.seriesName else title
+
+    /** The line under [cardTitle]: a season's S4 and year, anything else its [subtitle] */
+    val cardSubtitle: String?
+        get() = if (namesShow) listOf(seasonLabel, data.productionYear?.toString()).joinNotBlank(" · ") else subtitle
+
+    /** The title of a banner or details header: "Show · Season 4" for a season, anything else its [title] */
+    val headerTitle: String?
+        get() = if (namesShow) listOf(data.seriesName, name).joinNotBlank(" · ") else title
+
     val subtitle: String? by lazy {
         when (type) {
             BaseItemKind.EPISODE -> listOf(data.seasonEpisode, name).joinNotBlank(" - ")
@@ -124,9 +147,11 @@ data class BaseItem(
             episodeUnplayedCornerText =
                 if (recentlyAdded != null && (type == BaseItemKind.SEASON || type == BaseItemKind.SERIES)) {
                     // Its latest batch, never the unwatched total nor the season number as an episode's
-                    recentlyAddedBadge(type, data.indexNumber, recentlyAdded.newCount)
+                    recentlyAddedBadge(type, seasonLabel, recentlyAdded.newCount)
+                } else if (type == BaseItemKind.SEASON) {
+                    // S4, never the season number as an episode's E4; the "N New" count is Recently Added's alone
+                    seasonLabel
                 } else if (type == BaseItemKind.SERIES ||
-                    type == BaseItemKind.SEASON ||
                     type == BaseItemKind.EPISODE ||
                     type == BaseItemKind.BOX_SET
                 ) {

@@ -19,7 +19,7 @@ import org.jellyfin.sdk.model.api.ImageType
 
 /**
  * The logo URL of [item] (`rememberLogoUrl`): an episode uses its series' logo when it has one, anything else its own
- * logo; null without one.
+ * logo (a season none); null without one.
  */
 fun logoUrlFor(
     item: BaseItem?,
@@ -27,7 +27,8 @@ fun logoUrlFor(
 ): String? =
     if (item?.type == BaseItemKind.EPISODE && item.data.seriesId != null && item.data.parentLogoImageTag != null) {
         imageUrlService.getItemImageUrl(item.data.seriesId!!, ImageType.LOGO)
-    } else if (ImageType.LOGO in item?.data?.imageTags.orEmpty()) {
+    } else if (item?.type != BaseItemKind.SEASON && ImageType.LOGO in item?.data?.imageTags.orEmpty()) {
+        // A season's header reads "Show · Season 4" (owner 2026-12-09), which a logo would hide
         imageUrlService.getItemImageUrl(item, ImageType.LOGO)
     } else {
         null
@@ -105,12 +106,12 @@ class TitleOrLogoView(
         render()
     }
 
-    /** Bind [item]'s title and logo (`TitleOrLogo(item, showLogo)`) */
+    /** Bind [item]'s header title (a season's "Show · Season 4") and logo (`TitleOrLogo(item, showLogo)`) */
     fun bind(
         item: BaseItem?,
         showLogo: Boolean,
         imageUrlService: ImageUrlService,
-    ) = bind(item?.title, logoUrlFor(item, imageUrlService), showLogo)
+    ) = bind(item?.headerTitle, logoUrlFor(item, imageUrlService), showLogo)
 
     private fun render() {
         val url = logoUrl

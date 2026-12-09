@@ -75,15 +75,17 @@ internal fun detailCardRow(
 
 /**
  * Season cards for an item row ("More like this", seasons): the poster [imageHeightDp] tall, natural width, overlay
- * on, each in its own type accent.
+ * on, each in its own type accent. A show's own seasons row passes [namesShow] false: its cards read "Season 4", the
+ * page already naming the show.
  */
 internal class SeasonRowBinder(
     private var pageStyle: PageStyle,
     private var imageHeightDp: Float,
+    private val namesShow: Boolean = true,
 ) {
     val presenter =
         cardPresenter<BaseItem, SeasonCardView>(::SeasonCardView) { card, item, _, _ ->
-            card.bind(item, pageStyle, imageHeightDp = imageHeightDp, showImageOverlay = true)
+            card.bind(item, pageStyle, imageHeightDp = imageHeightDp, showImageOverlay = true, namesShow = namesShow)
         }
 
     fun update(

@@ -42,10 +42,12 @@ import kotlin.time.toJavaDuration
  *   the paging stops at that first older one.
  * - The show's overview, for a Season or Episode card without one of its own: one request for all such shows.
  *
- * One per Home screen (not a singleton): overviews are kept per show for the screen's life, and counts per card. As
- * Home stays alive while the app runs, a count is taken again on a Home update once it's [COUNT_FRESH_FOR] old (a
- * season can get more episodes under the same card), the old one shown until then. A card is never asked for twice
- * while it's in flight; one that failed is asked again on a later Home update, at most once per [RETRY_AFTER].
+ * One per Home screen, and one per its "View more" page (not a singleton): overviews are kept per show for the
+ * screen's life, and counts per card. The page counts only the cards it shows ([requestCards]), as it can list
+ * hundreds. As Home stays alive while the app runs, a count is taken again on a Home update once it's
+ * [COUNT_FRESH_FOR] old (a season can get more episodes under the same card), the old one shown until then. A card is
+ * never asked for twice while it's in flight; one that failed is asked again on a later update, at most once per
+ * [RETRY_AFTER].
  */
 class RecentlyAddedShows
     @Inject
@@ -88,10 +90,20 @@ class RecentlyAddedShows
             scope: CoroutineScope,
             userId: UUID?,
             rows: List<HomeRowLoadingState>,
+        ) = requestCards(scope, userId, rows.flatMap(::showCards))
+
+        /**
+         * Loads, in [scope], what the Recently Added TV Shows [cards] are missing for [userId]: a Season or Series card's
+         * count and, [withOverviews], the show's overview for a Season or Episode card with none of its own. Its "View
+         * more" page asks for the cards it shows as they come on screen, without overviews (it has no banner).
+         */
+        fun requestCards(
+            scope: CoroutineScope,
+            userId: UUID?,
+            cards: List<BaseItem>,
+            withOverviews: Boolean = true,
         ) {
-            if (userId == null) return
-            val cards = rows.flatMap(::showCards)
-            if (cards.isEmpty()) return
+            if (userId == null || cards.isEmpty()) return
             val (toCount, toDescribe) =
                 synchronized(lock) {
                     if (this.userId != userId) {
@@ -113,7 +125,8 @@ class RecentlyAddedShows
                     val toDescribe =
                         cards
                             .filter {
-                                (it.type == BaseItemKind.SEASON || it.type == BaseItemKind.EPISODE) &&
+                                withOverviews &&
+                                    (it.type == BaseItemKind.SEASON || it.type == BaseItemKind.EPISODE) &&
                                     it.data.overview.isNullOrBlank()
                             }.mapNotNull { it.data.seriesId }
                             .distinct()
@@ -245,7 +258,8 @@ class RecentlyAddedShows
         /**
          * [rows] with every Recently Added TV Shows card carrying its extras as loaded so far (an empty
          * [RecentlyAddedExtras] while they load), so it never shows the badge it would have elsewhere. Other rows are
-         * returned as they are. Called from one coroutine at a time.
+         * returned as they are. A card whose extras haven't changed since the last call is the same object, so only the
+         * changed cards are drawn again (a "View more" page has hundreds). Called from one coroutine at a time.
          */
         fun withExtras(
             rows: List<HomeRowLoadingState>,
@@ -253,21 +267,23 @@ class RecentlyAddedShows
         ): List<HomeRowLoadingState> =
             rows.mapIndexed { index, row ->
                 if (row !is HomeRowLoadingState.Success || showCards(row).isEmpty()) return@mapIndexed row
-                shown[index]?.let { (input, with, output) -> if (input === row && with === loaded) return@mapIndexed output }
+                val last = shown[index]?.takeIf { (input, _, _) -> input === row }
+                last?.let { (_, with, output) -> if (with === loaded) return@mapIndexed output }
+                val before = last?.third?.items
                 val output =
                     row.copy(
                         items =
-                            row.items.map { item ->
-                                item?.takeIf { it.type in SHOW_KINDS }?.copy(
-                                    recentlyAdded =
-                                        RecentlyAddedExtras(
-                                            newCount = loaded.counts[item.id],
-                                            seriesOverview =
-                                                item.data.seriesId
-                                                    ?.let { loaded.overviews[it] }
-                                                    ?.takeIf { it.isNotBlank() },
-                                        ),
-                                ) ?: item
+                            row.items.mapIndexed { i, item ->
+                                if (item == null || item.type !in SHOW_KINDS) return@mapIndexed item
+                                val extras =
+                                    RecentlyAddedExtras(
+                                        newCount = loaded.counts[item.id],
+                                        seriesOverview =
+                                            item.data.seriesId
+                                                ?.let { loaded.overviews[it] }
+                                                ?.takeIf { it.isNotBlank() },
+                                    )
+                                before?.getOrNull(i)?.takeIf { it.recentlyAdded == extras } ?: item.copy(recentlyAdded = extras)
                             },
                     )
                 shown[index] = Triple(row, loaded, output)
@@ -298,6 +314,9 @@ class RecentlyAddedShows
             /** Whether [row] is Recently Added TV Shows (or the older row of movies and shows, whose show cards are the same) */
             fun isShowsRow(row: HomeRowConfig?): Boolean =
                 row is HomeRowConfig.RecentlyAddedCombined && row.collectionType != CollectionType.MOVIES
+
+            /** Whether [item] is a card [requestCards] loads extras for */
+            fun isShowCard(item: BaseItem?): Boolean = item != null && item.type in SHOW_KINDS
 
             /** [row]'s show cards, if it's Recently Added TV Shows and loaded */
             private fun showCards(row: HomeRowLoadingState): List<BaseItem> =
