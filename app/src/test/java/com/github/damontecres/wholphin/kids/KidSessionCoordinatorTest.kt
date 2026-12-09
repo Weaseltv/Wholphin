@@ -34,7 +34,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -54,6 +53,7 @@ import org.jellyfin.sdk.model.api.UserPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assume
 import org.junit.Before
@@ -253,10 +253,13 @@ class KidSessionCoordinatorTest {
             // The kid is published while the parent's restore reads the saved rows (or re-applies its token)
             coEvery { userApi.getCurrentUser() } returnsMany listOf(successResponse(dto(kid)), successResponse(dto(parent)))
             var armed = true
+            // Ends when the kid's switch has returned: published, and its journal closed at the kid's ceiling
+            val kidSwitchDone = CompletableDeferred<Unit>()
             every { serverDao.getServer(serverId) } answers {
                 if (armed) {
                     armed = false
                     runBlocking { repository.changeUser(server, kid, authorize = {}) }
+                    kidSwitchDone.complete(Unit)
                 }
                 JellyfinServerUsers(server, listOf(parent, kid, olderKid, teen))
             }
@@ -264,13 +267,16 @@ class KidSessionCoordinatorTest {
                 if (given == parent.accessToken && armed) {
                     armed = false
                     val switch = ioScope.async { repository.changeUser(server, kid, authorize = {}) }
+                    switch.invokeOnCompletion { kidSwitchDone.complete(Unit) }
                     runBlocking { withTimeoutOrNull(WAIT_MS) { switch.join() } }
                 }
             }
 
             gate.restoreGated(serverId, parent.id)
-            // Whichever way it interleaved, the kid's switch is done
-            withTimeoutOrNull(5_000) { while (repository.currentUser?.id != kid.id) delay(10) }
+            // Whichever way it interleaved, wait for the kid's switch to return, not just to be published: the session
+            // ceiling reads unknown until its journal closes, a moment after publication (fail closed by design). Polling
+            // for the published user read it in that moment about one run in three.
+            assertNotNull("the kid's switch never ran", withTimeoutOrNull(5_000) { kidSwitchDone.await() })
 
             assertEquals("the parent's PIN profile was restored without the gate", kid.id, repository.currentUser?.id)
             assertEquals(ProfileCeiling.Rating(10), store.sessionCeiling())

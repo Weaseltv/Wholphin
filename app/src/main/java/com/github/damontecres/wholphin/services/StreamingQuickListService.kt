@@ -10,6 +10,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.api.client.ApiClient
@@ -199,15 +201,34 @@ class StreamingQuickListService
             collectionId: UUID,
         ) {
             val count =
-                scope.async {
+                // Whether there's a snapshot is decided here, as the page opens (started on the caller's thread): run on the
+                // IO pool, it sometimes came after the page's own first load had begun one, and counted for no reason
+                scope.async(start = CoroutineStart.UNDISPATCHED) {
                     val loaded = lock.withLock { inMemory.keys.any { it.userId == userId && it.collectionId == collectionId } }
-                    if (loaded || file(userId, collectionId).exists()) countOrNull(userId, collectionId) else null
+                    if (loaded || file(userId, collectionId).exists()) {
+                        // The count itself on the IO pool, never the caller's thread
+                        yield()
+                        countOrNull(userId, collectionId)
+                    } else {
+                        null
+                    }
                 }
             synchronized(openChecks) {
                 openChecks.values.removeAll { age(it.at) > OPEN_CHECK_KEEP.inWholeMilliseconds }
                 openChecks[userId to collectionId] = OpenCheck(System.currentTimeMillis(), count)
             }
         }
+
+        /**
+         * Exposed for tests: waits for [collectionId]'s load in memory, if any, to finish. Its list is complete a moment
+         * before it does, and a page opened in between shares it rather than checking its snapshot.
+         */
+        internal suspend fun awaitLoaded(
+            userId: UUID,
+            collectionId: UUID,
+        ) = lock
+            .withLock { inMemory.filterKeys { it.userId == userId && it.collectionId == collectionId }.values.map { it.result } }
+            .forEach { it.join() }
 
         /** The collection's members newest first, as pages arrive, ending with the complete list. */
         fun newest(
