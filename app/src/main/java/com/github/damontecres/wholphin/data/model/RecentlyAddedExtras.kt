@@ -17,8 +17,9 @@ data class RecentlyAddedExtras(
 
 /**
  * A Recently Added TV Shows card's badge: "S4 · 26 New" on a Season card, "79 New" on a Series card. Until the count
- * is in, or if it couldn't be had, a Season card shows its [BaseItem.seasonLabel] alone and a Series card nothing. Null for
- * any other card, which keeps its usual badge (an Episode card's "S2E8").
+ * is in, or if it couldn't be had, a Season card shows its [seasonLabel] alone and a Series card nothing. Null for any
+ * other card, which keeps its usual badge (an Episode card's "S2E8"). Given a season's [BaseItem.seasonTitle], it is
+ * the line under a Season card's poster instead: "Season 4 · 26 New".
  */
 internal fun recentlyAddedBadge(
     type: BaseItemKind,

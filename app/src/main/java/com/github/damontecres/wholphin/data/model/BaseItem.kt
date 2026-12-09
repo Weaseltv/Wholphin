@@ -10,6 +10,7 @@ import com.github.damontecres.wholphin.ui.formatDateTime
 import com.github.damontecres.wholphin.ui.formatDuration
 import com.github.damontecres.wholphin.ui.formatEpisodeNumber
 import com.github.damontecres.wholphin.ui.formatEpisodeNumberShort
+import com.github.damontecres.wholphin.ui.formatSeasonNumber
 import com.github.damontecres.wholphin.ui.getDateFormatter
 import com.github.damontecres.wholphin.ui.joinNotBlank
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -60,7 +61,10 @@ data class BaseItem(
 
     val title get() = if (type == BaseItemKind.EPISODE) data.seriesName else name
 
-    /** A season's short name (owner 2026-12-09): S4, or its own name (Specials) without a number above 0 */
+    /**
+     * A season's short name, for its poster's corner badge, which has less room (owner 2026-12-09): S4, or its own
+     * name (Specials) without a number above 0
+     */
     val seasonLabel: String?
         get() =
             if (type == BaseItemKind.SEASON) {
@@ -69,14 +73,32 @@ data class BaseItem(
                 null
             }
 
+    /** A season's name under its poster (owner 2026-12-09): Season 4, or its own name (Specials) without a number above 0 */
+    val seasonTitle: String?
+        get() =
+            if (type == BaseItemKind.SEASON) {
+                data.indexNumber?.takeIf { it > 0 }?.let(::formatSeasonNumber) ?: name?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+
     /** Whether this is a season whose card and header name its show (owner 2026-12-09) */
     private val namesShow get() = type == BaseItemKind.SEASON && !data.seriesName.isNullOrBlank()
 
-    /** The title under a card: a season's show (with [cardSubtitle] S4), anything else its [title] */
+    /** The title under a card: a season's show (with [cardSubtitle] Season 4), anything else its [title] */
     val cardTitle: String? get() = if (namesShow) data.seriesName else title
 
-    /** The line under [cardTitle]: a season's S4 alone (owner 2026-12-09, as the phone apps), anything else its [subtitle] */
-    val cardSubtitle: String? get() = if (namesShow) seasonLabel else subtitle
+    /**
+     * The line under [cardTitle] (owner 2026-12-09): a season's [seasonTitle] alone, or with its latest batch in
+     * Recently Added TV Shows and its View more page ("Season 4 · 26 New"); anything else its [subtitle]
+     */
+    val cardSubtitle: String?
+        get() =
+            when {
+                !namesShow -> subtitle
+                recentlyAdded != null -> recentlyAddedBadge(type, seasonTitle, recentlyAdded.newCount)
+                else -> seasonTitle
+            }
 
     /** The title of a banner or details header: "Show · Season 4" for a season, anything else its [title] */
     val headerTitle: String?

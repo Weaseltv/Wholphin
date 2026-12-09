@@ -634,7 +634,7 @@ class FolderContentView(
 
             fun bind(item: BaseItem?) {
                 row.setLeading(if (item?.favorite == true) ListLeading.Custom(heart) else null)
-                // A season names its show: "Mia and Me" over "S4" (owner 2026-12-09)
+                // A season names its show: "Mia and Me" over "Season 4" (owner 2026-12-09)
                 row.setHeadline(item?.cardTitle.orEmpty())
                 row.setSupporting(item?.cardSubtitle)
                 row.setTrailing(

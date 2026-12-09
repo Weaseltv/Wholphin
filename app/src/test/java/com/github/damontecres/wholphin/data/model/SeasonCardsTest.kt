@@ -8,8 +8,8 @@ import org.junit.Test
 import java.util.UUID
 
 /**
- * Season cards everywhere (owner 2026-12-09): a card names the show with "S4", a banner or details header reads
- * "Show · Season 4", and the "N New" count belongs to Recently Added TV Shows alone.
+ * Season cards everywhere (owner 2026-12-09): a card names the show over "Season 4", its corner badge reads "S4", a
+ * banner or details header reads "Show · Season 4", and the "N New" count belongs to Recently Added TV Shows alone.
  */
 class SeasonCardsTest {
     private val season4 =
@@ -37,8 +37,8 @@ class SeasonCardsTest {
     fun aSeasonCardNamesItsShow() {
         val item = BaseItem(season4)
         assertEquals("Mia and Me", item.cardTitle)
-        // No year, as on the phone apps
-        assertEquals("S4", item.cardSubtitle)
+        // Spelled out and without the year
+        assertEquals("Season 4", item.cardSubtitle)
         assertEquals("Mia and Me · Season 4", item.headerTitle)
         // Its own title stays (the show's own page lists its seasons by name)
         assertEquals("Season 4", item.title)
@@ -53,16 +53,28 @@ class SeasonCardsTest {
     }
 
     @Test
+    fun recentlyAddedSpellsOutTheSeasonUnderThePosterAndKeepsS4InTheBadge() {
+        val loading = BaseItem(season4, recentlyAdded = RecentlyAddedExtras())
+        assertEquals("Mia and Me", loading.cardTitle)
+        assertEquals("Season 4", loading.cardSubtitle)
+        assertEquals("S4", loading.ui.episodeUnplayedCornerText)
+
+        val counted = BaseItem(season4, recentlyAdded = RecentlyAddedExtras(newCount = 26))
+        assertEquals("Season 4 · 26 New", counted.cardSubtitle)
+        assertEquals("S4 · 26 New", counted.ui.episodeUnplayedCornerText)
+    }
+
+    @Test
     fun specialsAreNamedNotNumbered() {
         val specials = BaseItem(season4.copy(name = "Specials", indexNumber = 0, productionYear = null))
         assertEquals("Specials", specials.seasonLabel)
+        assertEquals("Specials", specials.seasonTitle)
         assertEquals("Specials", specials.cardSubtitle)
         assertEquals("Specials", specials.ui.episodeUnplayedCornerText)
         assertEquals("Mia and Me · Specials", specials.headerTitle)
-        assertEquals(
-            "Specials · 3 New",
-            BaseItem(specials.data, recentlyAdded = RecentlyAddedExtras(newCount = 3)).ui.episodeUnplayedCornerText,
-        )
+        val recent = BaseItem(specials.data, recentlyAdded = RecentlyAddedExtras(newCount = 3))
+        assertEquals("Specials · 3 New", recent.ui.episodeUnplayedCornerText)
+        assertEquals("Specials · 3 New", recent.cardSubtitle)
     }
 
     @Test
@@ -93,6 +105,7 @@ class SeasonCardsTest {
             assertEquals(item.subtitle, item.cardSubtitle)
             assertEquals(item.title, item.headerTitle)
             assertEquals(null, item.seasonLabel)
+            assertEquals(null, item.seasonTitle)
         }
     }
 }
