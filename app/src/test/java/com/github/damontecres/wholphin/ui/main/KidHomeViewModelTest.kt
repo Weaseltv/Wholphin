@@ -24,6 +24,7 @@ import com.github.damontecres.wholphin.services.HomeSettingsService
 import com.github.damontecres.wholphin.services.KidHomeCache
 import com.github.damontecres.wholphin.services.KidHomeCollections
 import com.github.damontecres.wholphin.services.KidHomeSlow
+import com.github.damontecres.wholphin.services.RecentlyAddedShows
 import com.github.damontecres.wholphin.services.UserSwitchListener
 import com.github.damontecres.wholphin.services.mockQueryResult
 import com.github.damontecres.wholphin.ui.util.StringStringProvider
@@ -277,6 +278,7 @@ class KidHomeViewModelTest {
             quickListService = mockk(relaxed = true),
             networkAvailability = onlineNetwork(),
             savedHome = mockk(relaxed = true),
+            recentlyAddedShows = RecentlyAddedShows(mockk(relaxed = true)),
         )
     }
 

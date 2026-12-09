@@ -41,6 +41,8 @@ data class BaseItem(
     val imageUrlOverride: String? = null,
     val destinationOverride: Destination? = null,
     @Transient val libraryId: UUID? = null,
+    /** A Recently Added TV Shows card's badge count and show overview (owner 2026-12-08); null on any other card */
+    @Transient val recentlyAdded: RecentlyAddedExtras? = null,
 ) : CardGridItem {
     val id get() = data.id
 
@@ -120,7 +122,10 @@ data class BaseItem(
                 data.indexNumber?.let(::episodeBadge)
                     ?: data.premiereDate?.let(::formatDateTime),
             episodeUnplayedCornerText =
-                if (type == BaseItemKind.SERIES ||
+                if (recentlyAdded != null && (type == BaseItemKind.SEASON || type == BaseItemKind.SERIES)) {
+                    // Its latest batch, never the unwatched total nor the season number as an episode's
+                    recentlyAddedBadge(type, data.indexNumber, recentlyAdded.newCount)
+                } else if (type == BaseItemKind.SERIES ||
                     type == BaseItemKind.SEASON ||
                     type == BaseItemKind.EPISODE ||
                     type == BaseItemKind.BOX_SET

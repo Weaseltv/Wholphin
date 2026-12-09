@@ -23,6 +23,7 @@ import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.NetworkAvailability
+import com.github.damontecres.wholphin.services.RecentlyAddedShows
 import com.github.damontecres.wholphin.services.SavedHome
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamingCollections
@@ -50,10 +51,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -92,13 +95,29 @@ class HomeViewModel
         private val quickListService: StreamingQuickListService,
         private val networkAvailability: NetworkAvailability,
         private val savedHome: SavedHome,
+        private val recentlyAddedShows: RecentlyAddedShows,
     ) : ViewModel() {
         private val _state = MutableStateFlow(HomeState.EMPTY)
+
+        /** Home as loaded; the page shows [shown] */
         val state: StateFlow<HomeState> = _state
+
+        /**
+         * What the page shows: [state] with each Recently Added TV Shows card carrying its badge count and show overview
+         * as loaded so far ([RecentlyAddedShows], owner 2026-12-08), from the moment the row is on screen.
+         */
+        val shown: StateFlow<HomeState> =
+            combine(_state, recentlyAddedShows.loaded) { state, loaded ->
+                state.copy(homeRows = recentlyAddedShows.withExtras(state.homeRows, loaded))
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeState.EMPTY)
 
         init {
             datePlayedService.invalidateAll()
 //            init()
+            // Each time Home's rows change, load what Recently Added TV Shows' new cards are missing
+            viewModelScope.launch {
+                _state.collect { recentlyAddedShows.request(viewModelScope, serverRepository.currentUser?.id, it.homeRows) }
+            }
         }
 
         /** Serializes Home loads with the kids Home's row updates, so rows land at the index they were fetched for */

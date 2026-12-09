@@ -15,6 +15,8 @@ import coil3.load
 import coil3.svg.SvgDecoder
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
+import com.github.damontecres.wholphin.data.model.homeBannerOverview
+import com.github.damontecres.wholphin.data.model.homeBannerTitle
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
 import com.github.damontecres.wholphin.leanback.theme.NeonSections
@@ -236,16 +238,18 @@ class HomeHeaderView(
         quickDetails.setTextColor(palette.onSurface)
         quickDetails.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, item?.data?.endDate, displayToggles)
 
-        val overviewText = dto?.overview?.takeIf { it.isNotBlank() }
+        // A Recently Added TV Shows Season card names its show, and one without an overview shows the show's
+        val title = item?.homeBannerTitle
+        val overviewText = item?.homeBannerOverview
         val logoUrl = logoUrlFor(item, imageUrlService)
         if (compactDetails) {
             val logo = showLogo && logoUrl != null
             titleOrLogo.visibility = if (logo) VISIBLE else GONE
             compactTitle.visibility = if (logo) GONE else VISIBLE
-            if (logo) titleOrLogo.bind(item?.title, logoUrl, true)
+            if (logo) titleOrLogo.bind(title, logoUrl, true)
             compactTitle.applyTextStyle(NeonType.hero(20f))
             compactTitle.setTextColor(palette.onSurface)
-            compactTitle.text = item?.title.orEmpty().uppercase()
+            compactTitle.text = title.orEmpty().uppercase()
             (quickDetails.layoutParams as LinearLayout.LayoutParams).topMargin = context.dp(2)
             overview.visibility = if (overviewText != null) VISIBLE else GONE
             overview.maxLines = 1
@@ -255,7 +259,7 @@ class HomeHeaderView(
             return
         }
 
-        titleOrLogo.bind(item?.title, logoUrl, showLogo)
+        titleOrLogo.bind(title, logoUrl, showLogo)
         val spacing = context.dp(8)
         (quickDetails.layoutParams as LinearLayout.LayoutParams).topMargin = if (subtitleText != null) spacing else 0
         val twoLines = isEpisode

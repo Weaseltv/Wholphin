@@ -1,0 +1,300 @@
+package com.github.damontecres.wholphin.services
+
+import com.github.damontecres.wholphin.data.model.BaseItem
+import com.github.damontecres.wholphin.data.model.HomeRowConfig
+import com.github.damontecres.wholphin.data.model.RecentlyAddedExtras
+import com.github.damontecres.wholphin.util.HomeRowLoadingState
+import com.github.damontecres.wholphin.util.RequestPager
+import com.github.damontecres.wholphin.util.WholphinDispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.itemsApi
+import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ItemFields
+import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.SortOrder
+import org.jellyfin.sdk.model.api.request.GetItemsRequest
+import timber.log.Timber
+import java.time.LocalDateTime
+import java.util.UUID
+import javax.inject.Inject
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.toJavaDuration
+
+/**
+ * Recently Added TV Shows (owner 2026-12-08). Jellyfin's grouped latest endpoint gives each show one card: an Episode
+ * (one new episode), a Season (several, all in one season) or a Series (several seasons, or a show with only one).
+ * It sends neither how many episodes a card stands for nor, on a Season or Episode, the show's overview, so this loads
+ * them after the row ([request]) and Home puts them on the row's cards ([withExtras]):
+ *
+ * - A Season or Series card's latest batch: its episodes newest first, counted down to the first one added more than
+ *   [BATCH_WINDOW] before the newest. Jellyfin's date filters can't do it (MinDateCreated is ignored, and
+ *   MinDateLastSaved moves with every metadata refresh), so the episodes are paged through [PAGE_SIZE] at a time and
+ *   the paging stops at that first older one.
+ * - The show's overview, for a Season or Episode card without one of its own: one request for all such shows.
+ *
+ * One per Home screen (not a singleton): counts are kept per card and overviews per show for the screen's life, and a
+ * card is never asked for twice while it's in flight. One that failed is asked again on a later Home update, at most
+ * once per [RETRY_AFTER].
+ */
+class RecentlyAddedShows
+    @Inject
+    constructor(
+        private val api: ApiClient,
+    ) {
+        /** What has loaded: latest batch counts by card id, overviews by show id ("" for a show without one) */
+        data class Loaded(
+            val counts: Map<UUID, Int> = emptyMap(),
+            val overviews: Map<UUID, String> = emptyMap(),
+        )
+
+        private val _loaded = MutableStateFlow(Loaded())
+        val loaded: StateFlow<Loaded> = _loaded
+
+        private val lock = Any()
+
+        /** The profile the loaded extras are for; another one starts them over */
+        private var userId: UUID? = null
+
+        /** Cards being counted and shows whose overview is being fetched */
+        private val inFlight = HashSet<UUID>()
+
+        /** When a card's count or a show's overview last failed */
+        private val failedAt = HashMap<UUID, Long>()
+
+        private val counting = Semaphore(MAX_PARALLEL)
+
+        /** Exposed for tests */
+        internal var clock: () -> Long = System::currentTimeMillis
+
+        /**
+         * Loads, in [scope], what [rows]' Recently Added TV Shows cards are missing for [userId]: a Season or Series
+         * card's count, and the show's overview for a Season or Episode card with none of its own.
+         */
+        fun request(
+            scope: CoroutineScope,
+            userId: UUID?,
+            rows: List<HomeRowLoadingState>,
+        ) {
+            if (userId == null) return
+            val cards = rows.flatMap(::showCards)
+            if (cards.isEmpty()) return
+            val (toCount, toDescribe) =
+                synchronized(lock) {
+                    if (this.userId != userId) {
+                        this.userId = userId
+                        inFlight.clear()
+                        failedAt.clear()
+                        _loaded.value = Loaded()
+                    }
+                    val loaded = _loaded.value
+                    val now = clock()
+                    val wanted = { id: UUID -> id !in inFlight && failedAt[id]?.let { now - it < RETRY_AFTER.inWholeMilliseconds } != true }
+                    val toCount =
+                        cards
+                            .filter { it.type == BaseItemKind.SEASON || it.type == BaseItemKind.SERIES }
+                            .map { it.id }
+                            .distinct()
+                            .filter { it !in loaded.counts && wanted(it) }
+                    val toDescribe =
+                        cards
+                            .filter {
+                                (it.type == BaseItemKind.SEASON || it.type == BaseItemKind.EPISODE) &&
+                                    it.data.overview.isNullOrBlank()
+                            }.mapNotNull { it.data.seriesId }
+                            .distinct()
+                            .filter { it !in loaded.overviews && wanted(it) }
+                    inFlight += toCount
+                    inFlight += toDescribe
+                    toCount to toDescribe
+                }
+            // The overviews first: the banner shows the focused card's as soon as it's in
+            if (toDescribe.isNotEmpty()) scope.launch(WholphinDispatchers.IO) { describe(userId, toDescribe) }
+            toCount.forEach { id -> scope.launch(WholphinDispatchers.IO) { counting.withPermit { count(userId, id) } } }
+        }
+
+        private suspend fun count(
+            userId: UUID,
+            cardId: UUID,
+        ) {
+            var count: Int? = null
+            try {
+                count = latestBatch(userId, cardId)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Recently added: couldn't count %s", cardId)
+            } finally {
+                val counted = count
+                synchronized(lock) {
+                    if (this.userId == userId) {
+                        inFlight -= cardId
+                        if (counted != null) {
+                            _loaded.update { it.copy(counts = it.counts + (cardId to counted)) }
+                        } else {
+                            failedAt[cardId] = clock()
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * How many of [parentId]'s episodes (a season's or a show's) came in its latest batch: newest first, down to the
+         * first one added more than [BATCH_WINDOW] before the newest. Null when it has none.
+         */
+        internal suspend fun latestBatch(
+            userId: UUID,
+            parentId: UUID,
+        ): Int? {
+            var cutoff: LocalDateTime? = null
+            var count = 0
+            var start = 0
+            repeat(MAX_PAGES) {
+                val page =
+                    api.itemsApi
+                        .getItems(
+                            GetItemsRequest(
+                                userId = userId,
+                                parentId = parentId,
+                                recursive = true,
+                                includeItemTypes = listOf(BaseItemKind.EPISODE),
+                                isMissing = false,
+                                fields = listOf(ItemFields.DATE_CREATED),
+                                sortBy = listOf(ItemSortBy.DATE_CREATED),
+                                sortOrder = listOf(SortOrder.DESCENDING),
+                                startIndex = start,
+                                limit = PAGE_SIZE,
+                                enableImages = false,
+                                enableUserData = false,
+                                enableTotalRecordCount = false,
+                            ),
+                        ).content.items
+                for (episode in page) {
+                    val created = episode.dateCreated ?: continue
+                    val oldest = cutoff ?: created.minus(BATCH_WINDOW.toJavaDuration()).also { cutoff = it }
+                    if (created < oldest) return count
+                    count++
+                }
+                if (page.size < PAGE_SIZE) return count.takeIf { cutoff != null }
+                start += page.size
+            }
+            Timber.w("Recently added: %s has more than %s episodes in its latest batch", parentId, count)
+            return count
+        }
+
+        /** The overviews of the shows [seriesIds], in one request */
+        private suspend fun describe(
+            userId: UUID,
+            seriesIds: List<UUID>,
+        ) {
+            var found: Map<UUID, String>? = null
+            try {
+                found =
+                    api.itemsApi
+                        .getItems(
+                            GetItemsRequest(
+                                userId = userId,
+                                ids = seriesIds,
+                                fields = listOf(ItemFields.OVERVIEW),
+                                enableImages = false,
+                                enableUserData = false,
+                                enableTotalRecordCount = false,
+                            ),
+                        ).content.items
+                        .associate { it.id to it.overview.orEmpty() }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Recently added: couldn't get the overviews of %s shows", seriesIds.size)
+            } finally {
+                val overviews = found
+                synchronized(lock) {
+                    if (this.userId == userId) {
+                        inFlight -= seriesIds.toSet()
+                        if (overviews != null) {
+                            // A show the server didn't return has none to give: not asked again
+                            _loaded.update { it.copy(overviews = it.overviews + seriesIds.associateWith { id -> overviews[id].orEmpty() }) }
+                        } else {
+                            seriesIds.forEach { failedAt[it] = clock() }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** The last rows given to [withExtras], by index: what came in, with what was loaded then, and what went out */
+        private val shown = HashMap<Int, Triple<HomeRowLoadingState.Success, Loaded, HomeRowLoadingState.Success>>()
+
+        /**
+         * [rows] with every Recently Added TV Shows card carrying its extras as loaded so far (an empty
+         * [RecentlyAddedExtras] while they load), so it never shows the badge it would have elsewhere. Other rows are
+         * returned as they are. Called from one coroutine at a time.
+         */
+        fun withExtras(
+            rows: List<HomeRowLoadingState>,
+            loaded: Loaded,
+        ): List<HomeRowLoadingState> =
+            rows.mapIndexed { index, row ->
+                if (row !is HomeRowLoadingState.Success || showCards(row).isEmpty()) return@mapIndexed row
+                shown[index]?.let { (input, with, output) -> if (input === row && with === loaded) return@mapIndexed output }
+                val output =
+                    row.copy(
+                        items =
+                            row.items.map { item ->
+                                item?.takeIf { it.type in SHOW_KINDS }?.copy(
+                                    recentlyAdded =
+                                        RecentlyAddedExtras(
+                                            newCount = loaded.counts[item.id],
+                                            seriesOverview =
+                                                item.data.seriesId
+                                                    ?.let { loaded.overviews[it] }
+                                                    ?.takeIf { it.isNotBlank() },
+                                        ),
+                                ) ?: item
+                            },
+                    )
+                shown[index] = Triple(row, loaded, output)
+                output
+            }
+
+        companion object {
+            /** A card's latest batch: its episodes added within this long of its newest */
+            val BATCH_WINDOW = 24.hours
+
+            /** Episodes asked for at a time while counting; some shows have 600 or more */
+            const val PAGE_SIZE = 100
+
+            /** At most this many pages for one card (a fresh show with thousands of episodes stops here) */
+            private const val MAX_PAGES = 20
+
+            /** Cards counted at once */
+            private const val MAX_PARALLEL = 2
+
+            /** A card or show that failed is asked again after this long, on a later Home update */
+            val RETRY_AFTER = 1.minutes
+
+            private val SHOW_KINDS = setOf(BaseItemKind.SERIES, BaseItemKind.SEASON, BaseItemKind.EPISODE)
+
+            /** Whether [row] is Recently Added TV Shows (or the older row of movies and shows, whose show cards are the same) */
+            fun isShowsRow(row: HomeRowConfig?): Boolean =
+                row is HomeRowConfig.RecentlyAddedCombined && row.collectionType != CollectionType.MOVIES
+
+            /** [row]'s show cards, if it's Recently Added TV Shows and loaded */
+            private fun showCards(row: HomeRowLoadingState): List<BaseItem> =
+                if (row is HomeRowLoadingState.Success && isShowsRow(row.rowType) && row.items !is RequestPager<*>) {
+                    row.items.filterNotNull().filter { it.type in SHOW_KINDS }
+                } else {
+                    emptyList()
+                }
+        }
+    }
