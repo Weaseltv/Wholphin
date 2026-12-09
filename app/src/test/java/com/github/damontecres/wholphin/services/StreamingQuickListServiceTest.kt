@@ -113,6 +113,7 @@ class StreamingQuickListServiceTest {
         return newest(service)
     }
 
+    /** The page's NEW list once complete, and its load finished (as a page opened later would find it) */
     private suspend fun newest(service: StreamingQuickListService): List<UUID> =
         withTimeout(5_000) {
             service
@@ -120,6 +121,7 @@ class StreamingQuickListServiceTest {
                 .last()
                 .items
                 .map { it.id }
+                .also { service.awaitLoaded(userId, collectionId) }
         }
 
     @Test
