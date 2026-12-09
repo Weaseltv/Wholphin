@@ -107,7 +107,7 @@ class GridCardView(
             val captionHeight = PosterCaptionView.heightPx(context, 2)
             (caption.layoutParams as? LinearLayout.LayoutParams)?.let { if (it.height != captionHeight) it.height = captionHeight }
         }
-        // A season names its show: "Mia and Me" over "S4 · 2023" (owner 2026-12-09)
+        // A season names its show: "Mia and Me" over "S4" (owner 2026-12-09)
         caption.bind(item?.cardTitle, item?.cardSubtitle)
         caption.setCardFocused(frame.isFocused, animate = false)
     }
@@ -152,7 +152,7 @@ class SeasonCardView(
 
     /**
      * `SeasonCard(item = …)`: image URL from the item's primary image at the card size. A season names its show ("Mia
-     * and Me" over "S4 · 2023", owner 2026-12-09) unless [namesShow] is false (the show's own page).
+     * and Me" over "S4", owner 2026-12-09) unless [namesShow] is false (the show's own page).
      */
     fun bind(
         item: BaseItem?,

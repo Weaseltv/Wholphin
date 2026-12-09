@@ -75,9 +75,8 @@ data class BaseItem(
     /** The title under a card: a season's show (with [cardSubtitle] S4), anything else its [title] */
     val cardTitle: String? get() = if (namesShow) data.seriesName else title
 
-    /** The line under [cardTitle]: a season's S4 and year, anything else its [subtitle] */
-    val cardSubtitle: String?
-        get() = if (namesShow) listOf(seasonLabel, data.productionYear?.toString()).joinNotBlank(" · ") else subtitle
+    /** The line under [cardTitle]: a season's S4 alone (owner 2026-12-09, as the phone apps), anything else its [subtitle] */
+    val cardSubtitle: String? get() = if (namesShow) seasonLabel else subtitle
 
     /** The title of a banner or details header: "Show · Season 4" for a season, anything else its [title] */
     val headerTitle: String?

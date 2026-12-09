@@ -37,11 +37,11 @@ class SeasonCardsTest {
     fun aSeasonCardNamesItsShow() {
         val item = BaseItem(season4)
         assertEquals("Mia and Me", item.cardTitle)
-        assertEquals("S4 · 2023", item.cardSubtitle)
+        // No year, as on the phone apps
+        assertEquals("S4", item.cardSubtitle)
         assertEquals("Mia and Me · Season 4", item.headerTitle)
         // Its own title stays (the show's own page lists its seasons by name)
         assertEquals("Season 4", item.title)
-        assertEquals("S4", BaseItem(season4.copy(productionYear = null)).cardSubtitle)
     }
 
     @Test

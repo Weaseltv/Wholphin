@@ -661,7 +661,7 @@ internal class LibraryListRowView(
             }
 
             CollectionType.TVSHOWS -> {
-                // A season names its show: "Mia and Me" over "S4 · 2023" (owner 2026-12-09)
+                // A season names its show: "Mia and Me" over "S4" (owner 2026-12-09)
                 val title =
                     if (item != null) {
                         if (dense) "${item.cardTitle} (${item.cardSubtitle})" else item.cardTitle ?: ""
