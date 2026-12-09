@@ -559,8 +559,8 @@ class SearchFragment : DestinationFragment() {
                         cardHeightDp = CardDimens.HEIGHT_EPISODE_DP.toFloat(),
                         useSeriesForPrimary = item?.useSeriesForPrimary ?: true,
                         withTitle = true,
-                        title = item?.title,
-                        subtitle = item?.subtitle,
+                        title = item?.cardTitle,
+                        subtitle = item?.cardSubtitle,
                     )
                     // `Modifier.padding(horizontal = 8.dp)` around each episode card
                     (card.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->

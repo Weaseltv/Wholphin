@@ -10,6 +10,7 @@ import com.github.damontecres.wholphin.ui.formatDateTime
 import com.github.damontecres.wholphin.ui.formatDuration
 import com.github.damontecres.wholphin.ui.formatEpisodeNumber
 import com.github.damontecres.wholphin.ui.formatEpisodeNumberShort
+import com.github.damontecres.wholphin.ui.formatSeasonNumber
 import com.github.damontecres.wholphin.ui.getDateFormatter
 import com.github.damontecres.wholphin.ui.joinNotBlank
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -41,6 +42,8 @@ data class BaseItem(
     val imageUrlOverride: String? = null,
     val destinationOverride: Destination? = null,
     @Transient val libraryId: UUID? = null,
+    /** A Recently Added TV Shows card's badge count and show overview (owner 2026-12-08); null on any other card */
+    @Transient val recentlyAdded: RecentlyAddedExtras? = null,
 ) : CardGridItem {
     val id get() = data.id
 
@@ -57,6 +60,49 @@ data class BaseItem(
     val name get() = data.name
 
     val title get() = if (type == BaseItemKind.EPISODE) data.seriesName else name
+
+    /**
+     * A season's short name, for its poster's corner badge, which has less room (owner 2026-12-09): S4, or its own
+     * name (Specials) without a number above 0
+     */
+    val seasonLabel: String?
+        get() =
+            if (type == BaseItemKind.SEASON) {
+                data.indexNumber?.takeIf { it > 0 }?.let { "S$it" } ?: name?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+
+    /** A season's name under its poster (owner 2026-12-09): Season 4, or its own name (Specials) without a number above 0 */
+    val seasonTitle: String?
+        get() =
+            if (type == BaseItemKind.SEASON) {
+                data.indexNumber?.takeIf { it > 0 }?.let(::formatSeasonNumber) ?: name?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+
+    /** Whether this is a season whose card and header name its show (owner 2026-12-09) */
+    private val namesShow get() = type == BaseItemKind.SEASON && !data.seriesName.isNullOrBlank()
+
+    /** The title under a card: a season's show (with [cardSubtitle] Season 4), anything else its [title] */
+    val cardTitle: String? get() = if (namesShow) data.seriesName else title
+
+    /**
+     * The line under [cardTitle] (owner 2026-12-09): a season's [seasonTitle] alone, or with its latest batch in
+     * Recently Added TV Shows and its View more page ("Season 4 · 26 New"); anything else its [subtitle]
+     */
+    val cardSubtitle: String?
+        get() =
+            when {
+                !namesShow -> subtitle
+                recentlyAdded != null -> recentlyAddedBadge(type, seasonTitle, recentlyAdded.newCount)
+                else -> seasonTitle
+            }
+
+    /** The title of a banner or details header: "Show · Season 4" for a season, anything else its [title] */
+    val headerTitle: String?
+        get() = if (namesShow) listOf(data.seriesName, name).joinNotBlank(" · ") else title
 
     val subtitle: String? by lazy {
         when (type) {
@@ -120,8 +166,13 @@ data class BaseItem(
                 data.indexNumber?.let(::episodeBadge)
                     ?: data.premiereDate?.let(::formatDateTime),
             episodeUnplayedCornerText =
-                if (type == BaseItemKind.SERIES ||
-                    type == BaseItemKind.SEASON ||
+                if (recentlyAdded != null && (type == BaseItemKind.SEASON || type == BaseItemKind.SERIES)) {
+                    // Its latest batch, never the unwatched total nor the season number as an episode's
+                    recentlyAddedBadge(type, seasonLabel, recentlyAdded.newCount)
+                } else if (type == BaseItemKind.SEASON) {
+                    // S4, never the season number as an episode's E4; the "N New" count is Recently Added's alone
+                    seasonLabel
+                } else if (type == BaseItemKind.SERIES ||
                     type == BaseItemKind.EPISODE ||
                     type == BaseItemKind.BOX_SET
                 ) {

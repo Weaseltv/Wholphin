@@ -263,8 +263,8 @@ class HomeCardPresenter : CardPresenter<BaseItem>() {
                     typeBadge =
                         if (!withTitle && rowType.mixesMoviesAndShows) mediaKindBadge(context, item?.type) else null,
                     withTitle = withTitle,
-                    title = item?.title,
-                    subtitle = item?.subtitle,
+                    title = item?.cardTitle,
+                    subtitle = item?.cardSubtitle,
                 )
             }
         }

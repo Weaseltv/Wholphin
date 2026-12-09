@@ -136,7 +136,18 @@ class ImageUrlService
                     itemId = item.id,
                     itemType = item.type,
                     seriesId = item.data.seriesId,
-                    useSeriesForPrimary = useSeriesForPrimary ?: item.useSeriesForPrimary,
+                    useSeriesForPrimary =
+                        if (item.type == BaseItemKind.SEASON &&
+                            item.recentlyAdded == null &&
+                            (imageType == ImageType.PRIMARY || imageType == ImageType.BANNER)
+                        ) {
+                            // A season's card shows its own poster, else its show's (owner 2026-12-09); only Recently
+                            // Added TV Shows keeps its row's choice (the show's poster by default). A Thumb keeps the
+                            // row's choice: a season seldom has one, and the show's backdrop stands in for it
+                            false
+                        } else {
+                            useSeriesForPrimary ?: item.useSeriesForPrimary
+                        },
                     imageTags = item.data.imageTags.orEmpty(),
                     imageType = imageType,
                     parentThumbId = item.data.parentThumbItemId,

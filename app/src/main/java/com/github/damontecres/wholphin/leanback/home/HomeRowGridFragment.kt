@@ -168,9 +168,30 @@ class HomeRowGridFragment : DestinationFragment() {
         if (kind == KIND_ERROR) requestInitialFocus(v)
     }
 
+    /**
+     * The posters' presenter, kept across updates so a few changed cards (Recently Added TV Shows' counts coming in)
+     * are drawn again without the rest. A card coming on screen asks for its count.
+     */
+    private val itemPresenter by lazy {
+        val options = dest.config.viewOptions
+        cardPresenter<BaseItem, GridCardView>(::GridCardView) { card, item, _, width ->
+            viewModel.onCardShown(item)
+            card.bind(
+                item,
+                style,
+                width,
+                imageAspectRatio = options.aspectRatio.ratio,
+                imageScale = CardImageScale.from(options.contentScale),
+                imageType = options.imageType.imageType,
+                showTitle = true,
+            )
+        }
+    }
+
     /** Any other row: the random button at the top right, then the posters */
     private fun showItems(state: HomeRowLoadingState.Success) {
-        if (contentKind != KIND_ITEMS) {
+        val created = contentKind != KIND_ITEMS
+        if (created) {
             show(KIND_ITEMS) {
                 val context = requireContext()
                 val column =
@@ -209,18 +230,7 @@ class HomeRowGridFragment : DestinationFragment() {
         val ratio = options.aspectRatio.ratio
         g.setCards(
             items = state.items,
-            presenter =
-                cardPresenter<BaseItem, GridCardView>(::GridCardView) { card, item, _, width ->
-                    card.bind(
-                        item,
-                        style,
-                        width,
-                        imageAspectRatio = ratio,
-                        imageScale = CardImageScale.from(options.contentScale),
-                        imageType = options.imageType.imageType,
-                        showTitle = true,
-                    )
-                },
+            presenter = itemPresenter,
             callbacks =
                 CardGridCallbacks(
                     onClick = { index, item -> viewModel.navigateTo(item.destination(index)) },
@@ -239,7 +249,9 @@ class HomeRowGridFragment : DestinationFragment() {
             changesJob?.cancel()
             changesJob = g.observeChanges(viewLifecycleOwner, pager.changes)
         }
-        requestInitialFocus(g.grid)
+        // Once, when the titles first show: later updates (Recently Added TV Shows' counts coming in) mustn't pull
+        // focus back from the side menu
+        if (created) requestInitialFocus(g.grid)
     }
 
     /** `GenreCardGrid`: the library's genres, 4 columns of 16:9 tiles with the letter bar */

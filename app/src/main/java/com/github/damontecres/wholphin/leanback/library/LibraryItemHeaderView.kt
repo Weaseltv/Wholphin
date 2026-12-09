@@ -29,6 +29,7 @@ import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
 import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.showOverviews
 import com.github.damontecres.wholphin.ui.components.itemKindLabel
 import com.github.damontecres.wholphin.ui.components.providerWordmark
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
@@ -141,6 +142,10 @@ class LibraryItemHeaderView(
         compact.visibility = GONE
     }
 
+    /** The item [bind] shows, and that bind again (for a show's overview that came in after) */
+    private var shownItem: BaseItem? = null
+    private var rebind: (() -> Unit)? = null
+
     /**
      * Show [item] (null: an empty header of the same size). [style] gives the accent (`neonAccentFor(item)`);
      * [toggles] the quick details pieces enabled in the settings.
@@ -153,6 +158,8 @@ class LibraryItemHeaderView(
         compactDetails: Boolean = false,
         toggles: Set<DisplayToggle> = EnumSet.allOf(DisplayToggle::class.java),
     ) {
+        shownItem = item
+        rebind = { bind(item, style, showLogo, compactLogo, compactDetails, toggles) }
         val neon = AppTheme.isNeon
         if (neon && item != null && StreamingCollections.isStreamingCollection(item.data)) {
             normal.visibility = GONE
@@ -178,6 +185,10 @@ class LibraryItemHeaderView(
         val accent = style.accentFor(item)
         val subtitle = if (isEpisode) dto?.name else null
         val logoUrl = logoUrlFor(item, CardImages.imageUrlService(context))
+        // A season reads "Show · Season 4", with its show's overview when it has none (owner 2026-12-09)
+        val title = item?.headerTitle
+        val overviewText =
+            showOverviews(context).headerOverview(item) { if (shownItem === item) rebind?.invoke() }
         val palette = AppTheme.palette
         if (compactDetails) {
             normal.visibility = GONE
@@ -189,7 +200,7 @@ class LibraryItemHeaderView(
             if (showLogo && logoUrl != null) {
                 compactLogoView.visibility = VISIBLE
                 compactTitle.visibility = GONE
-                compactLogoView.bind(item?.title, logoUrl, showLogo = true)
+                compactLogoView.bind(title, logoUrl, showLogo = true)
             } else {
                 compactLogoView.visibility = GONE
                 compactTitle.visibility = VISIBLE
@@ -197,7 +208,7 @@ class LibraryItemHeaderView(
                 compactTitle.setTextColor(palette.onSurface)
                 compactTitle.maxLines = 1
                 compactTitle.ellipsize = android.text.TextUtils.TruncateAt.END
-                compactTitle.text = item?.title.orEmpty().uppercase()
+                compactTitle.text = title.orEmpty().uppercase()
             }
             compactEpisode.visibility = if (subtitle != null) VISIBLE else GONE
             compactEpisode.text = subtitle.orEmpty()
@@ -205,7 +216,6 @@ class LibraryItemHeaderView(
             (compactTitle.layoutParams as LinearLayout.LayoutParams).marginEnd = if (subtitle != null) context.dp(12) else 0
             (compactLogoView.layoutParams as LinearLayout.LayoutParams).marginEnd = if (subtitle != null) context.dp(12) else 0
             compactQuick.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, dto?.endDate, toggles)
-            val overviewText = dto?.overview
             compactOverview.visibility = if (overviewText.isNotNullOrBlank()) VISIBLE else GONE
             compactOverview.applyTextStyle(NeonType.body())
             compactOverview.setTextColor(0xFFFFFFFF.toInt())
@@ -220,13 +230,12 @@ class LibraryItemHeaderView(
         eyebrowText?.let { eyebrow.applyNeonEyebrow(it, accent) }
         // spacedBy(4): no gap above the title without the eyebrow
         (titleBox.layoutParams as LinearLayout.LayoutParams).topMargin = if (eyebrow.visibility == VISIBLE) context.dp(4) else 0
-        titleOrLogo.bind(item?.title, logoUrl, showLogo)
+        titleOrLogo.bind(title, logoUrl, showLogo)
         titleBox.maxHeightPx = if (compactLogo && showLogo && logoUrl != null) context.dp(40) else null
         episodeName.visibility = if (subtitle != null) VISIBLE else GONE
         episodeName.text = subtitle.orEmpty()
         (quickDetails.layoutParams as LinearLayout.LayoutParams).topMargin = if (subtitle != null) context.dp(8) else 0
         quickDetails.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, dto?.endDate, toggles)
-        val overviewText = dto?.overview
         if (overviewText.isNotNullOrBlank()) {
             overview.visibility = VISIBLE
             overviewSpace.visibility = GONE

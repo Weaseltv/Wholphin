@@ -96,7 +96,7 @@ class HomeFragment : DestinationFragment() {
         super.onViewCreated(view, savedInstanceState)
         // Read once per opening: it must not change while Home is on screen or on its way out
         shownVisit = viewModel.navigationManager.homeVisit
-        viewModel.state.collectWhileStarted { render(it) }
+        viewModel.shown.collectWhileStarted { render(it) }
         preferencesFlow.collectWhileStarted { applyPreferences(it) }
         coachMarkTour.pendingFlow.collectWhileStarted { if (it) rowsView?.checkTour() }
         coachMarkTour.homeRowReadyFlow.collectWhileStarted { rowsView?.checkTour() }

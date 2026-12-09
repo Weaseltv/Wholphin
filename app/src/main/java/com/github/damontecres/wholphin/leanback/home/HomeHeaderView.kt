@@ -32,6 +32,7 @@ import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
 import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.showOverviews
 import com.github.damontecres.wholphin.ui.components.itemKindLabel
 import org.jellyfin.sdk.model.api.BaseItemKind
 import java.util.EnumSet
@@ -197,7 +198,11 @@ class HomeHeaderView(
         )
     }
 
+    /** The item [bind] shows */
+    private var shownItem: BaseItem? = null
+
     override fun bind(item: BaseItem?) {
+        shownItem = item
         if (neon && item != null && StreamingCollections.isStreamingCollection(item.data)) {
             standard.visibility = GONE
             streaming.visibility = VISIBLE
@@ -236,16 +241,19 @@ class HomeHeaderView(
         quickDetails.setTextColor(palette.onSurface)
         quickDetails.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, item?.data?.endDate, displayToggles)
 
-        val overviewText = dto?.overview?.takeIf { it.isNotBlank() }
+        // A season reads "Show · Season 4" and, without an overview, shows its show's (a Recently Added TV Shows card's
+        // loads with the row; any other season's here, the banner showing it again once it's in) (owner 2026-12-09)
+        val title = item?.headerTitle
+        val overviewText = showOverviews(context).headerOverview(item) { if (shownItem === item) bind(item) }
         val logoUrl = logoUrlFor(item, imageUrlService)
         if (compactDetails) {
             val logo = showLogo && logoUrl != null
             titleOrLogo.visibility = if (logo) VISIBLE else GONE
             compactTitle.visibility = if (logo) GONE else VISIBLE
-            if (logo) titleOrLogo.bind(item?.title, logoUrl, true)
+            if (logo) titleOrLogo.bind(title, logoUrl, true)
             compactTitle.applyTextStyle(NeonType.hero(20f))
             compactTitle.setTextColor(palette.onSurface)
-            compactTitle.text = item?.title.orEmpty().uppercase()
+            compactTitle.text = title.orEmpty().uppercase()
             (quickDetails.layoutParams as LinearLayout.LayoutParams).topMargin = context.dp(2)
             overview.visibility = if (overviewText != null) VISIBLE else GONE
             overview.maxLines = 1
@@ -255,7 +263,7 @@ class HomeHeaderView(
             return
         }
 
-        titleOrLogo.bind(item?.title, logoUrl, showLogo)
+        titleOrLogo.bind(title, logoUrl, showLogo)
         val spacing = context.dp(8)
         (quickDetails.layoutParams as LinearLayout.LayoutParams).topMargin = if (subtitleText != null) spacing else 0
         val twoLines = isEpisode

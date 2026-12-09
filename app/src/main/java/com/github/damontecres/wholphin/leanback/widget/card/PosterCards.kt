@@ -67,7 +67,7 @@ class GridCardView(
         setFrameSize(widthPx, (widthPx / ratio).roundToInt())
         layoutParams?.let { if (it.width != widthPx) it.width = widthPx }
         frame.setLook(cardFocusLook(context, style, accent, container = CardContainer.TRANSPARENT))
-        frame.contentDescription = item?.title
+        frame.contentDescription = item?.headerTitle
         image.setBackgroundColor(AppTheme.palette.surfaceVariant)
         val dto = item?.data
         val url =
@@ -76,6 +76,10 @@ class GridCardView(
             } else {
                 null
             }
+        // A Recently Added TV Shows Season or Series card (its "View more" page) shows its latest batch, as in the
+        // row, never the unwatched total (owner 2026-12-09)
+        val recentlyAddedShow =
+            item?.recentlyAdded != null && (item.type == BaseItemKind.SEASON || item.type == BaseItemKind.SERIES)
         image.bind(
             ItemImageState(
                 imageUrl = url,
@@ -83,12 +87,13 @@ class GridCardView(
                 showOverlay = true,
                 favorite = dto?.userData?.isFavorite ?: false,
                 watched = dto?.userData?.played ?: false,
-                unwatchedCount = item?.countBadge ?: -1,
+                unwatchedCount = if (recentlyAddedShow) -1 else item?.countBadge ?: -1,
                 watchedPercent = dto?.userData?.playedPercentage,
                 numberOfVersions = dto?.mediaSourceCount ?: 0,
                 accent = accent,
                 progressAccent = typeAccent(item?.type),
                 typeBadge = itemTypeBadge(context, item),
+                countText = if (recentlyAddedShow) item?.ui?.episodeUnplayedCornerText else null,
                 useFallbackText = false,
                 scale = imageScale,
             ),
@@ -102,7 +107,8 @@ class GridCardView(
             val captionHeight = PosterCaptionView.heightPx(context, 2)
             (caption.layoutParams as? LinearLayout.LayoutParams)?.let { if (it.height != captionHeight) it.height = captionHeight }
         }
-        caption.bind(item?.title, item?.subtitle)
+        // A season names its show: "Mia and Me" over "Season 4" ("Season 4 · 26 New" on Recently Added's View more page)
+        caption.bind(item?.cardTitle, item?.cardSubtitle)
         caption.setCardFocused(frame.isFocused, animate = false)
     }
 
@@ -144,7 +150,10 @@ class SeasonCardView(
         frame.addFocusListener { caption.setCardFocused(it) }
     }
 
-    /** `SeasonCard(item = …)`: image URL from the item's primary image at the card size */
+    /**
+     * `SeasonCard(item = …)`: image URL from the item's primary image at the card size. A season names its show ("Mia
+     * and Me" over "Season 4", owner 2026-12-09) unless [namesShow] is false (the show's own page).
+     */
     fun bind(
         item: BaseItem?,
         style: PageStyle,
@@ -153,6 +162,7 @@ class SeasonCardView(
         accent: Int = style.accentFor(item),
         showImageOverlay: Boolean = false,
         aspectRatio: Float = item?.aspectRatio ?: AspectRatios.TALL,
+        namesShow: Boolean = true,
     ) {
         val url =
             item?.let {
@@ -164,8 +174,8 @@ class SeasonCardView(
                 )
             }
         bind(
-            title = item?.title,
-            subtitle = item?.subtitle,
+            title = if (namesShow) item?.cardTitle else item?.title,
+            subtitle = if (namesShow) item?.cardSubtitle else item?.subtitle,
             name = item?.name,
             imageUrl = url,
             isFavorite = item?.data?.userData?.isFavorite ?: false,
@@ -179,7 +189,7 @@ class SeasonCardView(
             accent = accent,
             showImageOverlay = showImageOverlay,
             aspectRatio = aspectRatio,
-            contentTitle = item?.title,
+            contentTitle = if (namesShow) item?.headerTitle else item?.title,
         )
     }
 

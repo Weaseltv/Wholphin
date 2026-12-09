@@ -61,6 +61,7 @@ import com.github.damontecres.wholphin.leanback.widget.text.OverviewTextView
 import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.preferences.DisplayToggle
+import com.github.damontecres.wholphin.services.showOverviews
 import com.github.damontecres.wholphin.ui.components.ViewOptions
 import com.github.damontecres.wholphin.ui.components.ViewOptionsType
 import com.github.damontecres.wholphin.ui.formatDuration
@@ -660,14 +661,15 @@ internal class LibraryListRowView(
             }
 
             CollectionType.TVSHOWS -> {
+                // A season names its show: "Mia and Me" over "Season 4" (owner 2026-12-09)
                 val title =
                     if (item != null) {
-                        if (dense) "${item.title} (${item.subtitle})" else item.title ?: ""
+                        if (dense) "${item.cardTitle} (${item.cardSubtitle})" else item.cardTitle ?: ""
                     } else {
                         ""
                     }
                 setHeadline(title)
-                setSupporting(if (!dense) item?.subtitle ?: "" else null)
+                setSupporting(if (!dense) item?.cardSubtitle ?: "" else null)
                 val unplayed = item?.countBadge
                 if (unplayed != null && unplayed > 0) {
                     runtime.visibility = VISIBLE
@@ -684,8 +686,8 @@ internal class LibraryListRowView(
             }
 
             else -> {
-                setHeadline(item?.title ?: "")
-                setSupporting(item?.subtitle)
+                setHeadline(item?.cardTitle ?: "")
+                setSupporting(item?.cardSubtitle)
                 runtime.visibility = VISIBLE
                 runtime.text = duration
                 watched.visibility = GONE
@@ -764,6 +766,10 @@ internal class ListDetailsView(
         } else {
             quick.visibility = GONE
         }
-        overview.setText(item?.data?.overview ?: "")
+        overview.setText(overviewOf(item))
     }
+
+    /** [item]'s overview; a season without one shows its show's, once that's in (owner 2026-12-09) */
+    private fun overviewOf(item: BaseItem?): String =
+        showOverviews(context).headerOverview(item) { if (shown === item) overview.setText(overviewOf(item)) }.orEmpty()
 }

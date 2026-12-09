@@ -275,7 +275,7 @@ class SeriesDetailsFragment : DetailPageFragment() {
         private val extrasRow = detailCardRow(context, EXTRAS_ROW)
         private val similarRow = detailCardRow(context, SIMILAR_ROW)
         private val discoverRow = detailCardRow(context)
-        private val seasonBinder = SeasonRowBinder(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
+        private val seasonBinder = SeasonRowBinder(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat(), namesShow = false)
         private val seasonsAdapter =
             CardGridAdapter(
                 seasonBinder.presenter,
