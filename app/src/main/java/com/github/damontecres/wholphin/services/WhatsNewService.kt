@@ -43,6 +43,14 @@ private val notes1253 =
 
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.55" to
+            listOf(
+                "Recently Added TV Shows shows how many episodes just arrived, like \"S4 · 26 New\" on a season or \"79 New\" on a show.",
+                "Season cards name their show, like \"Mia and Me\" over \"Season 4\".",
+                "A highlighted season's banner names the show and describes it when the season has no description.",
+                "Streaming service pages show their current titles every time you open them.",
+                "The CATEGORIES heading in Settings is no longer cut in half when you scroll.",
+            ),
         // v1.2.54 (a Settings fix) shipped the same day as v1.2.53, so most viewers skip
         // v1.2.53; both show its notes, as v1.2.45 did for v1.2.44.
         "1.2.54" to notes1253,
