@@ -101,7 +101,11 @@ internal fun monitoredTitle(
     if (id == null || id <= 0 || (type != "movie" && type != "tv")) return null
     return if (availability == SeerrAvailability.PROCESSING ||
         (type == "tv" && availability == SeerrAvailability.PARTIALLY_AVAILABLE)
-    ) TitleKey(type, id) else null
+    ) {
+        TitleKey(type, id)
+    } else {
+        null
+    }
 }
 
 internal fun DiscoverItem.monitoredTitle() = monitoredTitle(type.name.lowercase(), id, availability)

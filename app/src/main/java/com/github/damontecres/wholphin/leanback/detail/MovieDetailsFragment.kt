@@ -260,7 +260,8 @@ class MovieDetailsFragment : DetailPageFragment() {
                     onLongClick = { _, item -> showSimilarMenu(item) },
                 ),
             )
-        private val discoverBinder = DiscoverRowBinder(this@MovieDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
+        private val discoverBinder =
+            DiscoverRowBinder(this@MovieDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 

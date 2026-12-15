@@ -188,7 +188,12 @@ class DiscoverFragment : DestinationFragment() {
                 presenter =
                     cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
                         card.bind(item, pageStyle, widthPx = w, showOverlay = true)
-                        posters.bind(card, item, position, (searchViewModel.seerrResults.value as? SearchResult.SuccessSeerr)?.items.orEmpty())
+                        posters.bind(
+                            card,
+                            item,
+                            position,
+                            (searchViewModel.seerrResults.value as? SearchResult.SuccessSeerr)?.items.orEmpty(),
+                        )
                     },
                 callbacks =
                     CardGridCallbacks(

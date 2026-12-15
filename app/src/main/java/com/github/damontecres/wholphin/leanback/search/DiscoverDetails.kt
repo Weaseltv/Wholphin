@@ -151,12 +151,13 @@ internal class DiscoverHeaderView(
         OverviewTextView(context).apply {
             maxLines = 3
         }
-    val releaseStatus = TextView(context).apply {
-        visibility = GONE
-        applyTextRole(TextRole.TITLE_SMALL)
-        setTextColor(AppTheme.palette.onSurface)
-        setPaddingRelative(context.dp(HeaderDimens.START_PADDING), context.dp(8), context.dp(16), 0)
-    }
+    val releaseStatus =
+        TextView(context).apply {
+            visibility = GONE
+            applyTextRole(TextRole.TITLE_SMALL)
+            setTextColor(AppTheme.palette.onSurface)
+            setPaddingRelative(context.dp(HeaderDimens.START_PADDING), context.dp(8), context.dp(16), 0)
+        }
     val director =
         TextView(context).apply {
             applyTextRole(TextRole.BODY_MEDIUM)

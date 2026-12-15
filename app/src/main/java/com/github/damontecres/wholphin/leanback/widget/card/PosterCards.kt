@@ -461,15 +461,16 @@ class DiscoverItemCardView(
     private val neonBadge = NeonBadgeView(context)
     private val kindPill = PillLabelView(context)
     val caption = PosterCaptionView(context)
-    private val status = AppCompatTextView(context).apply {
-        visibility = GONE
-        gravity = Gravity.CENTER
-        setBackgroundColor(0xEB101624.toInt())
-        setTextColor(0xFFFFFFFF.toInt())
-        textSize = 12f
-        setTypeface(typeface, android.graphics.Typeface.BOLD)
-        setPadding(context.dp(4), context.dp(5), context.dp(4), context.dp(5))
-    }
+    private val status =
+        AppCompatTextView(context).apply {
+            visibility = GONE
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xEB101624.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(context.dp(4), context.dp(5), context.dp(4), context.dp(5))
+        }
     private var boundItem: DiscoverItem? = null
     internal var onPosterVisibility: ((Boolean) -> Unit)? = null
         set(value) {
@@ -483,7 +484,10 @@ class DiscoverItemCardView(
         onPosterVisibility?.invoke(isShown)
     }
 
-    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+    override fun onVisibilityChanged(
+        changedView: View,
+        visibility: Int,
+    ) {
         super.onVisibilityChanged(changedView, visibility)
         onPosterVisibility?.invoke(isShown)
     }

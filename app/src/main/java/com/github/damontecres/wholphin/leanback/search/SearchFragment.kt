@@ -257,7 +257,12 @@ class SearchFragment : DestinationFragment() {
                 presenter =
                     cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
                         card.bind(item, pageStyle, widthPx = w, showOverlay = true)
-                        posters.bind(card, item, position, (viewModel.state.value.seerrResults as? SearchResult.SuccessSeerr)?.items.orEmpty())
+                        posters.bind(
+                            card,
+                            item,
+                            position,
+                            (viewModel.state.value.seerrResults as? SearchResult.SuccessSeerr)?.items.orEmpty(),
+                        )
                     },
                 callbacks =
                     CardGridCallbacks(
@@ -516,7 +521,12 @@ class SearchFragment : DestinationFragment() {
                     SEERR_ROW,
                     cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, _ ->
                         card.bind(item, pageStyle, showOverlay = true)
-                        posters.bind(card, item, position, (viewModel.state.value.seerrResults as? SearchResult.SuccessSeerr)?.items.orEmpty())
+                        posters.bind(
+                            card,
+                            item,
+                            position,
+                            (viewModel.state.value.seerrResults as? SearchResult.SuccessSeerr)?.items.orEmpty(),
+                        )
                     },
                 ).apply {
                     callbacks =

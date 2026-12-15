@@ -40,20 +40,42 @@ class TitleStatusTest {
     }
 
     @Test
+    fun seriesCountsStartWhenTheFirstEpisodeAirs() {
+        val today = LocalDate.of(2026, 12, 14)
+        val date = LocalDate.of(2027, 1, 6)
+        val series =
+            TitleProgress(
+                type = "tv",
+                tmdbId = 290825,
+                tracked = true,
+                stage = "waiting",
+                detail = "not_released_yet",
+                releaseDate = date.toString(),
+                episodes = ProgressEpisodes(total = 0, imported = 0),
+            )
+        val status = series.status(today)!!
+        assertEquals("Not out yet · Coming ${shortDate(date, today)}", status.badge)
+        assertEquals(status.badge, status.detail)
+        val aired = series.copy(stage = "searching", detail = null, episodes = ProgressEpisodes(total = 1, imported = 0))
+        assertEquals("Searching for a release · 0 of 1 episodes", aired.status(today)!!.detail)
+    }
+
+    @Test
     fun sharedStagesNeverAddPercentages() {
-        val stages = mapOf(
-            "waiting" to "Waiting for a download",
-            "searching" to "Searching for a release",
-            "queued" to "Queued for download",
-            "downloading" to "Downloading",
-            "checking" to "Checking download",
-            "unpacking" to "Unpacking",
-            "importing" to "Importing",
-            "adding_to_library" to "Adding to your library",
-            "confirming_availability" to "Finishing up",
-            "ready" to "Finishing up",
-            "paused" to "Download paused",
-        )
+        val stages =
+            mapOf(
+                "waiting" to "Waiting for a download",
+                "searching" to "Searching for a release",
+                "queued" to "Queued for download",
+                "downloading" to "Downloading",
+                "checking" to "Checking download",
+                "unpacking" to "Unpacking",
+                "importing" to "Importing",
+                "adding_to_library" to "Adding to your library",
+                "confirming_availability" to "Finishing up",
+                "ready" to "Finishing up",
+                "paused" to "Download paused",
+            )
         for ((stage, text) in stages) {
             val result = movie.copy(stage = stage, detail = null).status()
             assertEquals(TitleStatus(text, text, text), result)
@@ -91,11 +113,20 @@ class TitleStatusTest {
     @Test
     fun partialShowKeepsLibraryNavigationWithProgressWhileAvailableShowsSkipIt() {
         val id = UUID.randomUUID()
-        val show = DiscoverItem(
-            id = 123, type = SeerrItemType.TV, title = null, subtitle = null, overview = null,
-            availability = SeerrAvailability.PARTIALLY_AVAILABLE, releaseDate = null,
-            posterUrl = null, backDropUrl = null, logoUrl = null, jellyfinItemId = id,
-        )
+        val show =
+            DiscoverItem(
+                id = 123,
+                type = SeerrItemType.TV,
+                title = null,
+                subtitle = null,
+                overview = null,
+                availability = SeerrAvailability.PARTIALLY_AVAILABLE,
+                releaseDate = null,
+                posterUrl = null,
+                backDropUrl = null,
+                logoUrl = null,
+                jellyfinItemId = id,
+            )
         val destination = show.destination as Destination.MediaItem
         assertEquals(id, destination.itemId)
         assertEquals(TitleKey("tv", 123), destination.monitoredTitle)
@@ -105,11 +136,18 @@ class TitleStatusTest {
 
     @Test
     fun ownLiveRecordWinsByTypeAndId() {
-        val own = RequestProgressRecord(
-            requestId = 7, mediaType = "movie", tmdbId = movie.tmdbId, is4k = true,
-            availability = "none", stage = "downloading", stageProgress = 0.42,
-            observedAt = "2026-12-14T00:00:00Z", updatedAt = "2026-12-14T00:00:00Z",
-        )
+        val own =
+            RequestProgressRecord(
+                requestId = 7,
+                mediaType = "movie",
+                tmdbId = movie.tmdbId,
+                is4k = true,
+                availability = "none",
+                stage = "downloading",
+                stageProgress = 0.42,
+                observedAt = "2026-12-14T00:00:00Z",
+                updatedAt = "2026-12-14T00:00:00Z",
+            )
         val tv = TitleKey("tv", movie.tmdbId)
         assertEquals(setOf(tv), setOf(movie.key, tv).withoutOwnProgress(listOf(own)))
         assertEquals("Downloading 42%", own.label)

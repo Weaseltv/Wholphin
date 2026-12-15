@@ -100,7 +100,10 @@ data class ProgressSchedule(
     val seasons: List<ProgressScheduleSeason> = emptyList(),
 )
 
-internal fun progressStageLabel(stage: String, detail: String?): String? =
+internal fun progressStageLabel(
+    stage: String,
+    detail: String?,
+): String? =
     when (stage) {
         "pending_approval" -> "Waiting for approval"
         "approved" -> "Request accepted"

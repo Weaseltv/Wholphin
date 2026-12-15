@@ -321,7 +321,8 @@ class SeriesDetailsFragment : DetailPageFragment() {
                     },
                 ),
             )
-        private val discoverBinder = DiscoverRowBinder(this@SeriesDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
+        private val discoverBinder =
+            DiscoverRowBinder(this@SeriesDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 

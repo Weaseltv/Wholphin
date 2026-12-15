@@ -68,8 +68,13 @@ internal fun DestinationFragment.observeTitles(
 }
 
 /** Group visible posters by results page. Recycled cards never start their own network jobs. */
-internal class TitlePosters(private val screen: DestinationFragment) {
-    private data class Binding(val key: TitleKey, val page: List<TitleKey>)
+internal class TitlePosters(
+    private val screen: DestinationFragment,
+) {
+    private data class Binding(
+        val key: TitleKey,
+        val page: List<TitleKey>,
+    )
 
     private val visible = mutableMapOf<DiscoverItemCardView, Binding>()
     private val titles = MutableStateFlow(emptySet<TitleKey>())
@@ -77,14 +82,20 @@ internal class TitlePosters(private val screen: DestinationFragment) {
     private var lifecycle: Lifecycle? = null
     private var pending = false
 
-    fun bind(card: DiscoverItemCardView, item: DiscoverItem?, position: Int, items: List<DiscoverItem?>) {
+    fun bind(
+        card: DiscoverItemCardView,
+        item: DiscoverItem?,
+        position: Int,
+        items: List<DiscoverItem?>,
+    ) {
         val key = item?.monitoredTitle() ?: return
-        val page = if (items is RequestPager<*>) {
-            items.loadedPageAt(position).filterIsInstance<DiscoverItem>()
-        } else {
-            val start = position / TITLE_BATCH_SIZE * TITLE_BATCH_SIZE
-            items.subList(start.coerceAtMost(items.size), minOf(start + TITLE_BATCH_SIZE, items.size))
-        }
+        val page =
+            if (items is RequestPager<*>) {
+                items.loadedPageAt(position).filterIsInstance<DiscoverItem>()
+            } else {
+                val start = position / TITLE_BATCH_SIZE * TITLE_BATCH_SIZE
+                items.subList(start.coerceAtMost(items.size), minOf(start + TITLE_BATCH_SIZE, items.size))
+            }
         val binding = Binding(key, page.mapNotNull { it?.monitoredTitle() }.ifEmpty { listOf(key) })
         card.onPosterVisibility = { shown ->
             if (shown) {
