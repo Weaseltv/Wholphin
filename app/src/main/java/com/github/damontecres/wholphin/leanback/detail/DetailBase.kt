@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
+import com.github.damontecres.wholphin.leanback.search.observeTitles
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
@@ -44,10 +45,12 @@ import com.github.damontecres.wholphin.ui.components.ErrorViewModel
 import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.detail.KidTitlePage
+import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.RequestPager
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.MediaSourceInfo
 import java.util.UUID
@@ -79,6 +82,18 @@ abstract class DetailPageFragment : DestinationFragment() {
     /** The page's root; the loading, error and content views go in it */
     protected lateinit var root: FrameLayout
         private set
+
+    /** Partly available shows can open the library directly. Keep the playback actions and show the missing episodes' status. */
+    protected fun showMonitoredTitle(header: FractionColumn) {
+        val key = (destination as? Destination.MediaItem)?.monitoredTitle ?: return
+        val line = detailText(header.context, scaledRole(TextRole.TITLE_SMALL, 1f))
+        line.visibility = View.GONE
+        header.addPadded(line)
+        observeTitles(MutableStateFlow(setOf(key)), detail = true) { statuses ->
+            line.text = statuses[key]?.detail
+            line.visibility = if (line.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+        }
+    }
 
     private var loadingView: View? = null
     private var errorView: View? = null

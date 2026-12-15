@@ -87,6 +87,25 @@ enum class RequestStatus(
     }
 }
 
+@Serializable
+data class TitleKey(
+    val type: String,
+    val id: Int,
+)
+
+internal fun monitoredTitle(
+    type: String,
+    id: Int?,
+    availability: SeerrAvailability,
+): TitleKey? {
+    if (id == null || id <= 0 || (type != "movie" && type != "tv")) return null
+    return if (availability == SeerrAvailability.PROCESSING ||
+        (type == "tv" && availability == SeerrAvailability.PARTIALLY_AVAILABLE)
+    ) TitleKey(type, id) else null
+}
+
+internal fun DiscoverItem.monitoredTitle() = monitoredTitle(type.name.lowercase(), id, availability)
+
 /**
  * An item provided by a discovery service (ie Seerr). It may exist on the JF server as well, see [availability].
  */
@@ -115,6 +134,7 @@ data class DiscoverItem(
                 Destination.MediaItem(
                     itemId = jellyfinItemId,
                     type = jfType,
+                    monitoredTitle = monitoredTitle(),
                 )
             } else {
                 Destination.DiscoveredItem(this)

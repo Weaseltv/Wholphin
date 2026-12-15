@@ -461,12 +461,51 @@ class DiscoverItemCardView(
     private val neonBadge = NeonBadgeView(context)
     private val kindPill = PillLabelView(context)
     val caption = PosterCaptionView(context)
+    private val status = AppCompatTextView(context).apply {
+        visibility = GONE
+        gravity = Gravity.CENTER
+        setBackgroundColor(0xEB101624.toInt())
+        setTextColor(0xFFFFFFFF.toInt())
+        textSize = 12f
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        setPadding(context.dp(4), context.dp(5), context.dp(4), context.dp(5))
+    }
+    private var boundItem: DiscoverItem? = null
+    internal var onPosterVisibility: ((Boolean) -> Unit)? = null
+        set(value) {
+            field?.invoke(false)
+            field = value
+            if (isShown) value?.invoke(true)
+        }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        onPosterVisibility?.invoke(isShown)
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        onPosterVisibility?.invoke(isShown)
+    }
+
+    override fun onDetachedFromWindow() {
+        onPosterVisibility?.invoke(false)
+        super.onDetachedFromWindow()
+    }
+
+    internal fun showStatus(label: String?) {
+        status.text = label
+        status.visibility = if (label == null) GONE else VISIBLE
+        availability.bind(if (label == null) boundItem?.availability else null)
+        frame.contentDescription = if (label == null) boundItem?.title else listOfNotNull(boundItem?.title, label).joinToString(", ")
+    }
 
     init {
         gravity = Gravity.CENTER_HORIZONTAL
         val content = frame.content
         content.clipChildren = false
         content.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+        content.addView(status, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         content.addView(availability, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END))
         content.addView(neonBadge, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
         content.addView(kindPill, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
@@ -489,7 +528,9 @@ class DiscoverItemCardView(
         setFrameSize(w, (w / AspectRatios.TALL).roundToInt())
         layoutParams?.let { if (it.width != w) it.width = w }
         frame.setLook(cardFocusLook(context, style, accent, container = CardContainer.TRANSPARENT))
-        frame.contentDescription = item?.title
+        onPosterVisibility = null
+        boundItem = item
+        showStatus(null)
         image.bind(
             ItemImageState(
                 imageUrl = item?.posterUrl,
@@ -506,7 +547,6 @@ class DiscoverItemCardView(
             ),
             style,
         )
-        availability.bind(item?.availability)
         val neon = AppTheme.isNeon
         val kind = item?.type?.baseItemKind
         val showNeon = showOverlay && neon && !style.hidePosterTypeBadge && kind != null
@@ -539,7 +579,11 @@ class DiscoverItemCardView(
         caption.setCardFocused(frame.isFocused, animate = false)
     }
 
-    override fun recycle() = image.recycle()
+    override fun recycle() {
+        onPosterVisibility = null
+        boundItem = null
+        image.recycle()
+    }
 
     companion object {
         /** `AppColors.Discover` */

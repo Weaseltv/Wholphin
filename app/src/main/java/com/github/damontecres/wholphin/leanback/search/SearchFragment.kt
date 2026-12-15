@@ -81,6 +81,7 @@ private const val SEARCH_DELAY_MS = 750L
  */
 @AndroidEntryPoint
 class SearchFragment : DestinationFragment() {
+    private val posters = TitlePosters(this)
     private val viewModel: SearchViewModel by viewModels()
     private lateinit var voice: VoiceSearch
     private val contextMenu by lazy { ContextMenuHelper(this, viewModel) { preferences } }
@@ -254,14 +255,15 @@ class SearchFragment : DestinationFragment() {
                 context,
                 pageStyle = { pageStyle },
                 presenter =
-                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, w ->
+                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
                         card.bind(item, pageStyle, widthPx = w, showOverlay = true)
+                        posters.bind(card, item, position, (viewModel.state.value.seerrResults as? SearchResult.SuccessSeerr)?.items.orEmpty())
                     },
                 callbacks =
                     CardGridCallbacks(
                         onClick = { index, item ->
                             setPosition(RowColumn(COMBINED_ROW, index))
-                            viewModel.navigationManager.navigateTo(discoverDestination(item))
+                            viewModel.navigationManager.navigateTo(item.destination)
                         },
                         onPosition = { columns, index -> onGridPosition(columns, index) },
                     ),
@@ -512,15 +514,16 @@ class SearchFragment : DestinationFragment() {
                 discoverRow ?: ResultRow(
                     context,
                     SEERR_ROW,
-                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, _ ->
+                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, _ ->
                         card.bind(item, pageStyle, showOverlay = true)
+                        posters.bind(card, item, position, (viewModel.state.value.seerrResults as? SearchResult.SuccessSeerr)?.items.orEmpty())
                     },
                 ).apply {
                     callbacks =
                         CardCallbacks(
                             onClick = { i, item ->
                                 setPosition(RowColumn(SEERR_ROW, i))
-                                viewModel.navigationManager.navigateTo(discoverDestination(item))
+                                viewModel.navigationManager.navigateTo(item.destination)
                             },
                         )
                     discoverRow = this

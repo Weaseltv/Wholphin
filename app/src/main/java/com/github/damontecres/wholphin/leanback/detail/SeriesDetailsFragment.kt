@@ -188,7 +188,7 @@ class SeriesDetailsFragment : DetailPageFragment() {
         val content = DetailPageContent(context, spacingDp = 16f, bottomPaddingDp = 80f)
         private var series: BaseItem? = null
 
-        val header = SeriesHeaderView(context, kid)
+        val header = SeriesHeaderView(context, kid).also { if (!kid) showMonitoredTitle(it) }
         private val fitted =
             FittedDetailHeaderLayout(context, firstRowHeightDp = if (kid) KID_ROW_PEEK_DP else SEASONS_ROW_RESERVE_DP).apply {
                 addView(header)
@@ -321,7 +321,7 @@ class SeriesDetailsFragment : DetailPageFragment() {
                     },
                 ),
             )
-        private val discoverBinder = DiscoverRowBinder(pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
+        private val discoverBinder = DiscoverRowBinder(this@SeriesDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 

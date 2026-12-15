@@ -134,6 +134,7 @@ internal fun gridTitleView(
  */
 @AndroidEntryPoint
 class DiscoverPersonFragment : DestinationFragment() {
+    private val posters = TitlePosters(this)
     private val viewModel: DiscoverPersonViewModel by viewModels(
         extrasProducer = {
             defaultViewModelCreationExtras.withCreationCallback<DiscoverPersonViewModel.Factory> {
@@ -237,8 +238,9 @@ class DiscoverPersonFragment : DestinationFragment() {
     }
 
     private val presenter =
-        cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, w ->
+        cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
             card.bind(item, pageStyle, widthPx = w, showOverlay = true)
+            posters.bind(card, item, position, (viewModel.credits.value as? DataLoadingState.Success)?.data.orEmpty())
         }
 
     private val callbacks =
@@ -628,6 +630,7 @@ private class MenuDividerLine(
  */
 @AndroidEntryPoint
 class DiscoverMoreFragment : DestinationFragment() {
+    private val posters = TitlePosters(this)
     private val viewModel: DiscoverRequestViewModel by viewModels(
         extrasProducer = {
             defaultViewModelCreationExtras.withCreationCallback<DiscoverRequestViewModel.Factory> {
@@ -766,8 +769,9 @@ class DiscoverMoreFragment : DestinationFragment() {
                 cards.setCards(
                     items = pager,
                     presenter =
-                        cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, w ->
+                        cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
                             card.bind(item, pageStyle, widthPx = w)
+                            posters.bind(card, item, position, pager)
                         },
                     callbacks =
                         CardGridCallbacks(

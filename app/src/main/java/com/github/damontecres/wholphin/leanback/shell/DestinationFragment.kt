@@ -15,6 +15,7 @@ import com.github.damontecres.wholphin.ui.nav.Destination
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -95,8 +96,13 @@ abstract class DestinationFragment : Fragment() {
      * True while this screen is the visible top page (set by the shell). A screen whose content arrives after
      * [onScreenFocus] (data loading) checks it before taking focus for that content.
      */
-    var isTopScreen: Boolean = false
-        internal set
+    var isTopScreen: Boolean
+        get() = topScreen.value
+        internal set(value) {
+            topScreen.value = value
+        }
+
+    internal val topScreen = MutableStateFlow(false)
 
     /**
      * Content that arrived after [onScreenFocus] (eg the first row once data loaded) takes focus on [view] when this is

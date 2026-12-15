@@ -19,7 +19,9 @@ import com.github.damontecres.wholphin.data.model.DiscoverRating
 import com.github.damontecres.wholphin.data.model.LocalTrailer
 import com.github.damontecres.wholphin.data.model.RemoteTrailer
 import com.github.damontecres.wholphin.data.model.SeerrAvailability
+import com.github.damontecres.wholphin.data.model.TitleKey
 import com.github.damontecres.wholphin.data.model.Trailer
+import com.github.damontecres.wholphin.data.model.monitoredTitle
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
@@ -55,8 +57,10 @@ import com.github.damontecres.wholphin.services.RequestsState
 import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
 import com.github.damontecres.wholphin.ui.discover.SeerrRequestsViewModel
+import com.github.damontecres.wholphin.ui.discover.TitleStatus
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.DataLoadingState
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 import java.util.UUID
 
@@ -147,6 +151,12 @@ internal class DiscoverHeaderView(
         OverviewTextView(context).apply {
             maxLines = 3
         }
+    val releaseStatus = TextView(context).apply {
+        visibility = GONE
+        applyTextRole(TextRole.TITLE_SMALL)
+        setTextColor(AppTheme.palette.onSurface)
+        setPaddingRelative(context.dp(HeaderDimens.START_PADDING), context.dp(8), context.dp(16), 0)
+    }
     val director =
         TextView(context).apply {
             applyTextRole(TextRole.BODY_MEDIUM)
@@ -193,6 +203,7 @@ internal class DiscoverHeaderView(
         val infoFrame = FractionWidthFrame(context, .6f)
         infoFrame.addView(info, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(infoFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(4) })
+        addView(releaseStatus, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     fun bind(
@@ -284,6 +295,13 @@ internal class DiscoverButtonsRow(
     private val trailer = expandableFaButton(context, R.string.no_trailers, R.string.fa_film)
     private var state: DiscoverButtonsState? = null
     private var requests: RequestsState = RequestsState()
+    private var titleStatus: TitleStatus? = null
+
+    fun setTitleStatus(value: TitleStatus?) {
+        if (titleStatus == value) return
+        titleStatus = value
+        render()
+    }
 
     init {
         orientation = HORIZONTAL
@@ -335,19 +353,17 @@ internal class DiscoverButtonsRow(
                 SeerrAvailability.DELETED -> R.string.delete to R.string.fa_video
                 SeerrAvailability.BLOCKLISTED -> R.string.unavailable to R.string.fa_xmark
             }
-        val label = ownRequest?.stage?.label ?: context.getString(text)
+        val blocked = titleStatus?.blockedButton(s.availability)
+        val label = blocked ?: ownRequest?.stage?.label ?: context.getString(text)
         first.setLabel(label, allCaps = neon)
         first.contentDescription = label
         first.setGlyph(glyph, sizeSp = 16f, boxDp = 32f)
-        first.isActionEnabled = ownRequest != null ||
-            when (s.availability) {
-                SeerrAvailability.UNKNOWN -> s.canRequest
-
-                SeerrAvailability.PENDING, SeerrAvailability.PROCESSING, SeerrAvailability.PARTIALLY_AVAILABLE,
-                SeerrAvailability.AVAILABLE,
-                -> true
-
-                SeerrAvailability.BLOCKLISTED, SeerrAvailability.DELETED -> false
+        first.isActionEnabled =
+            when {
+                blocked != null -> false
+                ownRequest != null -> true
+                s.availability == SeerrAvailability.UNKNOWN -> s.canRequest
+                else -> s.availability != SeerrAvailability.BLOCKLISTED && s.availability != SeerrAvailability.DELETED
             }
         first.setOnClickListener {
             if (ownRequest != null) {
@@ -465,18 +481,27 @@ abstract class DiscoverDetailsFragment : DestinationFragment() {
     private var peopleRow: CardRowView? = null
     private var similarRow: CardRowView? = null
     private var recommendedRow: CardRowView? = null
+    private val posters = TitlePosters(this)
+    private val detailTitle = MutableStateFlow(emptySet<TitleKey>())
+    private var detailAvailability = SeerrAvailability.UNKNOWN
+    private var detailStatus: TitleStatus? = null
     private val similarAdapter = discoverAdapter()
     private val recommendedAdapter = discoverAdapter()
     private var shownPeople: List<DiscoverItem>? = null
     private var focusedOnce = false
 
-    private fun discoverAdapter(): CardRowAdapter<DiscoverItem> =
-        CardRowAdapter(
-            cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, _ ->
-                card.bind(item, pageStyle, showOverlay = true)
-            },
-            CardCallbacks(onClick = { _, item -> navigateTo(Destination.DiscoveredItem(item)) }, onLongClick = { _, _ -> }),
-        )
+    private fun discoverAdapter(): CardRowAdapter<DiscoverItem> {
+        lateinit var adapter: CardRowAdapter<DiscoverItem>
+        adapter =
+            CardRowAdapter(
+                cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, _ ->
+                    card.bind(item, pageStyle, showOverlay = true)
+                    posters.bind(card, item, position, adapter.items)
+                },
+                CardCallbacks(onClick = { _, item -> navigateTo(Destination.DiscoveredItem(item)) }, onLongClick = { _, _ -> }),
+            )
+        return adapter
+    }
 
     /** Navigate (through the page's view model) */
     protected abstract fun navigateTo(destination: Destination)
@@ -499,8 +524,30 @@ abstract class DiscoverDetailsFragment : DestinationFragment() {
         savedInstanceState: Bundle?,
     ) {
         super.onViewCreated(view, savedInstanceState)
+        observeTitles(detailTitle, detail = true) { statuses ->
+            detailStatus = statuses[detailTitle.value.firstOrNull()]
+            if (page != null) showTitleStatus()
+        }
         requestsViewModel.requests.state.collectWhileStarted { state ->
             if (page != null) buttons.setRequests(state)
+        }
+    }
+
+    internal fun bindButtons(state: DiscoverButtonsState) {
+        val key = monitoredTitle(state.mediaType, state.tmdbId, state.availability)
+        val titles = setOfNotNull(key)
+        if (titles != detailTitle.value) detailStatus = null
+        detailTitle.value = titles
+        detailAvailability = state.availability
+        buttons.bind(state)
+        showTitleStatus()
+    }
+
+    private fun showTitleStatus() {
+        buttons.setTitleStatus(detailStatus)
+        header.releaseStatus.apply {
+            text = detailStatus?.explanation(detailAvailability == SeerrAvailability.PROCESSING)
+            visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
     }
 
@@ -531,6 +578,7 @@ abstract class DiscoverDetailsFragment : DestinationFragment() {
     }
 
     private fun clearState() {
+        detailTitle.value = emptySet()
         stateView?.let { root.removeView(it) }
         stateView = null
         page?.let { root.removeView(it) }

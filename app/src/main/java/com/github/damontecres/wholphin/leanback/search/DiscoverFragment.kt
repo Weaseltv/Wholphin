@@ -46,6 +46,7 @@ import kotlinx.coroutines.isActive
  */
 @AndroidEntryPoint
 class DiscoverFragment : DestinationFragment() {
+    private val posters = TitlePosters(this)
     private val searchViewModel: DiscoverSearchViewModel by viewModels()
     private val requestsViewModel: SeerrRequestsViewModel by viewModels()
     private lateinit var voice: VoiceSearch
@@ -185,14 +186,15 @@ class DiscoverFragment : DestinationFragment() {
                 context,
                 pageStyle = { pageStyle },
                 presenter =
-                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, w ->
+                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
                         card.bind(item, pageStyle, widthPx = w, showOverlay = true)
+                        posters.bind(card, item, position, (searchViewModel.seerrResults.value as? SearchResult.SuccessSeerr)?.items.orEmpty())
                     },
                 callbacks =
                     CardGridCallbacks(
                         onClick = { index, item ->
                             position = index
-                            searchViewModel.navigationManager.navigateTo(discoverDestination(item))
+                            searchViewModel.navigationManager.navigateTo(item.destination)
                         },
                         onPosition = { columns, index ->
                             position = index

@@ -8,6 +8,7 @@ import androidx.core.view.doOnPreDraw
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.DiscoverItem
+import com.github.damontecres.wholphin.leanback.search.TitlePosters
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
@@ -99,13 +100,17 @@ internal class SeasonRowBinder(
 
 /** The Discover row's cards and callbacks (`DiscoverRow` with loaded items) */
 internal class DiscoverRowBinder(
+    screen: DetailPageFragment,
     private var pageStyle: PageStyle,
     onClick: (Int, DiscoverItem) -> Unit,
 ) {
+    private val posters = TitlePosters(screen)
+    private var results = emptyList<DiscoverItem>()
     val adapter =
         CardRowAdapter(
-            cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, _ ->
+            cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, _ ->
                 card.bind(item, pageStyle)
+                posters.bind(card, item, position, results)
             },
             CardCallbacks(onClick = onClick, onLongClick = { _, _ -> }),
         )
@@ -119,6 +124,7 @@ internal class DiscoverRowBinder(
     ) {
         this.pageStyle = pageStyle
         row.setup(row.context.getString(R.string.discover), titleAccent, pageStyle, detailDiscoverRowStyle(row.context))
+        results = items
         row.setCards(adapter, items, viewMore)
     }
 }
