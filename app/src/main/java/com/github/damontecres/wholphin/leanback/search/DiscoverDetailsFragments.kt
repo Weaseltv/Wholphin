@@ -128,7 +128,7 @@ class DiscoverMovieFragment : DiscoverDetailsFragment() {
                     directorName = director,
                     onOverviewClick = { showOverview(movie.title, movie.overview, genres) },
                 )
-                buttons.bind(
+                bindButtons(
                     DiscoverButtonsState(
                         tmdbId = movie.id,
                         mediaType = "movie",
@@ -274,7 +274,7 @@ class DiscoverSeriesFragment : DiscoverDetailsFragment() {
                 )
                 // The show's genres have 4dp more below them
                 (header.genres.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin = requireContext().dp(4)
-                buttons.bind(
+                bindButtons(
                     DiscoverButtonsState(
                         tmdbId = series.id,
                         mediaType = "tv",

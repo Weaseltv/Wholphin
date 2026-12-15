@@ -184,7 +184,7 @@ class MovieDetailsFragment : DetailPageFragment() {
         private var movie: BaseItem? = null
         private var state: MovieState? = null
 
-        val header = MovieHeaderView(context, kid)
+        val header = MovieHeaderView(context, kid).also { if (!kid) showMonitoredTitle(it) }
         private val fitted =
             FittedDetailHeaderLayout(context, firstRowHeightDp = if (kid) KID_ROW_PEEK_DP else CAST_ROW_RESERVE_DP).apply {
                 addView(header)
@@ -260,7 +260,8 @@ class MovieDetailsFragment : DetailPageFragment() {
                     onLongClick = { _, item -> showSimilarMenu(item) },
                 ),
             )
-        private val discoverBinder = DiscoverRowBinder(pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
+        private val discoverBinder =
+            DiscoverRowBinder(this@MovieDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 

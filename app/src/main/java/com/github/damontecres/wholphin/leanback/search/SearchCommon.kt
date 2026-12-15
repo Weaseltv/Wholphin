@@ -21,7 +21,6 @@ import androidx.leanback.widget.VerticalGridView
 import androidx.leanback.widget.ViewHolderTask
 import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
@@ -36,7 +35,6 @@ import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.SearchEditTextBox
 import com.github.damontecres.wholphin.preferences.AppThemeColors
-import com.github.damontecres.wholphin.ui.nav.Destination
 
 /*
  * Pieces shared by the Search area's screens (no-Compose UI, 2026-11-22): page gutters, the expandable buttons of the
@@ -72,14 +70,6 @@ internal fun <T : ViewGroup.MarginLayoutParams> T.bleedIntoGutters(context: Cont
     apply {
         marginStart = -context.gutterStartPx()
         marginEnd = -context.gutterEndPx()
-    }
-
-/** The old `onClickDiscover`: the library item when Seerr knows it, else the Requests details page */
-internal fun discoverDestination(item: DiscoverItem): Destination =
-    if (item.jellyfinItemId != null && item.type.baseItemKind != null) {
-        Destination.MediaItem(itemId = item.jellyfinItemId, type = item.type.baseItemKind)
-    } else {
-        Destination.DiscoveredItem(item)
     }
 
 /**

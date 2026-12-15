@@ -100,6 +100,26 @@ data class ProgressSchedule(
     val seasons: List<ProgressScheduleSeason> = emptyList(),
 )
 
+internal fun progressStageLabel(
+    stage: String,
+    detail: String?,
+): String? =
+    when (stage) {
+        "pending_approval" -> "Waiting for approval"
+        "approved" -> "Request accepted"
+        "waiting" -> if (detail == "not_released_yet") "Waiting for release" else "Waiting for a download"
+        "searching" -> "Searching for a release"
+        "queued" -> "Queued for download"
+        "downloading" -> "Downloading"
+        "checking" -> "Checking download"
+        "unpacking" -> "Unpacking"
+        "importing" -> "Importing"
+        "adding_to_library" -> "Adding to your library"
+        "confirming_availability", "ready" -> "Finishing up"
+        "paused" -> "Download paused"
+        else -> null
+    }
+
 @Serializable
 data class RequestProgressRecord(
     val requestId: Int,
@@ -130,21 +150,7 @@ data class RequestProgressRecord(
 
     /** The stage name without the percentage, for layouts that show the number separately. */
     val stageLabel: String get() =
-        when (stage) {
-            "pending_approval" -> "Waiting for approval"
-            "approved" -> "Request accepted"
-            "waiting" -> if (detail == "not_released_yet") "Waiting for release" else "Waiting for a download"
-            "searching" -> "Searching for a release"
-            "queued" -> "Queued for download"
-            "downloading" -> "Downloading"
-            "checking" -> "Checking download"
-            "unpacking" -> "Unpacking"
-            "importing" -> "Importing"
-            "adding_to_library" -> "Adding to your library"
-            "confirming_availability", "ready" -> "Finishing up"
-            "paused" -> "Download paused"
-            else -> "Checking request status"
-        }
+        progressStageLabel(stage, detail) ?: "Checking request status"
 
     fun matches(item: RequestStatusItem): Boolean =
         requestId == item.request.id &&
@@ -400,6 +406,15 @@ class RequestProgressRepository
             if (root.scheme != "https" || root != pinned) return null
             val client = runCatching { service.api }.getOrNull() ?: return null
             return if (client.hasProgressSession) Capture(c, client, root) else null
+        }
+
+        private var titleSession: Pair<Capture, TitleProgressReader>? = null
+
+        @Synchronized
+        internal fun titleReader(client: SeerrApiClient): TitleProgressReader? {
+            val c = capture()?.takeIf { it.client === client } ?: return null
+            titleSession?.takeIf { it.first == c }?.let { return it.second }
+            return TitleProgressReader(c.root, client.progressSnapshotClient).also { titleSession = c to it }
         }
 
         suspend fun runForeground(
@@ -755,15 +770,6 @@ class RequestProgressRepository
                 )
             }
 
-        private fun retryAfter(response: Response?): Long {
-            val value = response?.header("Retry-After") ?: return 0
-            return (
-                value.toLongOrNull()?.coerceIn(0L, 300L)?.times(1_000) ?: runCatching {
-                    ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis()
-                }.getOrDefault(0)
-            ).coerceIn(0L, 300_000L)
-        }
-
         private fun backoff(failures: Int) = (2_000L shl (failures - 1).coerceIn(0, 5)).coerceAtMost(60_000L) + Random.nextLong(0, 400)
 
         private suspend fun runConnection(
@@ -826,3 +832,12 @@ class RequestProgressRepository
             }
         }
     }
+
+internal fun retryAfter(response: Response?): Long {
+    val value = response?.header("Retry-After") ?: return 0
+    return (
+        value.toLongOrNull()?.coerceIn(0L, 300L)?.times(1_000) ?: runCatching {
+            ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis()
+        }.getOrDefault(0)
+    ).coerceIn(0L, 300_000L)
+}

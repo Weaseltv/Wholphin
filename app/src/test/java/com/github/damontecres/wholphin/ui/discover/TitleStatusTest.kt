@@ -1,0 +1,155 @@
+package com.github.damontecres.wholphin.ui.discover
+
+import com.github.damontecres.wholphin.data.model.DiscoverItem
+import com.github.damontecres.wholphin.data.model.SeerrAvailability
+import com.github.damontecres.wholphin.data.model.SeerrItemType
+import com.github.damontecres.wholphin.data.model.TitleKey
+import com.github.damontecres.wholphin.data.model.monitoredTitle
+import com.github.damontecres.wholphin.services.ProgressEpisodes
+import com.github.damontecres.wholphin.services.RequestProgressRecord
+import com.github.damontecres.wholphin.services.TitleProgress
+import com.github.damontecres.wholphin.ui.nav.Destination
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.time.LocalDate
+import java.util.UUID
+
+class TitleStatusTest {
+    private val movie = TitleProgress("movie", 1342114, true, "waiting", "no_release_found_yet")
+
+    @Test
+    fun noReleaseExplainsBlockedRequest() {
+        val status = movie.status()!!
+        assertEquals("No release yet", status.badge)
+        assertEquals("No release yet", status.blockedButton(SeerrAvailability.PROCESSING))
+        assertEquals("No release found yet. It will be added automatically when one appears.", status.detail)
+        assertEquals("Already on the way. ${status.detail}", status.explanation(true))
+    }
+
+    @Test
+    fun releaseDateUsesCalendarDayAndIsOptional() {
+        val upcoming = movie.copy(detail = "not_released_yet")
+        val date = LocalDate.of(2027, 1, 5)
+        val today = LocalDate.of(2026, 12, 14)
+        val status = upcoming.copy(releaseDate = date.toString()).status(today)!!
+        assertEquals("Not out yet · Coming ${shortDate(date, today)}", status.badge)
+        assertEquals(status.badge, status.detail)
+        assertEquals("Not out yet", upcoming.status()!!.detail)
+        assertEquals("Not out yet", upcoming.copy(releaseDate = "invalid").status()!!.detail)
+    }
+
+    @Test
+    fun seriesCountsStartWhenTheFirstEpisodeAirs() {
+        val today = LocalDate.of(2026, 12, 14)
+        val date = LocalDate.of(2027, 1, 6)
+        val series =
+            TitleProgress(
+                type = "tv",
+                tmdbId = 290825,
+                tracked = true,
+                stage = "waiting",
+                detail = "not_released_yet",
+                releaseDate = date.toString(),
+                episodes = ProgressEpisodes(total = 0, imported = 0),
+            )
+        val status = series.status(today)!!
+        assertEquals("Not out yet · Coming ${shortDate(date, today)}", status.badge)
+        assertEquals(status.badge, status.detail)
+        val aired = series.copy(stage = "searching", detail = null, episodes = ProgressEpisodes(total = 1, imported = 0))
+        assertEquals("Searching for a release · 0 of 1 episodes", aired.status(today)!!.detail)
+    }
+
+    @Test
+    fun sharedStagesNeverAddPercentages() {
+        val stages =
+            mapOf(
+                "waiting" to "Waiting for a download",
+                "searching" to "Searching for a release",
+                "queued" to "Queued for download",
+                "downloading" to "Downloading",
+                "checking" to "Checking download",
+                "unpacking" to "Unpacking",
+                "importing" to "Importing",
+                "adding_to_library" to "Adding to your library",
+                "confirming_availability" to "Finishing up",
+                "ready" to "Finishing up",
+                "paused" to "Download paused",
+            )
+        for ((stage, text) in stages) {
+            val result = movie.copy(stage = stage, detail = null).status()
+            assertEquals(TitleStatus(text, text, text), result)
+        }
+    }
+
+    @Test
+    fun staleSeriesKeepsPlaybackAndSeasonActions() {
+        val series = movie.copy(type = "tv", stage = "downloading", episodes = ProgressEpisodes(10, 4), stale = true)
+        val status = series.status()!!
+        assertEquals("Downloading · 4 of 10 episodes · Last known status", status.badge)
+        assertEquals(status.badge, status.explanation(false))
+        assertNull(status.blockedButton(SeerrAvailability.PARTIALLY_AVAILABLE))
+        assertEquals("Downloading · Last known status", series.copy(type = "movie").status()!!.detail)
+    }
+
+    @Test
+    fun unsupportedOrUntrackedUsesOriginalSeerrUI() {
+        assertNull(movie.copy(tracked = false).status())
+        for (stage in listOf(null, "approved", "declined", "pending_approval", "failed", "unknown")) {
+            assertNull(movie.copy(stage = stage).status())
+        }
+    }
+
+    @Test
+    fun onlyProcessingAndPartialSeriesQualify() {
+        for (state in SeerrAvailability.entries) {
+            assertEquals(state.status == 3, monitoredTitle("movie", 1, state) != null)
+            assertEquals(state.status in 3..4, monitoredTitle("tv", 1, state) != null)
+            assertNull(monitoredTitle("person", 1, state))
+        }
+        assertNull(monitoredTitle("movie", null, SeerrAvailability.PROCESSING))
+    }
+
+    @Test
+    fun partialShowKeepsLibraryNavigationWithProgressWhileAvailableShowsSkipIt() {
+        val id = UUID.randomUUID()
+        val show =
+            DiscoverItem(
+                id = 123,
+                type = SeerrItemType.TV,
+                title = null,
+                subtitle = null,
+                overview = null,
+                availability = SeerrAvailability.PARTIALLY_AVAILABLE,
+                releaseDate = null,
+                posterUrl = null,
+                backDropUrl = null,
+                logoUrl = null,
+                jellyfinItemId = id,
+            )
+        val destination = show.destination as Destination.MediaItem
+        assertEquals(id, destination.itemId)
+        assertEquals(TitleKey("tv", 123), destination.monitoredTitle)
+        val available = show.copy(availability = SeerrAvailability.AVAILABLE)
+        assertNull((available.destination as Destination.MediaItem).monitoredTitle)
+    }
+
+    @Test
+    fun ownLiveRecordWinsByTypeAndId() {
+        val own =
+            RequestProgressRecord(
+                requestId = 7,
+                mediaType = "movie",
+                tmdbId = movie.tmdbId,
+                is4k = true,
+                availability = "none",
+                stage = "downloading",
+                stageProgress = 0.42,
+                observedAt = "2026-12-14T00:00:00Z",
+                updatedAt = "2026-12-14T00:00:00Z",
+            )
+        val tv = TitleKey("tv", movie.tmdbId)
+        assertEquals(setOf(tv), setOf(movie.key, tv).withoutOwnProgress(listOf(own)))
+        assertEquals("Downloading 42%", own.label)
+    }
+}

@@ -144,7 +144,8 @@ class PersonPageFragment : DetailPageFragment() {
         private val series = CreditsRow(context, SERIES_ROW, CardDimens.HEIGHT_2X3_DP.toFloat(), null)
         private val episodes = CreditsRow(context, EPISODE_ROW, CardDimens.HEIGHT_EPISODE_DP.toFloat(), AspectRatios.FOUR_THREE)
         private val discoverRow = detailCardRow(context)
-        private val discoverBinder = DiscoverRowBinder(pageStyle) { _, item -> viewModel.navigationManager.navigateTo(item.destination) }
+        private val discoverBinder =
+            DiscoverRowBinder(this@PersonPageFragment, pageStyle) { _, item -> viewModel.navigationManager.navigateTo(item.destination) }
 
         fun firstFocus(): View? = header.firstFocus()
 

@@ -489,6 +489,9 @@
 
     <string name="discover">Discover</string>
     <string name="request">Request</string>
+    <string name="request_movies">Request Movies</string>
+    <string name="request_series">Request Series</string>
+    <string name="request_available">Available</string>
     <string name="requests_history">History</string>
     <string name="pending">Pending</string>
     <string name="seerr_integration">Requests connection</string>

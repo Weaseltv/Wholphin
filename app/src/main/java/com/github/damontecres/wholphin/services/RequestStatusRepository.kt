@@ -7,6 +7,7 @@ import com.github.damontecres.wholphin.api.seerr.infrastructure.ClientException
 import com.github.damontecres.wholphin.api.seerr.model.MediaRequest
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.SeerrPermission
+import com.github.damontecres.wholphin.data.model.TitleKey
 import com.github.damontecres.wholphin.data.model.hasPermission
 import com.github.damontecres.wholphin.services.hilt.DefaultCoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -292,6 +293,17 @@ class RequestStatusRepository
             val s = session ?: return false
             return current(s) && value.client === s.client && value.seerrUserId == s.current.config.id &&
                 value.ownerRowId == s.current.user.jellyfinUserRowId
+        }
+
+        internal suspend fun readTitles(
+            client: SeerrApiClient,
+            keys: Set<TitleKey>,
+            detail: Boolean,
+        ): Map<TitleKey, TitleProgress> {
+            val s = session?.takeIf { it.client === client && current(it) } ?: return emptyMap()
+            val reader = progress.titleReader(client) ?: return emptyMap()
+            val result = reader.read(keys, detail) { probeSession(s) }
+            return if (current(s)) result else emptyMap()
         }
 
         fun refreshVisible() {

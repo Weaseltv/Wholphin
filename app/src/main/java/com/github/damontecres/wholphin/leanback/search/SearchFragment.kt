@@ -12,7 +12,6 @@ import android.widget.LinearLayout
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
-import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
@@ -28,7 +27,6 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
-import com.github.damontecres.wholphin.leanback.widget.card.DiscoverItemCardView
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PersonCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
@@ -71,7 +69,7 @@ private const val SEARCH_DELAY_MS = 750L
 /**
  * The Search page (`SearchPage`, no-Compose UI): the search bar (voice button, field, View options), on WeaselTV the
  * primary type switches, the Library / Requests tabs (combined results with Seerr), and the results: a row per type
- * (and a Requests row) or, with combined results, one grid.
+ * for the library or a combined library grid, plus separate request rows for movies and series.
  *
  * Behaviour kept from the old page: typing searches after 750 ms, the keyboard's Search action and voice search at
  * once; after a submitted search, focus moves to the first row that found something once the rows before it are done
@@ -108,9 +106,8 @@ class SearchFragment : DestinationFragment() {
     private lateinit var content: FrameLayout
     private lateinit var rowsList: PageRowsView
     private lateinit var libraryResults: CombinedResultsView<BaseItem>
-    private lateinit var seerrResults: CombinedResultsView<DiscoverItem>
+    private lateinit var requestRows: RequestResultRows
     private val typeRows = HashMap<BaseItemKind, ResultRow<BaseItem>>()
-    private var discoverRow: ResultRow<DiscoverItem>? = null
     private var noResultsRow: PlaceholderRowView? = null
     private var focusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
 
@@ -249,29 +246,17 @@ class SearchFragment : DestinationFragment() {
                         onPosition = { columns, index -> onGridPosition(columns, index) },
                     ),
             )
-        seerrResults =
-            CombinedResultsView(
-                context,
-                pageStyle = { pageStyle },
-                presenter =
-                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, w ->
-                        card.bind(item, pageStyle, widthPx = w, showOverlay = true)
-                    },
-                callbacks =
-                    CardGridCallbacks(
-                        onClick = { index, item ->
-                            setPosition(RowColumn(COMBINED_ROW, index))
-                            viewModel.navigationManager.navigateTo(discoverDestination(item))
-                        },
-                        onPosition = { columns, index -> onGridPosition(columns, index) },
-                    ),
+        requestRows =
+            RequestResultRows(
+                this,
+                rowsList,
+                onClick = { index, item ->
+                    setPosition(RowColumn(SEERR_ROW, index))
+                    viewModel.navigationManager.navigateTo(item.destination)
+                },
             )
         content.addView(
             libraryResults.view,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        content.addView(
-            seerrResults.view,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
         return root
@@ -349,15 +334,13 @@ class SearchFragment : DestinationFragment() {
     override fun onBackPressed(): Boolean {
         if (field.handleBack()) return true
         if (libraryResults.view.visibility == View.VISIBLE && libraryResults.grid.hasFocus()) return libraryResults.grid.onBackPressed()
-        if (seerrResults.view.visibility == View.VISIBLE && seerrResults.grid.hasFocus()) return seerrResults.grid.onBackPressed()
-        return false
+        return requestRows.onBackPressed()
     }
 
     override fun onPageStyleChanged(style: PageStyle) {
         typeRows.values.forEach { it.restyle() }
-        discoverRow?.restyle()
+        requestRows.restyle()
         libraryResults.grid.refresh()
-        seerrResults.grid.refresh()
     }
 
     // ---- query and searching ----
@@ -473,13 +456,13 @@ class SearchFragment : DestinationFragment() {
         tabs.visibility = if (showTabs) View.VISIBLE else View.GONE
 
         val isLibraryTab = selectedTab == 0
-        rowsList.visibility = if (isLibraryTab && !combinedMode) View.VISIBLE else View.GONE
-        libraryResults.view.visibility = if (isLibraryTab && combinedMode) View.VISIBLE else View.GONE
-        seerrResults.view.visibility = if (!isLibraryTab && combinedMode) View.VISIBLE else View.GONE
+        val showLibraryGrid = isLibraryTab && combinedMode
+        rowsList.visibility = if (showLibraryGrid) View.GONE else View.VISIBLE
+        libraryResults.view.visibility = if (showLibraryGrid) View.VISIBLE else View.GONE
         when {
-            isLibraryTab && combinedMode -> libraryResults.bind(state.combinedResults, query)
-            !isLibraryTab && combinedMode -> seerrResults.bind(state.seerrResults, query)
-            isLibraryTab -> renderRows(state, discoverShown)
+            showLibraryGrid -> libraryResults.bind(state.combinedResults, query)
+            combinedMode -> rowsList.setRows(requestRows.bind(state.seerrResults, query))
+            else -> renderRows(state, discoverShown)
         }
     }
 
@@ -507,26 +490,7 @@ class SearchFragment : DestinationFragment() {
             val result = state.results[type] ?: SearchResult.Searching
             if (row.bind(getString(type.titleStringRes), result)) shown += row.view
         }
-        if (discoverShown) {
-            val row =
-                discoverRow ?: ResultRow(
-                    context,
-                    SEERR_ROW,
-                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, _ ->
-                        card.bind(item, pageStyle, showOverlay = true)
-                    },
-                ).apply {
-                    callbacks =
-                        CardCallbacks(
-                            onClick = { i, item ->
-                                setPosition(RowColumn(SEERR_ROW, i))
-                                viewModel.navigationManager.navigateTo(discoverDestination(item))
-                            },
-                        )
-                    discoverRow = this
-                }
-            if (row.bind(getString(R.string.discover), state.seerrResults)) shown += row.view
-        }
+        if (discoverShown) shown += requestRows.bind(state.seerrResults, query, standalone = false)
         // Every row came back empty: say so instead of leaving the page blank
         val allEmpty =
             shown.isEmpty() &&
@@ -633,13 +597,12 @@ class SearchFragment : DestinationFragment() {
                 tabs.visibility == View.VISIBLE && tabs.requestFocus()
             }
 
-            combinedMode && row == COMBINED_ROW -> {
-                val results = if (isLibraryTab) libraryResults else seerrResults
-                results.view.visibility == View.VISIBLE && results.grid.visibility == View.VISIBLE && results.grid.grid.requestFocus()
+            combinedMode && isLibraryTab && row == COMBINED_ROW -> {
+                libraryResults.view.visibility == View.VISIBLE && libraryResults.grid.grid.requestFocus()
             }
 
-            !combinedMode && row == SEERR_ROW -> {
-                discoverRow?.focus(rowsList) == true
+            row == SEERR_ROW -> {
+                requestRows.focusFirst()
             }
 
             !combinedMode && row >= RESULTS_START -> {
