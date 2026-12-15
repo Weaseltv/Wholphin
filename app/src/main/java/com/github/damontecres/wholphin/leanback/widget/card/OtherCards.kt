@@ -1,6 +1,5 @@
 package com.github.damontecres.wholphin.leanback.widget.card
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -41,7 +40,6 @@ import com.github.damontecres.wholphin.ui.roundSeconds
 import org.jellyfin.sdk.model.api.ImageType
 import java.util.UUID
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /*
@@ -546,41 +544,5 @@ class AvailabilityIndicatorView(
                 canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2, glyph)
             }
         }
-    }
-}
-
-/** The kind pill of Requests posters on themes other than WeaselTV: 10sp text on a coloured pill, 4dp in */
-@SuppressLint("ViewConstructor")
-internal class PillLabelView(
-    context: Context,
-) : AppCompatTextView(context) {
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rect = RectF()
-    private val margin = context.dp(4)
-
-    init {
-        maxLines = 1
-    }
-
-    fun bind(
-        label: String,
-        color: Int,
-    ) {
-        bg.color = color
-        val pad = context.dp(4)
-        setPadding(margin + pad, 0, margin + pad, 0)
-        val spec = roleSpec(TextRole.BODY_SMALL).let { it.copy(sizeSp = 10f, trackingEm = it.trackingEm * it.sizeSp / 10f) }
-        applySpec(spec)
-        applyLineHeight(context.spPx(roleLineHeightSp(TextRole.BODY_SMALL)).roundToInt())
-        setPadding(paddingLeft, paddingTop + margin + pad, paddingRight, paddingBottom + margin + pad)
-        text = label
-        setTextColor(AppTheme.palette.onSurface)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        rect.set(margin.toFloat(), margin.toFloat(), (width - margin).toFloat(), (height - margin).toFloat())
-        val r = min(rect.width(), rect.height()) / 2
-        canvas.drawRoundRect(rect, max(r, 0f), max(r, 0f), bg)
-        super.onDraw(canvas)
     }
 }

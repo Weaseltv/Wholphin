@@ -11,14 +11,10 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
-import com.github.damontecres.wholphin.leanback.widget.card.CardGridCallbacks
-import com.github.damontecres.wholphin.leanback.widget.card.DiscoverItemCardView
-import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.AppTabRow
 import com.github.damontecres.wholphin.leanback.widget.control.SearchEditTextBox
@@ -46,7 +42,6 @@ import kotlinx.coroutines.isActive
  */
 @AndroidEntryPoint
 class DiscoverFragment : DestinationFragment() {
-    private val posters = TitlePosters(this)
     private val searchViewModel: DiscoverSearchViewModel by viewModels()
     private val requestsViewModel: SeerrRequestsViewModel by viewModels()
     private lateinit var voice: VoiceSearch
@@ -68,7 +63,8 @@ class DiscoverFragment : DestinationFragment() {
     private lateinit var retry: AppButton
     private lateinit var queueBox: FrameLayout
     private lateinit var queue: RequestsQueueView
-    private lateinit var results: CombinedResultsView<DiscoverItem>
+    private lateinit var rowsList: PageRowsView
+    private lateinit var results: RequestResultRows
     private var endPaddingAnimator: ValueAnimator? = null
     private var endPaddingPx = 0
 
@@ -181,33 +177,25 @@ class DiscoverFragment : DestinationFragment() {
             )
         queueBox.addView(queue, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(queueBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        rowsList =
+            PageRowsView(context, keepVisible = true).apply {
+                id = R.id.lb_search_results
+                setPadding(0, context.dp(8), 0, context.dp(16))
+            }
         results =
-            CombinedResultsView(
-                context,
-                pageStyle = { pageStyle },
-                presenter =
-                    cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, position, w ->
-                        card.bind(item, pageStyle, widthPx = w, showOverlay = true)
-                        posters.bind(
-                            card,
-                            item,
-                            position,
-                            (searchViewModel.seerrResults.value as? SearchResult.SuccessSeerr)?.items.orEmpty(),
-                        )
-                    },
-                callbacks =
-                    CardGridCallbacks(
-                        onClick = { index, item ->
-                            position = index
-                            searchViewModel.navigationManager.navigateTo(item.destination)
-                        },
-                        onPosition = { columns, index ->
-                            position = index
-                            setShowHeader(index < columns)
-                        },
-                    ),
+            RequestResultRows(
+                this,
+                rowsList,
+                onClick = { index, item ->
+                    position = index
+                    searchViewModel.navigationManager.navigateTo(item.destination)
+                },
+                onRowFocus = ::setShowHeader,
             )
-        content.addView(results.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        content.addView(
+            rowsList,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).bleedIntoGutters(context),
+        )
         return root
     }
 
@@ -285,7 +273,7 @@ class DiscoverFragment : DestinationFragment() {
             // Opened for a request (a new request or a notification): its row, once it is in the queue
             queueBox.visibility == View.VISIBLE && queue.focusPendingRequest() -> Unit
 
-            position >= 0 && results.showsGrid -> results.grid.grid.requestFocus()
+            position >= 0 && results.focusFirst() -> Unit
 
             voiceButtonVisible && voiceButton?.isShown == true && voiceButton?.requestFocus() == true -> Unit
 
@@ -297,12 +285,11 @@ class DiscoverFragment : DestinationFragment() {
 
     override fun onBackPressed(): Boolean {
         if (field.handleBack()) return true
-        if (results.showsGrid && results.grid.hasFocus()) return results.grid.onBackPressed()
-        return false
+        return results.onBackPressed()
     }
 
     override fun onPageStyleChanged(style: PageStyle) {
-        results.grid.refresh()
+        results.restyle()
     }
 
     // ---- searching ----
@@ -320,7 +307,7 @@ class DiscoverFragment : DestinationFragment() {
     private fun triggerImmediateSearch(searchQuery: String) {
         field.setActive(false)
         pendingFocusQuery = searchQuery.trim().takeIf { it.isNotEmpty() }
-        // Every submitted search showed a new results grid
+        // Start each submitted search on the first poster
         results.startOver()
         searchViewModel.search(searchQuery, immediate = true)
     }
@@ -331,7 +318,7 @@ class DiscoverFragment : DestinationFragment() {
         if (submitted != searchViewModel.currentQuery) return
         if (result is SearchResult.SuccessSeerr && result.items.isNotEmpty()) {
             pendingFocusQuery = null
-            if (isTopScreen) results.grid.grid.requestFocus()
+            if (isTopScreen) results.focusFirst()
         } else if (result is SearchResult.Error || result is SearchResult.SuccessSeerr) {
             pendingFocusQuery = null
             if (isTopScreen) field.box.editText.requestFocus()
@@ -343,15 +330,14 @@ class DiscoverFragment : DestinationFragment() {
     private fun render(result: SearchResult) {
         if (view == null) return
         retry.visibility = if (result is SearchResult.Error) View.VISIBLE else View.GONE
+        if (result !is SearchResult.SuccessSeerr) setShowHeader(true)
         if (result == SearchResult.NoQuery) {
-            results.view.visibility = View.GONE
+            rowsList.visibility = View.GONE
             queueBox.visibility = View.VISIBLE
-            // Scrolling search results can hide the tab; the queue always shows it
-            setShowHeader(true)
         } else {
             queueBox.visibility = View.GONE
-            results.view.visibility = View.VISIBLE
-            results.bind(result, query)
+            rowsList.visibility = View.VISIBLE
+            rowsList.setRows(results.bind(result, query))
         }
         updateQueueVisible()
     }

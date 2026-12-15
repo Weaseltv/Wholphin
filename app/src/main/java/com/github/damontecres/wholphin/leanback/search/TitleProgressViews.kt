@@ -96,7 +96,15 @@ internal class TitlePosters(
                 val start = position / TITLE_BATCH_SIZE * TITLE_BATCH_SIZE
                 items.subList(start.coerceAtMost(items.size), minOf(start + TITLE_BATCH_SIZE, items.size))
             }
-        val binding = Binding(key, page.mapNotNull { it?.monitoredTitle() }.ifEmpty { listOf(key) })
+        bindPage(card, key, page.mapNotNull { it?.monitoredTitle() })
+    }
+
+    fun bindPage(
+        card: DiscoverItemCardView,
+        key: TitleKey,
+        page: List<TitleKey>,
+    ) {
+        val binding = Binding(key, page.ifEmpty { listOf(key) })
         card.onPosterVisibility = { shown ->
             if (shown) {
                 visible[card] = binding

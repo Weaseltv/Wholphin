@@ -15,10 +15,12 @@ import com.github.damontecres.wholphin.data.model.SeerrItemType
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardContainer
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
+import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.cardFocusLook
 import com.github.damontecres.wholphin.leanback.theme.dp
+import com.github.damontecres.wholphin.leanback.theme.neonGlowAccent
 import com.github.damontecres.wholphin.leanback.theme.typeAccent
 import com.github.damontecres.wholphin.ui.AspectRatios
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -448,29 +450,21 @@ class BannerCardView(
     }
 }
 
-/**
- * `DiscoverItemCard` (Requests / Seerr): a 2:3 poster [widthPx] wide (default `height2x3 × 2:3`), the availability
- * dot top-right, the kind badge top-left (WeaselTV: Neon badge; others: a coloured pill), and the title and release
- * year below.
- */
+/** Requests poster with one action or status badge, and the title and release year below. */
 class DiscoverItemCardView(
     context: Context,
 ) : BaseCardView(context) {
     val image = ItemImageView(context)
     private val availability = AvailabilityIndicatorView(context)
-    private val neonBadge = NeonBadgeView(context)
-    private val kindPill = PillLabelView(context)
-    val caption = PosterCaptionView(context)
-    private val status =
-        AppCompatTextView(context).apply {
-            visibility = GONE
+    private val badge =
+        NeonBadgeView(context).apply {
+            isSingleLine = false
+            maxLines = 5
             gravity = Gravity.CENTER
-            setBackgroundColor(0xEB101624.toInt())
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 12f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(context.dp(4), context.dp(5), context.dp(4), context.dp(5))
+            setBackgroundColor(NeonColors.STAGE)
         }
+    val caption = PosterCaptionView(context)
+    private var badgeStyle: PageStyle? = null
     private var boundItem: DiscoverItem? = null
     internal var onPosterVisibility: ((Boolean) -> Unit)? = null
         set(value) {
@@ -498,10 +492,30 @@ class DiscoverItemCardView(
     }
 
     internal fun showStatus(label: String?) {
-        status.text = label
-        status.visibility = if (label == null) GONE else VISIBLE
-        availability.bind(if (label == null) boundItem?.availability else null)
-        frame.contentDescription = if (label == null) boundItem?.title else listOfNotNull(boundItem?.title, label).joinToString(", ")
+        val item = boundItem
+        val style = badgeStyle
+        val media = item?.type == SeerrItemType.MOVIE || item?.type == SeerrItemType.TV
+        val available = item?.availability == SeerrAvailability.AVAILABLE
+        val text =
+            when {
+                item == null || style == null -> null
+                !media -> itemKindLabel(context, item.type.baseItemKind)
+                available -> context.getString(R.string.request_available)
+                item.availability == SeerrAvailability.UNKNOWN -> context.getString(R.string.request)
+                else -> label
+            }
+        frame.contentDescription = listOfNotNull(item?.title, text).joinToString(", ")
+        // Keep the original Seerr indicator if monitored progress is unavailable.
+        availability.bind(if (text == null) item?.availability else null)
+        badge.visibility = if (text == null) GONE else VISIBLE
+        if (text == null || item == null || style == null) return
+        val color =
+            when {
+                available -> NeonColors.GREEN
+                media && item.availability == SeerrAvailability.UNKNOWN -> NeonColors.VOLT
+                else -> neonGlowAccent(typeAccent(item.type.baseItemKind))
+            }
+        badge.bind(text, color, style.posterCountAppearance, filled = available)
     }
 
     init {
@@ -509,10 +523,8 @@ class DiscoverItemCardView(
         val content = frame.content
         content.clipChildren = false
         content.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-        content.addView(status, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         content.addView(availability, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END))
-        content.addView(neonBadge, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
-        content.addView(kindPill, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
+        content.addView(badge, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
         addView(caption, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(CardDimens.CAPTION_GAP_DP) })
         frame.addFocusListener { caption.setCardFocused(it) }
     }
@@ -534,6 +546,11 @@ class DiscoverItemCardView(
         frame.setLook(cardFocusLook(context, style, accent, container = CardContainer.TRANSPARENT))
         onPosterVisibility = null
         boundItem = item
+        badgeStyle = style.takeIf { showOverlay }
+        val appearance = style.posterCountAppearance
+        val insetX = context.dp(appearance?.badgeHorizontalInsetDp ?: 6)
+        val insetY = context.dp(appearance?.badgeVerticalInsetDp ?: 6)
+        (badge.layoutParams as FrameLayout.LayoutParams).setMargins(insetX, insetY, insetX, insetY)
         showStatus(null)
         image.bind(
             ItemImageState(
@@ -551,31 +568,6 @@ class DiscoverItemCardView(
             ),
             style,
         )
-        val neon = AppTheme.isNeon
-        val kind = item?.type?.baseItemKind
-        val showNeon = showOverlay && neon && !style.hidePosterTypeBadge && kind != null
-        neonBadge.visibility = if (showNeon) View.VISIBLE else View.GONE
-        if (showNeon) {
-            val appearance = style.posterCountAppearance
-            val label = itemKindLabel(context, kind) ?: context.resources.getQuantityString(R.plurals.people, 1)
-            neonBadge.bind(label, typeAccent(kind), appearance)
-            (neonBadge.layoutParams as FrameLayout.LayoutParams).setMargins(
-                context.dp(appearance?.badgeHorizontalInsetDp ?: 4),
-                context.dp(appearance?.badgeVerticalInsetDp ?: 4),
-                0,
-                0,
-            )
-        }
-        val pill =
-            when (item?.type) {
-                SeerrItemType.MOVIE -> R.plurals.movies to DISCOVER_BLUE
-                SeerrItemType.TV -> R.plurals.tv_shows to DISCOVER_PURPLE
-                SeerrItemType.PERSON -> R.plurals.people to DISCOVER_GREEN
-                SeerrItemType.UNKNOWN, null -> null
-            }
-        val showPill = showOverlay && !neon && pill != null
-        kindPill.visibility = if (showPill) View.VISIBLE else View.GONE
-        if (showPill) kindPill.bind(context.resources.getQuantityString(pill!!.first, 1), (pill.second and 0x00FFFFFF) or (0xCC shl 24))
         // As tall as a two-line title and a subtitle, so cards keep their rows in multi-column grids (see GridCardView)
         val captionHeight = PosterCaptionView.heightPx(context, 2)
         (caption.layoutParams as? LinearLayout.LayoutParams)?.let { if (it.height != captionHeight) it.height = captionHeight }
@@ -591,11 +583,8 @@ class DiscoverItemCardView(
 
     companion object {
         /** `AppColors.Discover` */
-        const val DISCOVER_BLUE = 0xFF2563EB.toInt()
-        const val DISCOVER_PURPLE = 0xFF9333EA.toInt()
         const val DISCOVER_GREEN = 0xFF4ADE80.toInt()
         const val DISCOVER_YELLOW = 0xFFEAB308.toInt()
-        const val DISCOVER_RED = 0xFFCC2626.toInt()
 
         fun defaultAccent(
             item: DiscoverItem?,
