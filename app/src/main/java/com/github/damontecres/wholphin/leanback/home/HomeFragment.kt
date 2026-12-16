@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.leanback.home
 
 import android.app.Dialog
+import android.content.Context
 import android.os.Bundle
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -8,11 +9,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.view.ancestors
+import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
+import com.github.damontecres.wholphin.leanback.shell.SideMenuView
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.TextRole
@@ -24,10 +28,13 @@ import com.github.damontecres.wholphin.leanback.widget.dialog.ItemDetailsDialog
 import com.github.damontecres.wholphin.leanback.widget.dialog.PlaylistPickerDialog
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
+import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.data.RowColumn
@@ -37,6 +44,7 @@ import com.github.damontecres.wholphin.ui.main.kidHomeRowKeys
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.RequestPager
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -64,6 +72,7 @@ class HomeFragment : DestinationFragment() {
 
     private lateinit var root: FrameLayout
     private var rowsView: HomeRowsView? = null
+    private var prepared: EmptyRows? = null
     private var stateView: View? = null
     private var stateKind: Int = STATE_NONE
 
@@ -96,7 +105,7 @@ class HomeFragment : DestinationFragment() {
         super.onViewCreated(view, savedInstanceState)
         // Read once per opening: it must not change while Home is on screen or on its way out
         shownVisit = viewModel.navigationManager.homeVisit
-        viewModel.shown.collectWhileStarted { render(it) }
+        viewModel.shown.renderWhileVisible { render(it) }
         preferencesFlow.collectWhileStarted { applyPreferences(it) }
         coachMarkTour.pendingFlow.collectWhileStarted { if (it) rowsView?.checkTour() }
         coachMarkTour.homeRowReadyFlow.collectWhileStarted { rowsView?.checkTour() }
@@ -110,16 +119,32 @@ class HomeFragment : DestinationFragment() {
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (hidden) return
-        viewModel.init()
+        if (hidden) {
+            viewModel.cancelReturnRefresh()
+            return
+        }
         val visit = viewModel.navigationManager.homeVisit
         if (visit != shownVisit) {
+            viewModel.init()
             shownVisit = visit
             resetToTop = true
+        } else {
+            viewModel.onReturn(preferences.appPreferences.homePagePreferences)
         }
     }
 
+    override fun onStop() {
+        viewModel.cancelReturnRefresh()
+        super.onStop()
+    }
+
+    // Home selected in the drawer may take focus from that button. A move to another button supersedes it.
+    private var menuAtEntry: View? = null
+
+    private fun focusedMenuItem(): View? = root.rootView.findFocus()?.takeIf { view -> view.ancestors.any { it is SideMenuView } }
+
     override fun onScreenFocus(restoring: Boolean) {
+        if (PerfFeatures.home) menuAtEntry = focusedMenuItem()
         val rows = rowsView
         if (resetToTop) {
             resetToTop = false
@@ -146,8 +171,10 @@ class HomeFragment : DestinationFragment() {
     }
 
     override fun onDestroyView() {
+        prepared = null
         contextMenu?.dismiss()
         contextMenu = null
+        menuAtEntry = null
         rowsView = null
         stateView = null
         stateKind = STATE_NONE
@@ -169,6 +196,10 @@ class HomeFragment : DestinationFragment() {
     }
 
     private fun render(state: HomeState) {
+        if (state.loadingState == LoadingState.Success && !viewModel.canShow(state)) {
+            show(STATE_LOADING) { LoadingPageView(requireContext()) }
+            return
+        }
         homeState = state
         when (val loading = state.loadingState) {
             is LoadingState.Error -> {
@@ -184,14 +215,27 @@ class HomeFragment : DestinationFragment() {
             LoadingState.Success -> {
                 val keys = kidHomeRowKeys(state.settings)
                 // A kids Home that loaded with nothing to show says so, rather than leaving the page empty
-                if (keys != null && state.refreshState == LoadingState.Success &&
+                if (state.refreshState == LoadingState.Success &&
                     state.homeRows.none { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
                 ) {
-                    show(STATE_KID_EMPTY) { kidHomeEmpty() }
+                    show(STATE_KID_EMPTY) { homeEmpty(keys != null) }
                 } else {
+                    val opening = rowsView?.isLaidOut != true && carriedPosition == null && keys == null && !coachMarkTour.pending
                     val rows = showRows()
                     rows.libraries = state.libraries
-                    rows.submit(state.homeRows, keys, state.refreshState)
+                    val all = state.homeRows
+                    val count = if (PerfFeatures.home && opening) openingRowCount(all) else all.size
+                    rows.submit(if (count < all.size) all.take(count) else all, keys, state.refreshState, state.settings.rows)
+                    if (count < all.size) {
+                        // A refresh can supersede this post. Keep even that newer submit small until the first layout.
+                        rows.doOnPreDraw {
+                            rows.post {
+                                if (rowsView === rows && homeState === state && isTopScreen && viewModel.canShow(state)) {
+                                    rows.submit(all, keys, state.refreshState, state.settings.rows)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -209,7 +253,30 @@ class HomeFragment : DestinationFragment() {
         val v = create()
         stateView = v
         root.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        if (kind != STATE_LOADING) prepared = null
+        if (PerfFeatures.home && kind == STATE_LOADING && carriedPosition == null) {
+            val trace = PerfTrace.token()
+            // Let the loading frame draw. Only prepare detached, empty views. Binding and tour
+            // registration must wait until render() accepts this member's rows.
+            v.doOnPreDraw {
+                v.post {
+                    if (stateView === v && v.isAttachedToWindow && isTopScreen && prepared == null) {
+                        PerfTrace.stage("home_views_start", trace)
+                        prepared = EmptyRows(v.context)
+                        PerfTrace.stage("home_views_ready", trace)
+                    }
+                }
+            }
+        }
         if (kind == STATE_ERROR) requestInitialFocus(v)
+    }
+
+    private class EmptyRows(
+        context: Context,
+    ) {
+        val theme = AppTheme.theme
+        val rows = HomeRowsView(context)
+        val header = HomeHeaderView(context, showLogo = false)
     }
 
     /** The focused card while the rows were replaced by a loading or error page */
@@ -220,9 +287,10 @@ class HomeFragment : DestinationFragment() {
         stateKind = STATE_ROWS
         root.removeAllViews()
         stateView = null
-        val context = requireContext()
         val prefs = preferences.appPreferences
-        val rows = HomeRowsView(context)
+        val opening = prepared?.takeIf { it.theme == AppTheme.theme } ?: EmptyRows(requireContext())
+        prepared = null
+        val rows = opening.rows
         rows.pageStyle = pageStyle
         rows.splitHomeTitles = true
         rows.showViewMore = true
@@ -230,7 +298,8 @@ class HomeFragment : DestinationFragment() {
         rows.coachMarkTour = coachMarkTour
         rows.callbacks = Callbacks()
         rows.setHeader(
-            HomeHeaderView(context, showLogo = prefs.interfacePreferences.showLogos).apply {
+            opening.header.apply {
+                showLogo = prefs.interfacePreferences.showLogos
                 displayToggles = enabledDisplayToggles(prefs)
             },
         )
@@ -243,13 +312,13 @@ class HomeFragment : DestinationFragment() {
     }
 
     /** A kids Home with no rows to show yet */
-    private fun kidHomeEmpty(): View =
+    private fun homeEmpty(kid: Boolean): View =
         FrameLayout(requireContext()).apply {
             addView(
                 AppCompatTextView(context).apply {
                     applyTextRole(TextRole.TITLE_LARGE)
                     setTextColor(AppTheme.palette.onSurface)
-                    setText(R.string.kid_home_empty)
+                    setText(if (kid) R.string.kid_home_empty else R.string.no_results)
                 },
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
             )
@@ -288,7 +357,12 @@ class HomeFragment : DestinationFragment() {
             if (prefs.clickToPlay && homeState.homeRows.getOrNull(position.row).isWatchingRow) {
                 viewModel.navigationManager.navigateTo(Destination.Playback(item))
             } else {
-                viewModel.navigationManager.navigateTo(item.destination())
+                val destination = item.destination()
+                if (destination is Destination.MediaItem && destination.openingCard != null) {
+                    viewModel.openCollection(homeState, destination)
+                } else {
+                    viewModel.navigationManager.navigateTo(destination)
+                }
             }
         }
 
@@ -309,12 +383,39 @@ class HomeFragment : DestinationFragment() {
             row: HomeRowLoadingState.Success,
         ) {
             val type = row.rowType ?: return
-            viewModel.navigationManager.navigateTo(Destination.MoreHomeRow(row.title, type, row.items.size))
+            val destination = Destination.MoreHomeRow(row.title, type, row.items.size)
+            if ((type is HomeRowConfig.RecentlyAddedCombined || type is HomeRowConfig.ContinueWatchingCombined) &&
+                row.items !is RequestPager<*> && row.items.isNotEmpty() && !isKidOrUnknown(viewModel.serverRepository.currentUser)
+            ) {
+                destination.openingRow = viewModel.serverRepository.sessionEpoch.value to row
+            }
+            viewModel.navigationManager.navigateTo(destination)
+        }
+
+        override fun onServiceDwell(item: BaseItem) {
+            if (isTopScreen && isResumed) viewModel.prepareService(homeState, item)
         }
 
         override fun onUpdateBackdrop(item: BaseItem) = viewModel.updateBackdrop(item)
 
-        override fun requestInitialFocus(view: View): Boolean = this@HomeFragment.requestInitialFocus(view)
+        override fun onFocusPosition(position: RowColumn) {
+            menuAtEntry = null
+        }
+
+        override fun requestResetFocus(view: View): Boolean {
+            val menu = focusedMenuItem()
+            if (!isTopScreen || (menu != null && menu !== menuAtEntry)) return false
+            return view.requestFocus()
+        }
+
+        override fun requestInitialFocus(view: View): Boolean {
+            if (PerfFeatures.home) {
+                val menu = focusedMenuItem()
+                if (menu != null && menu !== menuAtEntry) return false
+                menuAtEntry = null
+            }
+            return this@HomeFragment.requestInitialFocus(view)
+        }
     }
 
     private fun showContextMenu(
@@ -406,4 +507,12 @@ class HomeFragment : DestinationFragment() {
         const val STATE_KID_EMPTY = 3
         const val STATE_ROWS = 4
     }
+}
+
+/** Keep the adjacent service strip reachable with DOWN even before the post following first draw. */
+internal fun openingRowCount(rows: List<HomeRowLoadingState>): Int {
+    val first = rows.indexOfFirst { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
+    if (first < 0) return rows.size
+    val next = rows.getOrNull(first + 1) as? HomeRowLoadingState.Success
+    return if (next != null && next.items.isNotEmpty() && isStreamingRow(next.rowType)) first + 2 else first + 1
 }

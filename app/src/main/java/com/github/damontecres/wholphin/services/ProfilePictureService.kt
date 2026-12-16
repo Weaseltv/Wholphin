@@ -253,11 +253,11 @@ class SharedPrefsProfileImageCache
     constructor(
         @param:ApplicationContext private val context: Context,
     ) : ProfileImageCache {
-        private val prefs by lazy {
-            context.getSharedPreferences("${context.packageName}_profile_pictures", Context.MODE_PRIVATE)
-        }
+        // Let Android start loading the file at injection. Reading all entries can block,
+        // so wait until a profile picture is actually needed before taking the snapshot.
+        private val prefs = context.getSharedPreferences("${context.packageName}_profile_pictures", Context.MODE_PRIVATE)
 
-        private val _versions =
+        private val _versions by lazy {
             MutableStateFlow(
                 prefs.all
                     .mapNotNull { (key, value) ->
@@ -266,7 +266,8 @@ class SharedPrefsProfileImageCache
                         if (uuid != null && value is Int) uuid to value else null
                     }.toMap(),
             )
-        override val versions: StateFlow<Map<UUID, Int>> = _versions
+        }
+        override val versions: StateFlow<Map<UUID, Int>> get() = _versions
 
         override fun chosenAvatar(userId: UUID): String? = prefs.getString(AVATAR_PREFIX + userId, null)
 

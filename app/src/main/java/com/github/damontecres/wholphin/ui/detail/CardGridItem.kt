@@ -10,3 +10,17 @@ interface CardGridItem {
     val playable: Boolean
     val sortName: String
 }
+
+/** Genres and studios already have every visible card in order. Never scan a network pager this way. */
+internal fun List<CardGridItem>.loadedLetterPosition(letter: Char): Int {
+    if (isEmpty()) return -1
+    if (letter == '#') return 0
+    val target = letter.uppercaseChar()
+    var following = -1
+    forEachIndexed { index, item ->
+        val initial = item.sortName.firstOrNull()?.uppercaseChar() ?: return@forEachIndexed
+        if (initial == target) return index
+        if (following < 0 && initial in 'A'..'Z' && initial > target) following = index
+    }
+    return if (following >= 0) following else lastIndex
+}

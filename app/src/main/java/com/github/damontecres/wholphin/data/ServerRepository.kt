@@ -17,6 +17,8 @@ import com.github.damontecres.wholphin.kids.profileCeiling
 import com.github.damontecres.wholphin.kids.profileKind
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.KidHomeCache
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.SavedHome
 import com.github.damontecres.wholphin.services.hilt.IoDispatcher
 import com.github.damontecres.wholphin.services.tvprovider.LauncherRows
@@ -219,6 +221,8 @@ class ServerRepository
                     throw IllegalStateException("User is not part of the server")
                 }
                 Timber.v("Changing user to ${user.name} on ${server.url}")
+                val trace = PerfTrace.token()
+                PerfTrace.stage("profile_api_start", trace)
                 // Same client & device identity as the shared client, so the server sees one device
                 val scopedApi =
                     jellyfin.createApi(
@@ -228,15 +232,25 @@ class ServerRepository
                         apiClient.deviceInfo,
                         apiClient.httpClientOptions,
                     )
-                // Speed plan, app start (2026-11): the server's name and version are asked for alongside the profile's
-                // own details instead of after them. Entry still waits for both; only the profile's details decide anything
+                // Only the public server name/version can be reused. The profile and its access policy are always live.
+                PerfTrace.stage("profile_start", trace)
+                val savedServer = getServerSharedPreferences(context)
+                var verifiedAt: Long? = null
                 val (userDto, updatedServer) =
                     coroutineScope {
                         val serverInfo =
                             async {
                                 try {
-                                    val sysInfo by scopedApi.systemApi.getPublicSystemInfo()
-                                    server.copy(name = sysInfo.serverName, version = sysInfo.version)
+                                    if (canReuseServerInfo(server, savedServer, System.currentTimeMillis())) {
+                                        PerfTrace.stage("public_info_recent", trace)
+                                        server
+                                    } else {
+                                        PerfTrace.stage("public_info_start", trace)
+                                        val sysInfo by scopedApi.systemApi.getPublicSystemInfo()
+                                        PerfTrace.stage("public_info_ready", trace)
+                                        if (sysInfo.id?.toUUIDOrNull() == server.id) verifiedAt = System.currentTimeMillis()
+                                        server.copy(name = sysInfo.serverName, version = sysInfo.version)
+                                    }
                                 } catch (ex: CancellationException) {
                                     throw ex
                                 } catch (ex: Exception) {
@@ -245,6 +259,7 @@ class ServerRepository
                                 }
                             }
                         val userDto by scopedApi.userApi.getCurrentUser()
+                        PerfTrace.stage("profile_received", trace)
                         userDto to serverInfo.await()
                     }
                 val fetchedUser =
@@ -282,12 +297,23 @@ class ServerRepository
                             }
                         }
                         publishSwitch(updatedServer, updatedUser, userDto, authorize, entryOwner, newPin, newDisplayName).also {
-                            getServerSharedPreferences(context).edit(true) {
-                                putString(SERVER_URL_KEY, updatedServer.url)
-                                putString(ACCESS_TOKEN_KEY, it.user.accessToken)
+                            if (verifiedAt != null || savedServer.getString(SERVER_URL_KEY, null) != updatedServer.url ||
+                                savedServer.getString(ACCESS_TOKEN_KEY, null) != it.user.accessToken
+                            ) {
+                                savedServer.edit(true) {
+                                    putString(SERVER_URL_KEY, updatedServer.url)
+                                    putString(ACCESS_TOKEN_KEY, it.user.accessToken)
+                                    verifiedAt?.let { at ->
+                                        putString(INFO_SERVER, server.id.toString())
+                                        putString(INFO_URL, server.url)
+                                        putString(INFO_VERSION, updatedServer.version)
+                                        putLong(INFO_CHECKED_AT, at)
+                                    }
+                                }
                             }
                         }
                     }
+                PerfTrace.stage("profile_verified", trace)
                 return@withContext currentUser
             }
 
@@ -576,6 +602,9 @@ class ServerRepository
         /** [withdrawUnentered]; the caller holds [sessionMutex] */
         private suspend fun withdrawUnenteredLocked(owner: Any?) {
             if (!BuildConfig.KID_PROFILES_ENABLED) return
+            // Under sessionMutex, assignSession advances the epoch before any lastPublication is installed.
+            // A later chooser teardown can clear current while leaving that publication to be withdrawn.
+            if (PerfFeatures.home && _sessionEpoch.value == 0L) return
             // An entry its owner hasn't recorded yet is recorded first (review round 7)
             finishEntryLocked()
             // Taken off [lastPublication] in one main-thread step, so it can't be entered any more, and then
@@ -1108,6 +1137,26 @@ class ServerRepository
         }
 
         companion object {
+            private const val INFO_SERVER = "publicInfo.server"
+            private const val INFO_URL = "publicInfo.url"
+            private const val INFO_VERSION = "publicInfo.version"
+            private const val INFO_CHECKED_AT = "publicInfo.checkedAt"
+
+            /** Keep the five-minute reuse window across process death, only for the exact compatible server. */
+            internal fun canReuseServerInfo(
+                server: JellyfinServer,
+                saved: SharedPreferences,
+                now: Long,
+            ): Boolean {
+                val checked = saved.getLong(INFO_CHECKED_AT, 0L)
+                if (checked <= 0L || now - checked !in 0L until 300_000L) return false
+                val version = runCatching { server.serverVersion }.getOrNull() ?: return false
+                return version >= Jellyfin.minimumVersion &&
+                    saved.getString(INFO_SERVER, null) == server.id.toString() &&
+                    saved.getString(INFO_URL, null) == server.url &&
+                    saved.getString(INFO_VERSION, null) == server.version
+            }
+
             /** Kid content rules: how long publishing a kid session waits for the launcher rows to be cleared */
             private val LAUNCHER_CLEAR_WAIT = 3.seconds
 

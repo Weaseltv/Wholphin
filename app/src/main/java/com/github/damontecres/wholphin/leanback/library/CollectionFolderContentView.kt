@@ -4,12 +4,16 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Space
+import androidx.core.view.OneShotPreDrawListener
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.filter.ItemFilterBy
 import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
@@ -20,20 +24,25 @@ import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.leanback.settings.PreferencePanel
 import com.github.damontecres.wholphin.leanback.settings.viewOptionsPanel
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
+import com.github.damontecres.wholphin.leanback.shell.PageContainer
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.ApprovedCollectionCardAppearanceView
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton
+import com.github.damontecres.wholphin.leanback.widget.control.CircularProgressView
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.StreamingCollections
 import com.github.damontecres.wholphin.ui.components.CollectionFolderState
 import com.github.damontecres.wholphin.ui.components.CollectionFolderViewActions
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
 import com.github.damontecres.wholphin.ui.components.ViewOptions
 import com.github.damontecres.wholphin.ui.components.ViewOptionsType
+import com.github.damontecres.wholphin.ui.components.collectionPosition
 import com.github.damontecres.wholphin.ui.main.settings.Library
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.DataLoadingState
@@ -89,6 +98,9 @@ class CollectionFolderActions(
  *   the first header button. Nothing moves while a context menu is open.
  * - The focused item feeds the backdrop when the view options show it, and the details header.
  * - View options open the side panel; each change is saved at once, and again when it closes.
+ * - The first visit's opening group ([CollectionFolderState.openingGroup], [isOpening]) shows real cards at once, but
+ *   they are only the start of the list: no total, letter jumps, Random or group shortcuts until the rest arrives.
+ *   The shortcuts' two rows keep their height meanwhile, and the rest is added after the shown cards.
  */
 @SuppressLint("ViewConstructor")
 class CollectionFolderContentView(
@@ -103,6 +115,13 @@ class CollectionFolderContentView(
     private var state: CollectionFolderState? = null
     private var position = 0
     private var positionSet = false
+    private var pendingFocus: OneShotPreDrawListener? = null
+    private var focusedLoader: LoadingPageView? = null
+    private var preparedForMenu = false
+    private var measuredLayout = false
+    private var waitingForAll = false
+    private var selectedGroup: String? = null
+    private var boundGroup = false
 
     /** The page title (hidden by tabbed pages and while scrolled down) */
     var showTitle: Boolean = true
@@ -164,6 +183,7 @@ class CollectionFolderContentView(
     private val randomButton: AppButton
     private var groupButtons: List<Pair<String?, QuickListButtonView>> = emptyList()
     private var shownGroups: List<String>? = null
+    private var reservedGroups = false
     private var optionsPanel: PreferencePanel<ViewOptions>? = null
 
     init {
@@ -254,7 +274,13 @@ class CollectionFolderContentView(
         state: CollectionFolderState,
         savedPosition: Int,
     ) {
-        if (!positionSet) {
+        if (preparedForMenu) {
+            preparedForMenu = false
+            // renderWhileVisible replays on entry. Sending the identical list to the grid would
+            // refresh every attached card, including the ones whose posters are already drawn.
+            if (this.state === state) return
+        }
+        if (!positionSet && state.items is DataLoadingState.Success) {
             position = savedPosition
             positionSet = true
         }
@@ -295,7 +321,31 @@ class CollectionFolderContentView(
             addView(view, LayoutParams(MATCH, MATCH))
             successColumn.visibility = GONE
         }
-        old?.let { removeView(it) }
+        old?.let(::removeAfterHandoff)
+    }
+
+    // A focused loader is the page's focus owner until the selected card is laid out. Detaching
+    // it early lets Android assign focus to Name, indistinguishable from a deliberate toolbar move.
+    private fun removeAfterHandoff(view: View) {
+        if (view is LoadingPageView && view.hasFocus() && pendingFocus != null) {
+            view.alpha = 0f
+            focusedLoader = view
+        } else {
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
+    }
+
+    private fun movedAwayFromLoader(): Boolean {
+        val loader = focusedLoader ?: pageOverlay as? LoadingPageView ?: staleContent.firstOrNull() as? LoadingPageView
+        if (loader == null || loader.hasFocus()) return false
+        val now = rootView.findFocus() ?: return false
+        return !hasFocus() && (now.parent as? PageContainer)?.sink !== now
+    }
+
+    private fun releaseLoader() {
+        val loader = focusedLoader ?: return
+        focusedLoader = null
+        (loader.parent as? ViewGroup)?.removeView(loader)
     }
 
     private fun isCollectionsLayout(item: BaseItem?): Boolean =
@@ -345,32 +395,48 @@ class CollectionFolderContentView(
             menu.update(state.filter)
         }
         val items = (state.items as? DataLoadingState.Success)?.data
-        randomButton.isActionEnabled = items?.isNotEmpty() == true
-        bindGroups(if (collectionsLayout) state.collectionGroups else emptyList(), state.collectionGroup)
+        val opening = isOpening(state)
+        // Random and the shortcuts pick from the list shown, which is only its first group while the rest loads
+        randomButton.isActionEnabled = items?.isNotEmpty() == true && !opening
+        bindGroups(
+            if (collectionsLayout && !opening) state.collectionGroups else emptyList(),
+            state.collectionGroup,
+            reserve = collectionsLayout && opening,
+        )
         headerFrame.setExpanded(showHeader || state.items !is DataLoadingState.Success)
     }
 
     private fun currentFilter() = state?.filter ?: config.initialFilter.filter
 
+    /** The cards are the opening group only, the start of the whole list, which is still loading */
+    private fun isOpening(state: CollectionFolderState): Boolean = state.openingGroup && state.items is DataLoadingState.Success
+
     /**
      * The Collections page's group shortcuts on two rows, ALL first: 28dp quick-list buttons, 8dp apart, 11sp, grey
      * outlines at rest; the accent shows on focus and on the group that is showing.
+     *
+     * [reserve] with no groups yet (the opening group is showing): the strip keeps its two rows' height, so the cards
+     * below stay put when the shortcuts arrive. The reserved rows hold one ALL button each for the height only; they
+     * are invisible, without click or focus.
      */
     private fun bindGroups(
         groups: List<String>,
         selected: String?,
+        reserve: Boolean = false,
     ) {
-        if (groups != shownGroups) {
+        val reserved = reserve && groups.isEmpty()
+        if (groups != shownGroups || reserved != reservedGroups) {
             // A rebuilt row keeps focus on the same group's button
             val focusedGroup = groupButtons.firstOrNull { it.second.isFocused }
             shownGroups = groups
+            reservedGroups = reserved
             groupsColumn.removeAllViews()
-            if (groups.isEmpty()) {
-                groupButtons = emptyList()
+            groupButtons = emptyList()
+            if (groups.isEmpty() && !reserved) {
                 groupsColumn.visibility = GONE
             } else {
                 groupsColumn.visibility = VISIBLE
-                val buttons: List<String?> = listOf(null) + groups
+                val buttons: List<String?> = if (reserved) listOf(null, null) else listOf(null) + groups
                 val rows = buttons.chunked((buttons.size + 1) / 2)
                 val all = context.getString(R.string.streaming_all).uppercase()
                 val created = mutableListOf<Pair<String?, QuickListButtonView>>()
@@ -381,16 +447,25 @@ class CollectionFolderContentView(
                             clipChildren = false
                             clipToPadding = false
                         }
+                    if (reserved && rowIndex == 0) {
+                        // Keep the progress indicator above the selectable cards.
+                        line.addView(CircularProgressView(context), LinearLayout.LayoutParams(context.dp(24), context.dp(24)))
+                    }
                     row.forEach { group ->
                         val button =
                             QuickListButtonView(context, heightDp = 28f, horizontalPaddingDp = 8f, fontSizeSp = 11f).apply {
                                 setLabel(group?.uppercase() ?: all)
-                                setOnClickListener {
-                                    clickedGroup = true
-                                    viewActions.onCollectionGroupChange(group)
+                                if (reserved) {
+                                    isFocusable = false
+                                    visibility = INVISIBLE
+                                } else {
+                                    setOnClickListener {
+                                        clickedGroup = true
+                                        viewActions.onCollectionGroupChange(group)
+                                    }
                                 }
                             }
-                        created += group to button
+                        if (!reserved) created += group to button
                         line.addView(
                             button,
                             LinearLayout.LayoutParams(WRAP, WRAP).apply { if (line.childCount > 0) marginStart = context.dp(8) },
@@ -412,7 +487,7 @@ class CollectionFolderContentView(
         state: CollectionFolderState,
         item: BaseItem?,
     ) {
-        spinner.setShown(state.items is DataLoadingState.Success && state.backgroundLoading == LoadingState.Loading)
+        spinner.setShown(!isOpening(state) && state.items is DataLoadingState.Success && state.backgroundLoading == LoadingState.Loading)
         when (val items = state.items) {
             DataLoadingState.Loading, DataLoadingState.Pending -> {
                 if (shownItemsKind != KIND_LOADING) {
@@ -432,18 +507,56 @@ class CollectionFolderContentView(
             is DataLoadingState.Success -> {
                 val entered = shownItemsKind != KIND_SUCCESS
                 shownItemsKind = KIND_SUCCESS
+                val collections = isCollectionsLayout(item)
+                val stable = PerfFeatures.collections && collections
+                val cardsFocused = gridView?.grid?.grid?.hasFocus() == true || listView?.list?.hasFocus() == true
+                val keepFocus = stable && cardsFocused && items.data !== shownItems
+                val groupChanged = stable && boundGroup && selectedGroup != state.collectionGroup
+                if (stable) {
+                    if (groupChanged) {
+                        position = 0
+                    } else if (items.data !is RequestPager<*>) {
+                        position = collectionPosition(items.data, focusedItem?.id, position)
+                    }
+                    selectedGroup = state.collectionGroup
+                    boundGroup = true
+                }
                 showItems(state, item, items.data, entered)
-                if (entered) {
+                if (collections && waitingForAll && !state.openingGroup) {
+                    val trace = PerfTrace.token()
+                    PerfTrace.stage("collections_full_bound", trace)
+                    contentHolder.doOnPreDraw {
+                        if (fragment.isTopScreen && isShown) PerfTrace.stage("collections_full_layout", trace)
+                    }
+                }
+                waitingForAll = collections && state.openingGroup
+                if (groupChanged && items.data.isNotEmpty()) {
+                    (gridView?.grid?.grid ?: listView?.list)?.selectedPosition = 0
+                }
+                if (collections && !measuredLayout && items.data.isNotEmpty()) {
+                    measuredLayout = true
+                    val trace = PerfTrace.token()
+                    PerfTrace.stage("collections_bound", trace)
+                    contentHolder.doOnPreDraw {
+                        if (fragment.isTopScreen && isShown) PerfTrace.stage("collections_layout", trace)
+                    }
+                }
+                if (entered || keepFocus || (stable && pendingFocus != null)) {
                     val target: (() -> Boolean)? =
                         when {
                             actions.isContextMenuShowing() -> null
                             filterDropdownShowing -> ({ filterButton?.requestFocus() == true })
                             clickedRandom -> ({ randomButton.requestFocus() })
                             clickedGroup -> ({ groupButtons.firstOrNull { it.second.selectedList }?.second?.requestFocus() == true })
+                            stable && headerFrame.hasFocus() -> null
+                            stable && movedAwayFromLoader() -> null
+                            stable && items.data.isNotEmpty() -> ({ focusCollectionCard() })
                             items.data.isNotEmpty() -> ({ focusItems() })
                             else -> actions.focusOnEmpty ?: { focusHeader() }
                         }
+                    clearPendingFocus()
                     target?.let(::takeFocus)
+                    if (pendingFocus == null) releaseLoader()
                     clickedRandom = false
                     clickedGroup = false
                 }
@@ -465,10 +578,104 @@ class CollectionFolderContentView(
         return (0 until toolbarStart.childCount).any { toolbarStart.getChildAt(it).requestFocus() }
     }
 
+    /** A fresh drawer entry starts on ALL at card zero. Keep the ordinary path for other selections. */
+    internal fun prepareMenuEntry(current: CollectionFolderState): Boolean {
+        val displayed = state ?: return false
+        val grid = gridView?.grid?.grid ?: return false
+        val previous = shownItems ?: return false
+        val cards = (current.items as? DataLoadingState.Success)?.data ?: return false
+        if (!neon || position != 0 || grid.selectedPosition != 0 || displayed.collectionGroup != null ||
+            current.viewOptions.showBackdrop || filterDropdownShowing || optionsPanel?.isShowing == true ||
+            actions.isContextMenuShowing() || pendingFocus != null || grid.hasPendingAdapterUpdates() ||
+            grid.scrollState != RecyclerView.SCROLL_STATE_IDLE ||
+            grid.findViewHolderForAdapterPosition(0)?.itemView?.isAttachedToWindow != true ||
+            previous is RequestPager<*> || cards is RequestPager<*> || cards.isEmpty()
+        ) {
+            return false
+        }
+        if (displayed !== current) {
+            // A status pass may have completed while hidden. Apply counts and marks before show.
+            // A different order, missing collection or changed display setting needs a new page.
+            if (displayed.copy(items = current.items) != current || previous.size != cards.size ||
+                previous.indices.any { previous[it]?.id != cards[it]?.id }
+            ) {
+                return false
+            }
+            bind(current, 0)
+        }
+        preparedForMenu = true
+        return true
+    }
+
+    /** The shell's saved View can be a recycled card. Only restore a control directly. */
+    internal fun focusCollectionEntry(
+        restoring: Boolean,
+        last: View?,
+    ): Boolean {
+        if (!PerfFeatures.collections || !neon) return false
+        val parent = (state?.item as? DataLoadingState.Success)?.data
+        if (!isCollectionsLayout(parent) && (fragment.destination as? Destination.MediaItem)?.collectionType != CollectionType.BOXSETS) {
+            return false
+        }
+        if (restoring && last != null && last.isShown && generateSequence(last) { it.parent as? View }.any { it === headerFrame }) {
+            cancelCollectionFocus()
+            return last.requestFocus()
+        }
+        if (state?.item is DataLoadingState.Error || state?.items is DataLoadingState.Error) return false
+        val items = (state?.items as? DataLoadingState.Success)?.data ?: return true
+        return if (items.isEmpty()) focusHeader() else focusCollectionCard()
+    }
+
+    internal fun cancelCollectionFocus() {
+        clearPendingFocus()
+        releaseLoader()
+    }
+
+    private fun clearPendingFocus() {
+        pendingFocus?.removeListener()
+        pendingFocus = null
+    }
+
+    private fun focusCollectionCard(): Boolean {
+        val grid = gridView?.grid?.grid ?: listView?.list ?: return false
+        val items = shownItems ?: return false
+        if (items.isEmpty() || !fragment.isTopScreen || !isShown) return false
+        clearPendingFocus()
+        val target = position.coerceIn(items.indices)
+        if (grid.selectedPosition != target) grid.selectedPosition = target
+        val trace = PerfTrace.token()
+        val previous = rootView.findFocus()
+        pendingFocus =
+            grid.doOnPreDraw {
+                pendingFocus = null
+                try {
+                    if (!fragment.isTopScreen || !grid.isShown || !fragment.isResumed || items !== shownItems ||
+                        actions.isContextMenuShowing() || filterDropdownShowing || optionsPanel?.isShowing == true
+                    ) {
+                        return@doOnPreDraw
+                    }
+                    val now = rootView.findFocus()
+                    if (now != null && now !== previous && !grid.hasFocus() &&
+                        (now.parent as? PageContainer)?.sink !== now
+                    ) {
+                        return@doOnPreDraw
+                    }
+                    if (position != target && grid.hasFocus()) return@doOnPreDraw
+                    val card = grid.findViewHolderForAdapterPosition(target)?.itemView ?: return@doOnPreDraw
+                    if (card.isAttachedToWindow && (card.hasFocus() || card.requestFocus())) PerfTrace.stage("collections_focus", trace)
+                } finally {
+                    releaseLoader()
+                }
+            }
+        grid.invalidate()
+        return true
+    }
+
     private fun focusItems(): Boolean = gridView?.focusGrid() ?: listView?.focusList() ?: false
 
     /** Show [view] in the content area; it is added before the old content goes, so focus never leaves the page */
     private fun replaceContent(view: View) {
+        cancelCollectionFocus()
         changesJob?.cancel()
         val old = (0 until contentHolder.childCount).map { contentHolder.getChildAt(it) }
         gridView = null
@@ -482,7 +689,7 @@ class CollectionFolderContentView(
     private val staleContent = mutableListOf<View>()
 
     private fun removeStaleContent() {
-        staleContent.forEach { contentHolder.removeView(it) }
+        staleContent.forEach(::removeAfterHandoff)
         staleContent.clear()
     }
 
@@ -522,6 +729,7 @@ class CollectionFolderContentView(
             shownItems = null
         }
         val viewOptions = if (isCollectionsLayout(item)) state.viewOptions.copy(showTitles = false) else state.viewOptions
+        val partial = isOpening(state)
         gridView?.setItems(
             owner = owner,
             items = items,
@@ -532,6 +740,7 @@ class CollectionFolderContentView(
             callbacks = callbacks,
             showLogo = prefs.interfacePreferences.showLogos,
             toggles = enabledDisplayToggles(prefs),
+            partial = partial,
         )
         listView?.setItems(
             owner = owner,
@@ -542,6 +751,7 @@ class CollectionFolderContentView(
             accent = pageStyle.sectionAccent,
             initialPosition = position,
             callbacks = callbacks,
+            partial = partial,
         )
         if (items !== shownItems) {
             shownItems = items
@@ -558,8 +768,10 @@ class CollectionFolderContentView(
         updateFocusedItem()
     }
 
-    private fun gridCallbacks(state: CollectionFolderState): LibraryGridCallbacks =
-        LibraryGridCallbacks(
+    private fun gridCallbacks(state: CollectionFolderState): LibraryGridCallbacks {
+        // The views hide their letter bars while opening; never look a letter up in the opening group either
+        val opening = isOpening(state)
+        return LibraryGridCallbacks(
             onClickItem = { index, item ->
                 position = index
                 actions.onClickItem(index, item)
@@ -573,8 +785,10 @@ class CollectionFolderContentView(
                 val custom = actions.onClickPlayRemoteButton
                 if (custom != null) custom(index, item) else playItem(index, item)
             },
-            letterPosition = { viewActions.positionOfLetter(it) ?: -1 },
+            letterPosition = { if (opening) -1 else viewActions.positionOfLetter(it) ?: -1 },
             onPosition = { columns, pos ->
+                clickedGroup = false
+                clickedRandom = false
                 val header = pos < columns
                 if (header != showHeader) {
                     showHeader = header
@@ -585,6 +799,7 @@ class CollectionFolderContentView(
                 updateFocusedItem()
             },
         )
+    }
 
     /** `onClickPlayRemoteButton`'s default: a photo album starts its slideshow, anything else plays */
     private fun playItem(
@@ -676,6 +891,7 @@ class CollectionFolderContentView(
     fun focusContent(): Boolean = focusItems() || focusHeader()
 
     override fun onDetachedFromWindow() {
+        cancelCollectionFocus()
         changesJob?.cancel()
         optionsPanel?.dismiss()
         optionsPanel = null

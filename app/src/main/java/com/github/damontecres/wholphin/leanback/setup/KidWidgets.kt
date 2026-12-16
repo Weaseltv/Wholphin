@@ -202,6 +202,35 @@ internal class RingSpinner(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        updateAnimation()
+    }
+
+    override fun onVisibilityChanged(
+        changedView: View,
+        visibility: Int,
+    ) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateAnimation()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateAnimation(visibility == VISIBLE && isAttachedToWindow && isShown)
+    }
+
+    override fun onDetachedFromWindow() {
+        updateAnimation(false)
+        super.onDetachedFromWindow()
+    }
+
+    // Setup buttons keep a hidden spinner attached even when no request is running.
+    private fun updateAnimation(visible: Boolean = isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
+        if (!visible) {
+            animator?.cancel()
+            animator = null
+            return
+        }
+        if (animator != null) return
         animator =
             ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 1333
@@ -213,12 +242,6 @@ internal class RingSpinner(
                 }
                 start()
             }
-    }
-
-    override fun onDetachedFromWindow() {
-        animator?.cancel()
-        animator = null
-        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {

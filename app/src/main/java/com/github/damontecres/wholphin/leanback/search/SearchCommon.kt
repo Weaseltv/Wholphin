@@ -156,9 +156,6 @@ internal class SearchFieldController(
     /** The keyboard's Search action */
     var onSubmit: (() -> Unit)? = null
 
-    /** False blocks OK from starting to edit (Requests: while a submitted search waits for its results) */
-    var canActivate: () -> Boolean = { true }
-
     /** Called when editing starts or stops */
     var onActiveChanged: ((Boolean) -> Unit)? = null
 
@@ -207,7 +204,7 @@ internal class SearchFieldController(
             event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
                 event.keyCode == KeyEvent.KEYCODE_ENTER ||
                 event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
-        if (!activation || !canActivate()) return false
+        if (!activation) return false
         if (event.action == KeyEvent.ACTION_UP) setActive(true)
         return true
     }

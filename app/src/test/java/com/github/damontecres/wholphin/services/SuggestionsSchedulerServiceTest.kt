@@ -39,11 +39,13 @@ class SuggestionsSchedulerServiceTest {
     private val mockActivity = mockk<AppCompatActivity>(relaxed = true)
     private val mockServerRepository = mockk<ServerRepository>(relaxed = true)
     private val mockWorkManager = mockk<WorkManager>(relaxed = true)
+    private val workManagerProvider = mockk<dagger.Lazy<WorkManager>>()
     private val lifecycleRegistry = LifecycleRegistry(mockk<LifecycleOwner>(relaxed = true))
 
     @Before
     fun setUp() {
         WholphinDispatchers.configure(testDispatcher)
+        every { workManagerProvider.get() } returns mockWorkManager
         every { mockActivity.lifecycle } returns lifecycleRegistry
         every { mockServerRepository.current } returns currentUser
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
@@ -56,7 +58,7 @@ class SuggestionsSchedulerServiceTest {
         SuggestionsSchedulerService(
             context = mockActivity,
             serverRepository = mockServerRepository,
-            workManager = mockWorkManager,
+            workManagerProvider = workManagerProvider,
             dispatcher = testDispatcher,
         ).also {
             it.initialDelaySecondsProvider = { 60L }
@@ -74,6 +76,7 @@ class SuggestionsSchedulerServiceTest {
         runTest {
             mockWorkInfos(emptyList())
             createService()
+            verify(exactly = 0) { workManagerProvider.get() }
             currentUser.value =
                 CurrentUser(
                     user = JellyfinUser(id = UUID.randomUUID(), name = "User", serverId = UUID.randomUUID(), accessToken = "token"),

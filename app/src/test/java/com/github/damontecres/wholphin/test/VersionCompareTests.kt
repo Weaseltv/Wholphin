@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.test
 
+import com.github.damontecres.wholphin.services.AppUpgradeHandler
 import com.github.damontecres.wholphin.util.Version
 import org.junit.Assert
 import org.junit.Test
@@ -16,6 +17,20 @@ class VersionCompareTests {
         val V_0_1_0_6 = Version.fromString("v0.1.0-6-gabc1234")
         val V_0_1_1_4 = Version.fromString("v0.1.1-4-gabc1234")
         val V_0_1_1_5 = Version.fromString("v0.1.1-5-gabc1234")
+    }
+
+    @Test
+    fun installSuffixesKeepRealUpgradeVersionsAndSkipLegacyWorkOnFreshAlphas() {
+        for (suffix in listOf("-benchmark", "-alpha")) {
+            val name = "1.2.55-4-gfb7b8a15$suffix"
+            Assert.assertNull(AppUpgradeHandler.upgradeVersions(null, name))
+            Assert.assertEquals(
+                Version(1, 2, 54) to Version(1, 2, 55, 4, "fb7b8a15"),
+                AppUpgradeHandler.upgradeVersions("1.2.54$suffix", name),
+            )
+        }
+        Assert.assertEquals(Version(0, 0, 0) to Version(1, 2, 55), AppUpgradeHandler.upgradeVersions(null, "1.2.55"))
+        Assert.assertNull(AppUpgradeHandler.upgradeVersions("unknown", "1.2.55"))
     }
 
     @Test

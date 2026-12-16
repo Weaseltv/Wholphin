@@ -69,6 +69,7 @@ class SeerrSessionTagTest {
                 serverRepository,
                 mockk(relaxed = true),
                 Provider { gate },
+                mockk(relaxed = true),
             )
     }
 

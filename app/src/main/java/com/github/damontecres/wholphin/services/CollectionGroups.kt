@@ -28,6 +28,8 @@ object CollectionGroups {
 
     private val groupOrder = compareBy<String>({ order.indexOf(it).takeIf { index -> index >= 0 } ?: order.size }, { it })
 
+    internal val firstGroup: String get() = order.first()
+
     /** The groups that [collections] belong to, in the owner's order. Groups with no collections are left out. */
     fun groups(collections: List<BaseItemDto>): List<String> =
         collections
@@ -35,9 +37,19 @@ object CollectionGroups {
             .distinct()
             .sortedWith(groupOrder)
 
-    /** [collections] group by group in the owner's order, keeping their order within each group. Untagged ones go last. */
-    fun inGroupOrder(collections: List<BaseItemDto>): List<BaseItemDto> =
-        collections.sortedWith(compareBy(nullsLast(groupOrder)) { group(it) })
+    /** Keep the server's sort within each bucket. Only the distinct group names need sorting. */
+    internal fun buckets(
+        collections: List<BaseItemDto>,
+        optimized: Boolean = true,
+    ): Map<String?, List<BaseItemDto>> =
+        if (optimized) {
+            collections.groupBy(::group).toSortedMap(nullsLast(groupOrder))
+        } else {
+            collections.sortedWith(compareBy(nullsLast(groupOrder)) { group(it) }).groupBy(::group)
+        }
+
+    /** Untagged collections go last, after the approved groups and alphabetized extra groups. */
+    fun inGroupOrder(collections: List<BaseItemDto>): List<BaseItemDto> = buckets(collections).values.flatten()
 
     private fun group(collection: BaseItemDto): String? =
         collection.tags

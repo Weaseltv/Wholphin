@@ -62,8 +62,11 @@ class NavigationManager
          * Go to the specified [Destination], but reset the back stack to Home first
          */
         fun navigateToFromDrawer(destination: Destination) {
-            goToHome()
-            backStack.add(destination)
+            // Emit a single drawer move. An intermediate Home visit would start a second
+            // refresh and consume the input timestamp intended for the selected page.
+            homeVisit++
+            val home = backStack.firstOrNull() as? Destination.Home ?: Destination.Home()
+            backStack = mutableListOf(home, destination)
             log()
         }
 

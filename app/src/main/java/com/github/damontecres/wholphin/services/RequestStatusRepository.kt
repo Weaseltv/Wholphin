@@ -98,6 +98,8 @@ data class RequestsState(
     val syncComplete: Boolean = false,
     val notifications: RequestNotificationStore = RequestNotificationStore(),
     val submission: RequestSubmission? = null,
+    /** Presentation only. Never used by notification, action or removal logic. */
+    val preview: List<RequestStatusItem> = emptyList(),
 ) {
     val badgeCount: Int get() = items.count { it.stage.ready && it.request.id in notifications.unread }
 }
@@ -122,6 +124,9 @@ class RequestStatusRepository
         )
 
         private val mutex = Mutex()
+
+        // Incremented under mutex on a canonical request change. Metadata and read receipts are merged at commit.
+        private var revision = 0L
         private val probeMutex = Mutex()
         private val liveHints = Channel<Unit>(Channel.CONFLATED)
         private val liveRows = java.util.concurrent.ConcurrentHashMap<Int, Session>()
@@ -129,7 +134,8 @@ class RequestStatusRepository
         @Volatile private var session: Session? = null
 
         @Volatile private var generation = 0L
-        private var listedCurrent: CurrentSeerr? = null
+
+        @Volatile private var listedCurrent: CurrentSeerr? = null
         private val probeTimes = mutableMapOf<String, Long>()
         private val missing = mutableMapOf<Int, Int>()
         private val metadataCache =
@@ -214,6 +220,9 @@ class RequestStatusRepository
                 var previous: Session? = null
                 var failures = 0
                 var resumed = true
+                // The first foreground pass always reads the latest session and history.
+                // Satisfy any earlier conflated wake with it, preserving signals during this read.
+                wake.tryReceive()
                 while (currentCoroutineContext().isActive) {
                     val s =
                         mutex.withLock {
@@ -365,54 +374,65 @@ class RequestStatusRepository
         private suspend fun refreshRequest(
             s: Session,
             id: Int,
-        ) = mutex.withLock {
-            if (!current(s)) return@withLock
-            val prior = _state.value.items.firstOrNull { it.request.id == id }
-            if (prior == null || !_state.value.notifications.initialized) {
-                refresh()
-                return@withLock
-            }
+        ) {
+            val ticket =
+                mutex.withLock {
+                    if (!current(s)) return
+                    if (_state.value.items.none { it.request.id == id } || !_state.value.notifications.initialized) {
+                        refresh()
+                        return
+                    }
+                    revision
+                }
             try {
                 val detail = s.client.requestApi.requestRequestIdGet(id.toString())
-                if (!current(s)) return@withLock
-                if (detail.id != id || detail.requestedBy?.id != s.current.config.id ||
-                    detail.type != prior.request.type || detail.media?.tmdbId != prior.request.media?.tmdbId ||
-                    (detail.is4k == true) != (prior.request.is4k == true)
-                ) {
-                    refresh()
-                    return@withLock
-                }
-                // Incomplete season evidence cannot replace a good row or produce a ready event.
-                if (detail.type == "tv" && detail.media?.seasons == null) return@withLock
-                val cached = metadataCache[detail.type to (detail.media?.tmdbId ?: return@withLock)]
-                val metadata = prior.item ?: cached?.first
-                val availabilityDate = prior.availabilityDate ?: cached?.second
-                val next =
-                    RequestStatusItem(
-                        detail,
-                        deriveRequestStage(
+                mutex.withLock {
+                    if (!current(s)) return
+                    if (ticket != revision) {
+                        refresh()
+                        return
+                    }
+                    val prior = _state.value.items.firstOrNull { it.request.id == id } ?: return
+                    if (detail.id != id || detail.requestedBy?.id != s.current.config.id ||
+                        detail.type != prior.request.type || detail.media?.tmdbId != prior.request.media?.tmdbId ||
+                        (detail.is4k == true) != (prior.request.is4k == true)
+                    ) {
+                        refresh()
+                        return@withLock
+                    }
+                    // Incomplete season evidence cannot replace a good row or produce a ready event.
+                    if (detail.type == "tv" && detail.media?.seasons == null) return@withLock
+                    val cached = metadataCache[detail.type to (detail.media?.tmdbId ?: return@withLock)]
+                    val metadata = prior.item ?: cached?.first
+                    val availabilityDate = prior.availabilityDate ?: cached?.second
+                    val next =
+                        RequestStatusItem(
                             detail,
+                            deriveRequestStage(
+                                detail,
+                                availabilityDate,
+                                prior.stage.downloadObserved || id in _state.value.notifications.downloadObserved,
+                            ),
+                            metadata,
+                            true,
                             availabilityDate,
-                            prior.stage.downloadObserved || id in _state.value.notifications.downloadObserved,
-                        ),
-                        metadata,
-                        true,
-                        availabilityDate,
-                    )
-                val items =
-                    _state.value.items
-                        .map { if (it.request.id == id) next else it }
-                        .sortedByDescending { it.request.updatedAt ?: "" }
-                val store = trackEvents(_state.value.notifications, items, s.key, emptySet())
-                if (store != _state.value.notifications) keyValue.save(s.key, store)
-                if (!current(s)) return@withLock
-                missing.remove(id)
-                // Keep every other row, its metadata and images on screen throughout this read.
-                _state.update { it.copy(items = items, notifications = store, lastUpdated = Instant.now()) }
+                        )
+                    val items =
+                        _state.value.items
+                            .map { if (it.request.id == id) next else it }
+                            .sortedByDescending { it.request.updatedAt ?: "" }
+                    val store = trackEvents(_state.value.notifications, items, s.key, emptySet())
+                    if (store != _state.value.notifications) keyValue.save(s.key, store)
+                    if (!current(s)) return@withLock
+                    missing.remove(id)
+                    // Keep every other row, its metadata and images on screen throughout this read.
+                    _state.update { it.copy(items = items, notifications = store, lastUpdated = Instant.now()) }
+                    revision++
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
-                if (!current(s)) return@withLock
+                if (!current(s)) return
                 Timber.w("Request detail refresh paused: %s", ex.javaClass.simpleName)
                 val code = (ex as? ClientException)?.statusCode
                 if (code == 404) {
@@ -423,182 +443,238 @@ class RequestStatusRepository
             }
         }
 
-        private suspend fun sync(s: Session): Boolean =
-            mutex.withLock {
-                if (!current(s)) return@withLock false
-                _state.update { it.copy(loading = true) }
-                try {
-                    val rows = linkedMapOf<Int, MediaRequest>()
-                    var skip = 0
-                    var complete = false
-                    while (skip < 1000) {
-                        val page =
-                            s.client.requestApi.requestGet(
-                                take = 50,
-                                skip = skip,
-                                filter = RequestApi.FilterRequestGet.ALL,
-                                sort = RequestApi.SortRequestGet.ADDED,
-                                requestedBy = s.current.config.id,
-                            )
-                        if (!current(s)) return@withLock false
-                        val results = page.results.orEmpty()
-                        results.filter { it.requestedBy?.id == s.current.config.id }.forEach { rows[it.id] = it }
-                        val pageInfo = page.pageInfo
-                        skip += results.size
-                        if ((pageInfo?.page != null && pageInfo.pages != null && pageInfo.page >= pageInfo.pages) || results.isEmpty() ||
-                            results.size < 50
-                        ) {
-                            complete = true
-                            break
+        private suspend fun sync(s: Session): Boolean {
+            val trace = PerfTrace.token()
+            PerfTrace.stage("requests_sync_start", trace)
+            val (ticket, base, absent) =
+                mutex.withLock {
+                    if (!current(s)) return false
+                    _state.update { it.copy(loading = true) }
+                    Triple(revision, _state.value, missing.toMutableMap())
+                }
+            return try {
+                val rows = linkedMapOf<Int, MediaRequest>()
+                var skip = 0
+                var complete = false
+                while (skip < 1000) {
+                    val page =
+                        s.client.requestApi.requestGet(
+                            take = 50,
+                            skip = skip,
+                            filter = RequestApi.FilterRequestGet.ALL,
+                            sort = RequestApi.SortRequestGet.ADDED,
+                            requestedBy = s.current.config.id,
+                        )
+                    if (!current(s)) return false
+                    val results = page.results.orEmpty()
+                    results.filter { it.requestedBy?.id == s.current.config.id }.forEach { rows[it.id] = it }
+                    if (skip == 0 && base.items.isEmpty() && rows.isNotEmpty()) {
+                        val preview =
+                            rows.values.take(50).map { request ->
+                                RequestStatusItem(request, RequestStage(RequestStageKind.CHECKING, "Checking"), fresh = false)
+                            }
+                        mutex.withLock {
+                            if (current(s) && revision == ticket && _state.value.items.isEmpty()) {
+                                _state.update { it.copy(preview = preview) }
+                            }
                         }
                     }
-                    listedCurrent = s.current
-                    if (!complete) Timber.w("Request sync reached 1,000-row cap")
-                    val old = _state.value.items.associateBy { it.request.id }
-                    val detailFailures = mutableSetOf<Int>()
-                    val semaphore = Semaphore(4)
-                    val tvDetails =
-                        coroutineScope {
-                            rows.values
-                                .filter { it.type == "tv" }
-                                .groupBy { it.media?.tmdbId ?: -it.id }
-                                .values
-                                .map { group ->
-                                    async {
-                                        semaphore.withPermit {
-                                            val first = group.first()
-                                            val unchanged =
-                                                group.all { row ->
-                                                    old[row.id]?.let { prior ->
-                                                        prior.fresh && prior.stage.kind == RequestStageKind.READY &&
-                                                            prior.request.updatedAt == row.updatedAt &&
-                                                            prior.request.media?.updatedAt == row.media?.updatedAt &&
-                                                            prior.request.media?.status == row.media?.status &&
-                                                            prior.request.media?.status4k == row.media?.status4k &&
-                                                            prior.request.media?.seasons != null
-                                                    } == true
-                                                }
-                                            if (unchanged) {
-                                                return@withPermit (first.media?.tmdbId ?: -first.id) to
-                                                    old[first.id]?.request?.media?.seasons
-                                            }
-                                            try {
-                                                val detail = s.client.requestApi.requestRequestIdGet(first.id.toString())
-                                                if (detail.requestedBy?.id !=
-                                                    s.current.config.id
-                                                ) {
-                                                    null
-                                                } else {
-                                                    (first.media?.tmdbId ?: -first.id) to detail.media?.seasons
-                                                }
-                                            } catch (ex: CancellationException) {
-                                                throw ex
-                                            } catch (_: Exception) {
-                                                null
-                                            }
-                                        }
-                                    }
-                                }.awaitAll()
-                                .filterNotNull()
-                                .toMap()
-                        }
-                    if (!current(s)) return@withLock false
-                    val items =
+                    val pageInfo = page.pageInfo
+                    skip += results.size
+                    if ((pageInfo?.page != null && pageInfo.pages != null && pageInfo.page >= pageInfo.pages) || results.isEmpty() ||
+                        results.size < 50
+                    ) {
+                        complete = true
+                        break
+                    }
+                }
+                if (!current(s)) return false
+                listedCurrent = s.current
+                if (!complete) Timber.w("Request sync reached 1,000-row cap")
+                val old = base.items.associateBy { it.request.id }
+                val detailFailures = mutableSetOf<Int>()
+                val semaphore = Semaphore(4)
+                val tvDetails =
+                    coroutineScope {
                         rows.values
-                            .map { row ->
-                                val prior = old[row.id]
-                                val hydrated =
-                                    if (row.type == "tv") {
-                                        val seasons = tvDetails[row.media?.tmdbId ?: -row.id]
-                                        if (seasons ==
-                                            null
-                                        ) {
-                                            detailFailures.add(row.id)
-                                            row.copy(media = row.media?.copy(seasons = prior?.request?.media?.seasons))
-                                        } else {
-                                            row.copy(media = row.media?.copy(seasons = seasons))
+                            .filter { it.type == "tv" }
+                            .groupBy { it.media?.tmdbId ?: -it.id }
+                            .values
+                            .map { group ->
+                                async {
+                                    semaphore.withPermit {
+                                        val first = group.first()
+                                        val unchanged =
+                                            group.all { row ->
+                                                old[row.id]?.let { prior ->
+                                                    prior.fresh && prior.stage.kind == RequestStageKind.READY &&
+                                                        prior.request.updatedAt == row.updatedAt &&
+                                                        prior.request.media?.updatedAt == row.media?.updatedAt &&
+                                                        prior.request.media?.status == row.media?.status &&
+                                                        prior.request.media?.status4k == row.media?.status4k &&
+                                                        prior.request.media?.seasons != null
+                                                } == true
+                                            }
+                                        if (unchanged) {
+                                            return@withPermit (first.media?.tmdbId ?: -first.id) to
+                                                old[first.id]?.request?.media?.seasons
                                         }
-                                    } else {
-                                        row
+                                        try {
+                                            val detail = s.client.requestApi.requestRequestIdGet(first.id.toString())
+                                            if (detail.requestedBy?.id !=
+                                                s.current.config.id
+                                            ) {
+                                                null
+                                            } else {
+                                                (first.media?.tmdbId ?: -first.id) to detail.media?.seasons
+                                            }
+                                        } catch (ex: CancellationException) {
+                                            throw ex
+                                        } catch (_: Exception) {
+                                            null
+                                        }
                                     }
-                                val fresh = row.id !in detailFailures
-                                val downloadSeen =
-                                    row.id in _state.value.notifications.downloadObserved || prior?.stage?.downloadObserved == true
+                                }
+                            }.awaitAll()
+                            .filterNotNull()
+                            .toMap()
+                    }
+                if (!current(s)) return false
+                val items =
+                    rows.values
+                        .map { row ->
+                            val prior = old[row.id]
+                            val hydrated =
+                                if (row.type == "tv") {
+                                    val seasons = tvDetails[row.media?.tmdbId ?: -row.id]
+                                    if (seasons ==
+                                        null
+                                    ) {
+                                        detailFailures.add(row.id)
+                                        row.copy(media = row.media?.copy(seasons = prior?.request?.media?.seasons))
+                                    } else {
+                                        row.copy(media = row.media?.copy(seasons = seasons))
+                                    }
+                                } else {
+                                    row
+                                }
+                            val fresh = row.id !in detailFailures
+                            val downloadSeen =
+                                row.id in base.notifications.downloadObserved || prior?.stage?.downloadObserved == true
+                            RequestStatusItem(
+                                hydrated,
+                                if (fresh) {
+                                    deriveRequestStage(hydrated, prior?.availabilityDate, downloadSeen)
+                                } else {
+                                    prior?.stage
+                                        ?: RequestStage(
+                                            RequestStageKind.CHECKING,
+                                            "Checking",
+                                            detail = "Season status couldn't be refreshed",
+                                        )
+                                },
+                                prior?.item,
+                                fresh,
+                                prior?.availabilityDate,
+                            )
+                        }.toMutableList()
+                val confirmedGone = mutableSetOf<Int>()
+                var reconciled = true
+                val trackedIds =
+                    old.keys + base.notifications.baselined +
+                        base.notifications.pending
+                            .map { it.requestId }
+                for (id in trackedIds) {
+                    if (!current(s)) return false
+                    if (id in rows) {
+                        absent.remove(id)
+                        continue
+                    }
+                    val prior = old[id]
+                    if (!complete) {
+                        if (prior != null) items.add(prior.copy(fresh = false))
+                        continue
+                    }
+                    try {
+                        val detail = s.client.requestApi.requestRequestIdGet(id.toString())
+                        if (detail.requestedBy?.id == s.current.config.id) {
+                            val fresh = detail.type != "tv" || detail.media?.seasons != null
+                            if (!fresh) detailFailures.add(id)
+                            items.add(
                                 RequestStatusItem(
-                                    hydrated,
+                                    detail,
                                     if (fresh) {
-                                        deriveRequestStage(hydrated, prior?.availabilityDate, downloadSeen)
+                                        deriveRequestStage(
+                                            detail,
+                                            prior?.availabilityDate,
+                                            id in base.notifications.downloadObserved || prior?.stage?.downloadObserved == true,
+                                        )
                                     } else {
                                         prior?.stage
-                                            ?: RequestStage(
-                                                RequestStageKind.CHECKING,
-                                                "Checking",
-                                                detail = "Season status couldn't be refreshed",
-                                            )
+                                            ?: RequestStage(RequestStageKind.CHECKING, "Checking")
                                     },
                                     prior?.item,
                                     fresh,
                                     prior?.availabilityDate,
-                                )
-                            }.toMutableList()
-                    val confirmedGone = mutableSetOf<Int>()
-                    val trackedIds =
-                        old.keys + _state.value.notifications.baselined +
-                            _state.value.notifications.pending
-                                .map { it.requestId }
-                    for (id in trackedIds) {
-                        if (id in rows) {
-                            missing.remove(id)
-                            continue
+                                ),
+                            )
+                            absent.remove(id)
                         }
-                        val prior = old[id]
-                        if (!complete) {
-                            if (prior != null) items.add(prior.copy(fresh = false))
-                            continue
-                        }
-                        try {
-                            val detail = s.client.requestApi.requestRequestIdGet(id.toString())
-                            if (detail.requestedBy?.id == s.current.config.id) {
-                                val fresh = detail.type != "tv" || detail.media?.seasons != null
-                                if (!fresh) detailFailures.add(id)
-                                items.add(
-                                    RequestStatusItem(
-                                        detail,
-                                        if (fresh) {
-                                            deriveRequestStage(
-                                                detail,
-                                                prior?.availabilityDate,
-                                                id in _state.value.notifications.downloadObserved || prior?.stage?.downloadObserved == true,
-                                            )
-                                        } else {
-                                            prior?.stage
-                                                ?: RequestStage(RequestStageKind.CHECKING, "Checking")
-                                        },
-                                        prior?.item,
-                                        fresh,
-                                        prior?.availabilityDate,
-                                    ),
-                                )
-                                missing.remove(id)
-                            }
-                        } catch (ex: CancellationException) {
-                            throw ex
-                        } catch (ex: Exception) {
-                            val count = if ((ex as? ClientException)?.statusCode == 404) (missing[id] ?: 0) + 1 else 0
-                            missing[id] = count
-                            if (count < 2 && prior != null) {
-                                items.add(prior.copy(fresh = false))
-                            } else if (count >= 2) {
-                                confirmedGone.add(id)
-                            }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        val count = if ((ex as? ClientException)?.statusCode == 404) (absent[id] ?: 0) + 1 else 0
+                        absent[id] = count
+                        if (count < 2) reconciled = false
+                        if (count < 2 && prior != null) {
+                            items.add(prior.copy(fresh = false))
+                        } else if (count >= 2) {
+                            confirmedGone.add(id)
                         }
                     }
+                }
+                if (!current(s)) return false
+                mutex.withLock {
                     if (!current(s)) return@withLock false
+                    if (ticket != revision) {
+                        // A submission, cancellation or live update won. Never overwrite it with the old history.
+                        _state.update { it.copy(loading = false, preview = emptyList()) }
+                        refresh()
+                        return@withLock true
+                    }
+                    missing.clear()
+                    missing.putAll(absent)
+                    val latestState = _state.value
+                    val metadata = (latestState.items + latestState.preview).associateBy { it.request.id }
+                    items.replaceAll { row ->
+                        val cached = metadata[row.request.id]
+                        if (cached?.item == null || cached.request.type != row.request.type ||
+                            cached.request.media?.tmdbId != row.request.media?.tmdbId
+                        ) {
+                            row
+                        } else {
+                            row.copy(
+                                item = cached.item,
+                                availabilityDate = cached.availabilityDate,
+                                stage =
+                                    if (!row.fresh) {
+                                        row.stage
+                                    } else {
+                                        deriveRequestStage(
+                                            row.request,
+                                            cached.availabilityDate,
+                                            row.stage.downloadObserved || row.request.id in latestState.notifications.downloadObserved,
+                                        )
+                                    },
+                            )
+                        }
+                    }
                     val store = trackEvents(_state.value.notifications, items, s.key, confirmedGone)
                     if (store != _state.value.notifications) keyValue.save(s.key, store)
                     if (!current(s)) return@withLock false
-                    _state.value =
-                        _state.value.copy(
+                    _state.update { latest ->
+                        latest.copy(
+                            preview = emptyList(),
                             items = items.sortedByDescending { it.request.updatedAt ?: "" },
                             loading = false,
                             lastUpdated = Instant.now(),
@@ -612,26 +688,33 @@ class RequestStatusRepository
                                 },
                             notifications = store,
                         )
+                    }
+                    revision++
+                    val finished = complete && reconciled && detailFailures.isEmpty()
+                    PerfTrace.stage(if (finished) "requests_sync_complete" else "requests_sync_partial", trace)
                     Timber.d("Request status sync: %d rows, %d pending updates", items.size, store.pending.size)
                     true
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    if (current(s)) {
-                        Timber.w("Request status sync paused: %s", ex.javaClass.simpleName)
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                error = "Requests unavailable. Showing the last update.",
-                                syncComplete = false,
-                            )
-                        }
-                        val code = (ex as? ClientException)?.statusCode
-                        if (code == 401 || (code == 403 && listedCurrent === s.current)) probeSession(s)
-                    }
-                    false
                 }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                mutex.withLock {
+                    if (!current(s)) return false
+                    Timber.w("Request status sync paused: %s", ex.javaClass.simpleName)
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            preview = emptyList(),
+                            error = "Requests unavailable. Showing the last update.",
+                            syncComplete = false,
+                        )
+                    }
+                }
+                val code = (ex as? ClientException)?.statusCode
+                if (code == 401 || (code == 403 && listedCurrent === s.current)) probeSession(s)
+                false
             }
+        }
 
         private suspend fun probeSession(s: Session) {
             probeMutex.withLock {
@@ -768,11 +851,13 @@ class RequestStatusRepository
             if (current(s)) {
                 val item = RequestStatusItem(request, stage, metadata)
                 val submission = RequestSubmission(item, updated)
+                revision++
                 _state.update {
                     it.copy(
                         items = listOf(item) + it.items.filterNot { it.request.id == request.id },
                         notifications = store,
                         submission = submission,
+                        preview = emptyList(),
                     )
                 }
             }
@@ -822,7 +907,8 @@ class RequestStatusRepository
         fun loadMetadata(id: Int) {
             scope.launch {
                 val s = session ?: return@launch
-                val row = _state.value.items.firstOrNull { it.request.id == id } ?: return@launch
+                val currentState = _state.value
+                val row = currentState.items.ifEmpty { currentState.preview }.firstOrNull { it.request.id == id } ?: return@launch
                 val tmdb = row.request.media?.tmdbId ?: return@launch
                 if ((row.item != null && metadataCache.containsKey(row.request.type to tmdb)) || !metadataInFlight.add(id)) return@launch
                 try {
@@ -857,6 +943,10 @@ class RequestStatusRepository
                         if (current(s)) {
                             _state.update { st ->
                                 st.copy(
+                                    preview =
+                                        st.preview.map {
+                                            if (it.request.id == id) it.copy(item = item, availabilityDate = availabilityDate) else it
+                                        },
                                     items =
                                         st.items.map {
                                             if (it.request.id ==
@@ -985,6 +1075,7 @@ class RequestStatusRepository
                 )
             keyValue.save(key, next)
             if (live != null && current(live)) {
+                revision++
                 missing.remove(id)
                 progress.forget(id)
                 progress.refresh()
@@ -1041,6 +1132,7 @@ class RequestStatusRepository
         /** The member's own request that isn't ready to watch yet (pending, approved or failed) */
         fun canCancel(item: RequestStatusItem): Boolean {
             val user = session?.current?.config ?: return false
+            if (!item.fresh && item.stage.kind == RequestStageKind.CHECKING) return false
             val request = item.request
             return request.requestedBy?.id == user.id && !item.stage.ready && request.status in setOf(1, 2, 4) &&
                 (user.hasPermission(SeerrPermission.REQUEST) || user.hasPermission(SeerrPermission.MANAGE_REQUESTS))

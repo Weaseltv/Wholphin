@@ -37,6 +37,7 @@ import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.neonGlowAccent
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.RequestPager
@@ -170,6 +171,7 @@ class CardGridView(
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                         if (refreshWhenSettled) refresh()
                         refreshChanged()
+                        appendSettled()
                     }
                 }
             },
@@ -179,7 +181,13 @@ class CardGridView(
     /**
      * Show [items] (usually a `RequestPager`; call [refresh] or [observeChanges] when it loads pages) with [presenter].
      * Calling again with the same list only refreshes; a new list (new filter) keeps the focused position when it can.
-     * [pageStyle] gives the letter bar its accent.
+     * [pageStyle] gives the letter bar its accent. Enable [retainPrefix] only for plain, immutable lists with
+     * unchanged presentation (including theme and card options).
+     *
+     * [partial]: [items] is only the start of a plain list whose rest is still loading. Until the rest arrives there is
+     * no "n / total" footer and no letter jump (bar or keys), which both need the whole list; the letter bar's width
+     * stays reserved. The next call whose list starts with the same objects only inserts the new cards (no reset: the
+     * shown cards, the selection and focus stay), after any scroll settles.
      */
     fun <T : CardGridItem> setCards(
         items: List<T?>,
@@ -187,13 +195,34 @@ class CardGridView(
         callbacks: CardGridCallbacks<T>,
         config: CardGridConfig = this.config,
         pageStyle: PageStyle? = null,
+        advanceFromPreview: Boolean = false,
+        retainPrefix: Boolean = false,
+        rebindTop: Boolean = false,
+        partial: Boolean = false,
     ) {
+        // The shown list is the start of this one when it was partial, or its rest is still waiting for a scroll
+        val extending = this.partial || appendWhenSettled != null
+        this.partial = partial
+        appendWhenSettled = null
         applyConfig(config)
         // The letter bar takes the page's section accent (LocalNeonSectionAccent)
-        pageStyle?.let { alphabet.setAccent(it.sectionAccent) }
+        if (config.showLetterButtons) pageStyle?.let { alphabet.setAccent(it.sectionAccent) }
         @Suppress("UNCHECKED_CAST")
         val existing = adapter as? CardGridAdapter<T>
         val samePresenter = existing?.presenter === presenter
+        val shown = existing?.items
+        if (extending && !partial && samePresenter && grid.scrollState != RecyclerView.SCROLL_STATE_IDLE &&
+            shown != null && shown !is RequestPager<*> && items !is RequestPager<*> && items.size > shown.size &&
+            shown.indices.all { shown[it]?.gridId == items[it]?.gridId }
+        ) {
+            // A second response can add status badges before the insert. Apply the latest complete
+            // list after the scroll so neither a tail insert nor a rebind moves the selected row.
+            appendWhenSettled = {
+                this.partial = true
+                setCards(items, presenter, callbacks, config, pageStyle, advanceFromPreview, retainPrefix, rebindTop)
+            }
+            return
+        }
         val typed =
             when {
                 existing == null -> CardGridAdapter(presenter)
@@ -232,8 +261,8 @@ class CardGridView(
             grid.adapter = typed
         }
         typed.cellWidthPx = grid.cellWidthFor(grid.width)
-        if (initialized && samePresenter && typed === existing && replaceChanged(typed, items)) {
-            // Only a few titles changed (eg their watched status): just their cards were rebound
+        if (initialized && samePresenter && typed === existing && replaceChanged(typed, items, retainPrefix, rebindTop, extending)) {
+            // Kept the unchanged cards and notified the adapter of the rest.
         } else if (!initialized && items.isNotEmpty()) {
             // The first time there are cards: start at the initial position
             pendingChanged.clear()
@@ -245,7 +274,20 @@ class CardGridView(
         } else if (items !== typed.items && grid.hasFocus() && items.isNotEmpty()) {
             // A new list in place of the shown one (eg a page refreshing on return) while a card has focus: keep focus
             // on the card at the same position once the new list is laid out (the rebind dropped it before)
-            val keep = focusedIndex.coerceIn(0, items.size - 1)
+            // Only scan concrete lists. Reading an unloaded pager position would issue a request.
+            val anchor =
+                if (typed.items !is RequestPager<*> && items !is RequestPager<*>) {
+                    typed.items.getOrNull(focusedIndex)?.gridId
+                } else {
+                    null
+                }
+            val keep =
+                if (advanceFromPreview && config.initialPosition in items.indices) {
+                    config.initialPosition
+                } else {
+                    anchor?.let { id -> items.indexOfFirst { it?.gridId == id }.takeIf { it >= 0 } }
+                        ?: focusedIndex.coerceIn(0, items.size - 1)
+                }
             pendingChanged.clear()
             typed.setItems(items)
             grid.setSelectedPosition(
@@ -256,7 +298,23 @@ class CardGridView(
             pendingChanged.clear()
             typed.setItems(items)
         }
-        onItemCountChanged(items.size)
+        // The adapter's count: a rest waiting for a scroll to settle isn't in the grid yet
+        onItemCountChanged(typed.itemCount)
+    }
+
+    /** The shown list starts a longer one ([setCards] `partial`) */
+    private var partial = false
+
+    /** Inserts the rest of a partial list once the grid stops scrolling ([replaceChanged]) */
+    private var appendWhenSettled: (() -> Unit)? = null
+
+    /** The whole list is shown: its total and letter positions mean what they say */
+    private val wholeList: Boolean get() = !partial && appendWhenSettled == null
+
+    private fun appendSettled() {
+        val append = appendWhenSettled ?: return
+        appendWhenSettled = null
+        append()
     }
 
     /** Positions whose card [replaceChanged] will rebind once the grid stops scrolling */
@@ -266,19 +324,43 @@ class CardGridView(
      * [items] in place of the shown list, when both are plain lists (not pagers, whose reads load pages) of the same size
      * and at most [MAX_CHANGED] positions hold a different item: rebind only those cards, after any scroll settles (a grid
      * laid out while it scrolls jumps). A streaming page's re-check of its titles' watched status (2026-11-25) changes a
-     * few cards this way; a full rebind would redraw every card shown. False when it doesn't apply.
+     * few cards this way. For a size change from the toolbar, retain a common prefix or replace
+     * the first row in place while the selection is parked at zero. When [extending] a partial list
+     * with its rest (the same objects first), insert only the new cards.
      */
     private fun <T : CardGridItem> replaceChanged(
         adapter: CardGridAdapter<T>,
         items: List<T?>,
+        retainPrefix: Boolean,
+        rebindTop: Boolean,
+        extending: Boolean,
     ): Boolean {
         val old = adapter.items
-        if (items === old || items is RequestPager<*> || old is RequestPager<*> || items.size != old.size) return false
+        if (items === old || items is RequestPager<*> || old is RequestPager<*>) return false
+        if (extending && old.extendedBy(items)) {
+            if (!adapter.append(items)) return false
+            PerfTrace.stage("grid_tail_inserted")
+            return true
+        }
+
+        fun replaceFromToolbar(): Boolean {
+            if (!retainPrefix || grid.hasFocus() || grid.scrollState != RecyclerView.SCROLL_STATE_IDLE ||
+                pendingChanged.isNotEmpty() || grid.hasPendingAdapterUpdates() || grid.selectedPosition != focusedIndex
+            ) {
+                return false
+            }
+            val atTop =
+                rebindTop && focusedIndex == 0 && pendingTarget < 0 && !grid.isLayoutRequested && !grid.isComputingLayout &&
+                    !refreshWhenSettled && grid.firstVisiblePosition() == 0 &&
+                    grid.findViewHolderForAdapterPosition(0)?.itemView?.isAttachedToWindow == true
+            return adapter.replaceAfterPrefix(items, focusedIndex, rebindTop = atTop)
+        }
+        if (items.size != old.size) return replaceFromToolbar()
         val changed = ArrayList<Int>()
         for (i in items.indices) {
             if (items[i] !== old[i]) {
                 changed.add(i)
-                if (changed.size > MAX_CHANGED) return false
+                if (changed.size > MAX_CHANGED) return replaceFromToolbar()
             }
         }
         adapter.replaceItems(items)
@@ -350,7 +432,7 @@ class CardGridView(
         footer.setTextColor(palette.onBackground)
         empty.applySpec(roleSpec(TextRole.TITLE_LARGE))
         empty.setTextColor(palette.onSurface)
-        alphabet.setup(context.getString(R.string.jump_letters))
+        if (config.showLetterButtons) alphabet.setup(context.getString(R.string.jump_letters))
         (alphabetSpacer.layoutParams as LinearLayout.LayoutParams).width = alphabet.reservedWidthPx()
     }
 
@@ -360,7 +442,9 @@ class CardGridView(
         val isEmpty = size == 0
         content.visibility = if (isEmpty) GONE else VISIBLE
         empty.visibility = if (isEmpty) VISIBLE else GONE
-        alphabet.visibility = if (config.showLetterButtons && !isEmpty) VISIBLE else GONE
+        // A partial list has no known total, and a letter may start past its end. INVISIBLE: no layout pass
+        footer.visibility = if (wholeList) VISIBLE else INVISIBLE
+        alphabet.visibility = if (config.showLetterButtons && !isEmpty && wholeList) VISIBLE else GONE
         alphabetSpacer.visibility = if (alphabet.visibility == VISIBLE) GONE else VISIBLE
         if (!isEmpty && focusedIndex >= size) {
             // A smaller result set: focus the last card
@@ -383,7 +467,9 @@ class CardGridView(
     }
 
     private fun updateFooterAndLetter() {
-        footer.text = "${(focusedIndex + 1).takeIf { it > 0 } ?: "?"} / $itemsSize"
+        val label = "${(focusedIndex + 1).takeIf { it > 0 } ?: "?"} / $itemsSize"
+        if (footer.text != label) footer.text = label
+        if (!config.showLetterButtons) return
         val letters = alphabet.letters
         if (letters.isEmpty()) return
         val current =
@@ -439,6 +525,7 @@ class CardGridView(
     }
 
     private fun jumpToLetter(letter: Char) {
+        if (!wholeList) return
         val owner = findViewTreeLifecycleOwner() ?: return
         letterJob?.cancel()
         letterJob =
@@ -546,7 +633,7 @@ class CardGridView(
                 true
             }
 
-            config.showLetterButtons && itemsSize > 0 && code in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> {
+            config.showLetterButtons && wholeList && itemsSize > 0 && code in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> {
                 jumpToLetter(event.unicodeChar.toChar())
                 true
             }
@@ -586,6 +673,13 @@ class CardGridView(
         }
     }
 }
+
+/**
+ * [longer] is this list followed by more: longer, with the very same objects (not equal copies) first. Plain lists only:
+ * reading a pager's positions loads its pages.
+ */
+internal fun <T> List<T>.extendedBy(longer: List<T>): Boolean =
+    this !is RequestPager<*> && longer !is RequestPager<*> && longer.size > size && indices.all { longer[it] === this[it] }
 
 /** The `VerticalGridView` of a [CardGridView] */
 class CardVerticalGrid(
@@ -755,6 +849,32 @@ class CardVerticalGrid(
         } else {
             super.requestLayout()
         }
+    }
+
+    /** A card's outer layout is not focusable. Its frame handles both OK and D-pad focus. */
+    internal fun hasSelectableCard(titleAt: (Int) -> String?): Boolean {
+        if (!isShown) return false
+        var ancestor: View? = this
+        while (ancestor != null) {
+            if (ancestor.alpha <= 0f) return false
+            ancestor = ancestor.parent as? View
+        }
+        val visible = Rect()
+        for (i in 0 until childCount) {
+            val holder = getChildViewHolder(getChildAt(i)) as? CardViewHolder ?: continue
+            val position = holder.bindingAdapterPosition
+            if (holder.placeholder || position == RecyclerView.NO_POSITION) continue
+            val frame = holder.card.frame
+            val title = titleAt(position)?.takeIf { it.isNotBlank() } ?: continue
+            if (frame.contentDescription?.toString() != title) continue
+            if (holder.itemView.alpha > 0f && frame.alpha > 0f &&
+                frame.isShown && frame.isEnabled && frame.isFocusable && frame.isClickable &&
+                frame.getGlobalVisibleRect(visible)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /** The first card at least partly visible, or -1 */

@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
-import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.kids.KidContentGuard
@@ -14,9 +13,13 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
+import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.JustWatchRowService
 import com.github.damontecres.wholphin.services.MediaManagementService
+import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.RecommendedRowsMemory
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamingOrderService
@@ -26,8 +29,6 @@ import com.github.damontecres.wholphin.services.SuggestionsResource
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.WeaselHomeRows
 import com.github.damontecres.wholphin.services.deleteItem
-import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
-import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
@@ -47,22 +48,25 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import timber.log.Timber
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-
-/*
- * The Recommended tab's ViewModel and rows, moved out of RecommendedContent.kt for the no-Compose UI (2026-11-22). Unchanged.
- */
 
 @HiltViewModel(assistedFactory = RecommendedViewModel.Factory::class)
 class RecommendedViewModel
@@ -81,6 +85,7 @@ class RecommendedViewModel
         private val streamingOrderService: StreamingOrderService,
         private val streamingServices: StreamingServicesCache,
         private val rowsMemory: RecommendedRowsMemory,
+        private val drawer: NavDrawerService,
         private val kidContentGuard: KidContentGuard,
         val serverReportService: ServerReportService,
         @Assisted private val parentId: UUID,
@@ -110,96 +115,288 @@ class RecommendedViewModel
         /** Where [rowsMemory] keeps this page; null for a kid session, which is never remembered */
         private var memoryKey: String? = null
 
-        /** Whether [shownRows] is Movies' and TV Shows' short list */
-        private var mainLibraryRows = false
+        private val epoch = serverRepository.sessionEpoch.value
+        private val owner = serverRepository.currentUser
+        val currentSession: Boolean
+            get() {
+                if (epoch != serverRepository.sessionEpoch.value || owner == null) return false
+                val user = serverRepository.currentUser ?: return false
+                return owner.id == user.id && owner.serverId == user.serverId && owner.rowId == user.rowId &&
+                    owner.policyState == user.policyState && owner.maxParentalRating == user.maxParentalRating
+            }
 
-        /** Rows still showing what was loaded last time: each keeps that until its fresh answer arrives */
-        private val keptRows: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        private class Refresh(
+            val started: Long,
+            val changes: Long,
+            val settings: Pair<Int, Boolean>?,
+        ) {
+            var main = false
+            val keptRows = mutableSetOf<Int>()
+            val verified = mutableMapOf<Int, RecommendedRowsMemory.VerifiedRow>()
+        }
 
-        fun init() {
-            viewModelScope.launchDefault {
-                // Show what this library showed last time at once; everything below then refreshes it in place
-                memoryKey = memoryKey()
-                val remembered = memoryKey?.let(rowsMemory::get)
-                if (remembered != null) {
-                    shownRows = mainRows(remembered.mainLibraryRows)
-                    remembered.rows.forEachIndexed { index, row ->
-                        if (row is HomeRowLoadingState.Success) keptRows.add(index)
-                    }
-                    _state.update { it.copy(loading = LoadingState.Success, rows = remembered.rows) }
-                } else {
-                    _state.update { it.copy(loading = LoadingState.Loading) }
-                }
-                val limit =
-                    userPreferencesService.flow
-                        .first()
-                        .appPreferences.homePagePreferences.maxItemsPerRow
-                // WeaselPlex's Movies and TV Shows (owner, 2026-10-16): Just Released, Just Added, Your
-                // Suggestions, then each streaming service's Top 10. Stand Up Comedy and Sports keep every row.
-                val services = if (serviceTop10Type != null && isMainLibrary()) streamingServices() else null
-                val rows = mainRows(services != null)
-                shownRows = rows
-                mainLibraryRows = services != null
-                val serviceTitles =
-                    services.orEmpty().map { (_, name) -> ResArgStringProvider(R.string.recommended_title_on_service, name) }
-                val loadingRows =
-                    rows.map { HomeRowLoadingState.Loading(ResStringProvider(it.title)) } +
-                        listOf(HomeRowLoadingState.Loading(ResStringProvider(R.string.suggestions))) +
-                        serviceTitles.map { HomeRowLoadingState.Loading(it) }
-                // The remembered rows stay up only while the page still has the same rows in the same places
-                if (remembered == null ||
-                    remembered.mainLibraryRows != mainLibraryRows ||
-                    remembered.rows.map { it.title } != loadingRows.map { it.title }
-                ) {
-                    keptRows.clear()
-                    _state.update { it.copy(loading = LoadingState.Loading, rows = loadingRows) }
-                }
-                val jobs =
-                    rows.mapIndexed { index, row ->
-                        val title = ResStringProvider(row.title)
-                        viewModelScope.launchIO {
-                            val result =
-                                try {
-                                    val items = execute(row, limit)
-                                    HomeRowLoadingState.Success(
-                                        title,
-                                        items,
-                                        viewOptions,
-                                        showViewMore = items.size >= limit,
-                                    )
-                                } catch (ex: Exception) {
-                                    Timber.e(ex, "Exception fetching %s", title)
-                                    HomeRowLoadingState.Error(title, null, ex)
-                                }
-                            setRow(index, result)
-                        }
-                    }
-                fetchSuggestions(rows.size)
-                val serviceJobs =
-                    services.orEmpty().mapIndexed { index, (code, _) ->
-                        val rowIndex = rows.size + 1 + index
-                        val title = serviceTitles[index]
-                        viewModelScope.launchIO {
-                            val result =
-                                try {
-                                    val items = justWatchRowService.serviceTop10(userId(), code, serviceTop10Type == BaseItemKind.MOVIE)
-                                    HomeRowLoadingState.Success(title, items, viewOptions, showViewMore = false)
-                                } catch (ex: Exception) {
-                                    Timber.e(ex, "Exception fetching the %s Top 10", code)
-                                    HomeRowLoadingState.Error(title, null, ex)
-                                }
-                            setRow(rowIndex, result)
-                        }
-                    }
-                (jobs + serviceJobs).forEach { job ->
-                    job.join()
-                    if (state.value.rows.any { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }) {
-                        // Report loading success once the first non-empty row is ready
-                        _state.update { it.copy(loading = LoadingState.Success) }
-                        remember()
-                    }
+        private var refresh: Refresh? = null
+        private var refreshJob: Job? = null
+        private val nearRow = MutableStateFlow(0)
+        private val serviceSlots = Semaphore(2)
+
+        init {
+            viewModelScope.launch {
+                serverRepository.sessionEpoch.first { it != epoch }
+                refreshJob?.cancel()
+                synchronized(this@RecommendedViewModel) {
+                    memoryKey = null
+                    _state.value = RecommendedState()
                 }
             }
+        }
+
+        fun savedPosition(rows: List<HomeRowLoadingState> = state.value.rows): RowColumn? {
+            val (index, id) = memoryKey?.let(rowsMemory::selection) ?: return null
+            val row = rows.getOrNull(index) as? HomeRowLoadingState.Success ?: return null
+            if (row.items is ApiRequestPager<*>) return null
+            val column = row.items.indexOfFirst { it?.id == id }
+            return if (column < 0) null else RowColumn(index, column)
+        }
+
+        /**
+         * A drawer return can show attached cards before StateFlow resumes. Check the rows the
+         * view actually holds against the latest adult snapshot, including work completed while
+         * hidden. Retaining the view doesn't extend any row's freshness. On return,
+         * init rechecks every expired row as it would on a newly created page.
+         */
+        @Synchronized
+        internal fun canReuseFromMenu(displayed: RecommendedState): Boolean {
+            val key = memoryKey ?: return false
+            if (!PerfFeatures.navigation || !currentSession || displayed.loading != LoadingState.Success ||
+                state.value.loading != LoadingState.Success
+            ) {
+                return false
+            }
+            val user = serverRepository.currentUser ?: return false
+            if (isKidOrUnknown(user) || user.accessToken.isNullOrBlank() || owner?.accessToken != user.accessToken ||
+                serverRepository.currentServer?.id != user.serverId || serverRepository.currentUserDto?.id != user.id
+            ) {
+                return false
+            }
+            val page = rowsMemory.get(key) ?: return false
+            val now = rowsMemory.nanoTime()
+            val mark = HomeFreshness.mark()
+            var populated = false
+            displayed.rows.forEachIndexed { index, row ->
+                if (row is HomeRowLoadingState.Success && row.items.isNotEmpty()) {
+                    if (page.rows.getOrNull(index) !== row || state.value.rows.getOrNull(index) !== row ||
+                        page.verified[index]?.canKeepView(now, mark) != true
+                    ) {
+                        return false
+                    }
+                    populated = true
+                }
+            }
+            return populated
+        }
+
+        @Synchronized
+        internal fun pauseOffStack() {
+            refreshJob?.cancel()
+        }
+
+        fun approaching(
+            index: Int,
+            column: Int,
+            rows: List<HomeRowLoadingState> = state.value.rows,
+        ) {
+            val row = rows.getOrNull(index) as? HomeRowLoadingState.Success
+            val id = row?.items?.getOrNull(column)?.id
+            if (id != null) memoryKey?.let { rowsMemory.rememberSelection(it, index, id) }
+            nearRow.update { maxOf(it, index) }
+        }
+
+        @Synchronized
+        fun init(preferences: UserPreferences? = null) {
+            if (!currentSession) return
+            val token = PerfTrace.token()
+            PerfTrace.stage("library_rows_start", token)
+            val fast = PerfFeatures.navigation
+            val settings =
+                preferences?.appPreferences?.homePagePreferences?.takeIf { fast }?.let {
+                    it.maxItemsPerRow to it.enableRewatchingNextUp
+                }
+            val changes = HomeFreshness.mark()
+            val now = rowsMemory.nanoTime()
+            val last = refresh
+            if (last != null && last.changes == changes && last.settings == settings && refreshJob?.isActive == true &&
+                (
+                    state.value.loading == LoadingState.Loading ||
+                        (
+                            state.value.loading == LoadingState.Success && (!fast || memoryKey != null) &&
+                                now - (last.verified.values.minOfOrNull { it.startedNanos } ?: last.started) in
+                                0 until RecommendedRowsMemory.REUSE_NANOS
+                        )
+                )
+            ) {
+                PerfTrace.stage("library_rows_active", token)
+                return
+            }
+            refreshJob?.cancel()
+            val load = Refresh(now, changes, settings)
+            refresh = load
+            refreshJob =
+                viewModelScope.launch(WholphinDispatchers.IO) {
+                    val options =
+                        if (fast &&
+                            settings == null
+                        ) {
+                            userPreferencesService.getCurrent().appPreferences.homePagePreferences
+                        } else {
+                            null
+                        }
+                    val limit = settings?.first ?: options?.maxItemsPerRow
+                    val key =
+                        memoryKey()?.let {
+                            if (fast) "${it}_${suggestionsType}_${limit}_${settings?.second ?: options?.enableRewatchingNextUp}" else it
+                        }
+                    ensureActive()
+                    val remembered = key?.let(rowsMemory::get)
+                    synchronized(this@RecommendedViewModel) {
+                        if (!currentSession || refresh !== load) return@launch
+                        memoryKey = key
+                        if (remembered != null) {
+                            shownRows = mainRows(remembered.mainLibraryRows)
+                            remembered.rows.forEachIndexed { index, row ->
+                                if (row is HomeRowLoadingState.Success) load.keptRows.add(index)
+                            }
+                            PerfTrace.stage("library_rows_restored", token)
+                            _state.value = RecommendedState(LoadingState.Success, remembered.rows)
+                        } else {
+                            PerfTrace.stage("library_rows_cold", token)
+                            _state.value = RecommendedState(LoadingState.Loading)
+                        }
+                    }
+                    val rowLimit =
+                        limit ?: userPreferencesService.flow
+                            .first()
+                            .appPreferences.homePagePreferences.maxItemsPerRow
+                    val main = serviceTop10Type != null && isMainLibrary()
+                    ensureActive()
+                    val rows = mainRows(main)
+                    val core =
+                        rows.map { HomeRowLoadingState.Loading(ResStringProvider(it.title)) } +
+                            HomeRowLoadingState.Loading(ResStringProvider(R.string.suggestions))
+                    val matches =
+                        remembered != null && remembered.mainLibraryRows == main &&
+                            core.indices.all { remembered.rows.getOrNull(it)?.title == core[it].title }
+                    synchronized(this@RecommendedViewModel) {
+                        if (!currentSession || refresh !== load) return@launch
+                        load.main = main
+                        shownRows = rows
+                        if (!matches) {
+                            load.keptRows.clear()
+                            _state.value = RecommendedState(LoadingState.Loading, core)
+                        } else if (fast && remembered != null) {
+                            remembered.verified.filterTo(load.verified) { (index, stamp) ->
+                                remembered.reusable(index, now, changes, stamp.serviceCode)
+                            }
+                        }
+                    }
+
+                    fun reuse(
+                        index: Int,
+                        code: String? = null,
+                    ): Boolean = fast && matches && remembered?.reusable(index, now, changes, code) == true
+                    if (core.indices.any { reuse(it) }) PerfTrace.stage("library_rows_reused", token)
+                    rows.forEachIndexed { index, row ->
+                        if (reuse(index)) return@forEachIndexed
+                        launch {
+                            val title = ResStringProvider(row.title)
+                            val result =
+                                try {
+                                    val items = execute(row, rowLimit)
+                                    HomeRowLoadingState.Success(title, items, viewOptions, showViewMore = items.size >= rowLimit)
+                                } catch (ex: CancellationException) {
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    HomeRowLoadingState.Error(title, null, ex)
+                                }
+                            setRow(load, index, result)
+                        }
+                    }
+                    if (!reuse(rows.size)) launch { fetchSuggestions(load, rows.size, limit) }
+                    // Service discovery never holds up Just Released, Just Added or Suggestions.
+                    val services = if (main) streamingServices() else emptyList()
+                    ensureActive()
+                    val titles = services.map { ResArgStringProvider(R.string.recommended_title_on_service, it.second) }
+                    synchronized(this@RecommendedViewModel) {
+                        if (!currentSession || refresh !== load) return@launch
+                        val tail =
+                            titles.mapIndexed { i, title ->
+                                val index = core.size + i
+                                val kept =
+                                    state.value.rows.getOrNull(index)?.takeIf {
+                                        it.title == title && (!fast || remembered?.verified?.get(index)?.serviceCode == services[i].first)
+                                    }
+                                if (kept == null) {
+                                    load.keptRows.remove(index)
+                                    load.verified.remove(index)
+                                }
+                                kept ?: HomeRowLoadingState.Loading(title)
+                            }
+                        _state.value = settled(state.value.rows.take(core.size) + tail)
+                        if (!fast || remembered?.rows != state.value.rows) remember(load)
+                    }
+                    services.forEachIndexed { i, (code, _) ->
+                        val index = core.size + i
+                        if (remembered?.rows?.getOrNull(index)?.title == titles[i] && reuse(index, code)) return@forEachIndexed
+                        launch {
+                            // Only a few service rows ahead of the viewer. Skip empty rows in the distance.
+                            combine(nearRow, state) { focus, page ->
+                                if (fast) {
+                                    serviceRowInReach(page.rows, focus, index)
+                                } else {
+                                    page.rows.take(index).drop(focus).count {
+                                        !it.completed || (it is HomeRowLoadingState.Success && it.items.isNotEmpty())
+                                    } <= 4
+                                }
+                            }.first { it }
+                            val title = titles[i]
+                            val result =
+                                try {
+                                    val items =
+                                        serviceSlots.withPermit {
+                                            justWatchRowService.serviceTop10(userId(), code, serviceTop10Type == BaseItemKind.MOVIE)
+                                        }
+                                    HomeRowLoadingState.Success(title, items, viewOptions, showViewMore = false)
+                                } catch (ex: CancellationException) {
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    HomeRowLoadingState.Error(title, null, ex)
+                                }
+                            setRow(load, index, result, code)
+                        }
+                    }
+                }
+        }
+
+        private fun settled(rows: List<HomeRowLoadingState>): RecommendedState {
+            val usable = rows.any { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
+            val loading =
+                when {
+                    usable -> {
+                        LoadingState.Success
+                    }
+
+                    rows.any { !it.completed } -> {
+                        LoadingState.Loading
+                    }
+
+                    else -> {
+                        LoadingState.Error(
+                            rows.filterIsInstance<HomeRowLoadingState.Error>().firstOrNull()?.localizedMessage
+                                ?: context.getString(R.string.no_results),
+                        )
+                    }
+                }
+            return RecommendedState(loading, rows)
         }
 
         /** The library's own rows: Movies' and TV Shows' short list when [mainLibrary], else all of them */
@@ -211,10 +408,17 @@ class RecommendedViewModel
             try {
                 val server = serverRepository.currentServer
                 val user = serverRepository.currentUser
-                if (server == null || user == null || kidContentGuard.currentPolicy() != null) {
+                if (server == null || user == null || kidContentGuard.currentPolicy() != null ||
+                    (
+                        PerfFeatures.navigation && (
+                            isKidOrUnknown(user) || user.accessToken.isNullOrBlank() ||
+                                server.id != user.serverId || serverRepository.currentUserDto?.id != user.id
+                        )
+                    )
+                ) {
                     null
                 } else {
-                    "${server.id}_${user.id}_$parentId"
+                    "$epoch-${server.id}_${user.id}_$parentId"
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -223,28 +427,54 @@ class RecommendedViewModel
                 null
             }
 
-        /** Put a row's answer in its place. A row showing last time's titles keeps them unless the answer has titles. */
-        private fun setRow(
+        /** Publish and snapshot together so slower siblings cannot put an older page back over a newer one. */
+        private suspend fun setRow(
+            load: Refresh,
             index: Int,
             result: HomeRowLoadingState,
+            serviceCode: String? = null,
+            verified: Boolean = true,
         ) {
-            if (result !is HomeRowLoadingState.Success && index in keptRows) return
-            keptRows.remove(index)
-            _state.update {
-                it.copy(
-                    rows =
-                        it.rows.toMutableList().apply {
-                            set(index, result)
-                        },
-                )
+            currentCoroutineContext().ensureActive()
+            synchronized(this) {
+                val old = state.value.rows
+                if (!currentSession || refresh !== load || index !in old.indices || old[index].title != result.title) return
+                if (result is HomeRowLoadingState.Error &&
+                    generateSequence(result.exception) { it.cause }.any {
+                        it is InvalidStatusException && (it.status == 401 || it.status == 403)
+                    }
+                ) {
+                    memoryKey?.let(rowsMemory::forget)
+                    memoryKey = null
+                    refresh = null
+                    refreshJob?.cancel()
+                    _state.value = RecommendedState(LoadingState.Error(result.localizedMessage))
+                    return
+                }
+                if (result !is HomeRowLoadingState.Success && index in load.keptRows) return
+                load.keptRows.remove(index)
+                if (PerfFeatures.navigation && verified && result is HomeRowLoadingState.Success) {
+                    load.verified[index] = RecommendedRowsMemory.VerifiedRow(load.started, load.changes, serviceCode)
+                } else {
+                    load.verified.remove(index)
+                }
+                if (!PerfFeatures.navigation || old[index] != result) {
+                    _state.value = settled(old.toMutableList().apply { set(index, result) })
+                }
+                remember(load)
             }
-            remember()
         }
 
         /** Keep the page as it is now for the next visit, once it is showing */
-        private fun remember() {
+        private fun remember(load: Refresh) {
             val key = memoryKey ?: return
             val current = state.value
+            if (PerfFeatures.navigation && current.loading is LoadingState.Error &&
+                current.rows.all { it is HomeRowLoadingState.Success && it.items.isEmpty() }
+            ) {
+                rowsMemory.forget(key)
+                return
+            }
             if (current.loading != LoadingState.Success) return
             // A row that pages through the server lives only as long as this page, so it can't be shown again later
             if (current.rows.any { it is HomeRowLoadingState.Success && it.items is ApiRequestPager<*> }) return
@@ -253,19 +483,32 @@ class RecommendedViewModel
                 RecommendedRowsMemory.Page(
                     // A row that failed is asked for again next time instead of showing its error first
                     rows = current.rows.map { if (it is HomeRowLoadingState.Error) HomeRowLoadingState.Loading(it.title) else it },
-                    mainLibraryRows = mainLibraryRows,
+                    mainLibraryRows = load.main,
+                    verified = load.verified.toMap(),
                 ),
             )
         }
 
-        private fun userId() = requireNotNull(serverRepository.currentUser).id
+        private fun userId(): UUID {
+            if (!currentSession) throw CancellationException("Library session changed")
+            return requireNotNull(owner).id
+        }
 
         /** Whether this is Movies or TV Shows, rather than Stand Up Comedy or Sports. */
         private suspend fun isMainLibrary(): Boolean =
             BuildConfig.FLAVOR == "weaselfin" &&
                 try {
-                    val library = api.userLibraryApi.getItem(itemId = parentId).content
-                    WeaselHomeRows.isMainLibrary(library.name.orEmpty(), library.collectionType)
+                    val known =
+                        drawer.state.value.allLibraries
+                            .firstOrNull { it.itemId == parentId }
+                    if (known != null) {
+                        WeaselHomeRows.isMainLibrary(known.name, known.collectionType)
+                    } else {
+                        val library = api.userLibraryApi.getItem(itemId = parentId).content
+                        WeaselHomeRows.isMainLibrary(library.name.orEmpty(), library.collectionType)
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Timber.w(ex, "Couldn't read library %s", parentId)
                     false
@@ -284,6 +527,8 @@ class RecommendedViewModel
                     val code = justWatchRowService.serviceLists(userId, service.id, name)?.code ?: return@mapNotNull null
                     code to name
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Timber.w(ex, "Couldn't read the streaming services")
                 emptyList()
@@ -308,49 +553,40 @@ class RecommendedViewModel
                 ).init()
             }
 
-        private fun fetchSuggestions(index: Int) {
-            viewModelScope.launch(WholphinDispatchers.IO) {
-                val limit =
-                    userPreferencesService
-                        .getCurrent()
-                        .appPreferences.homePagePreferences.maxItemsPerRow
-                val title = ResStringProvider(R.string.suggestions)
-                try {
-                    suggestionService
-                        .getSuggestionsFlow(parentId, suggestionsType)
-                        .collect { resource ->
-                            val result =
-                                when (resource) {
-                                    is SuggestionsResource.Loading -> {
-                                        HomeRowLoadingState.Loading(title)
-                                    }
+        private suspend fun fetchSuggestions(
+            load: Refresh,
+            index: Int,
+            rowLimit: Int?,
+        ) {
+            val limit =
+                rowLimit ?: userPreferencesService
+                    .getCurrent()
+                    .appPreferences.homePagePreferences.maxItemsPerRow
+            val title = ResStringProvider(R.string.suggestions)
+            try {
+                suggestionService.getSuggestionsFlow(parentId, suggestionsType).collect { resource ->
+                    val result =
+                        when (resource) {
+                            SuggestionsResource.Loading -> {
+                                HomeRowLoadingState.Loading(title)
+                            }
 
-                                    is SuggestionsResource.Success -> {
-                                        HomeRowLoadingState.Success(
-                                            title,
-                                            resource.items,
-                                            viewOptions,
-                                            showViewMore = resource.items.size >= limit,
-                                        )
-                                    }
+                            SuggestionsResource.Empty -> {
+                                HomeRowLoadingState.Success(title, emptyList(), viewOptions, showViewMore = false)
+                            }
 
-                                    is SuggestionsResource.Empty -> {
-                                        HomeRowLoadingState.Success(
-                                            title,
-                                            emptyList(),
-                                            viewOptions,
-                                            showViewMore = false,
-                                        )
-                                    }
-                                }
-                            setRow(index, result)
+                            is SuggestionsResource.Success -> {
+                                HomeRowLoadingState.Success(title, resource.items, viewOptions, showViewMore = resource.items.size >= limit)
+                            }
                         }
-                } catch (_: CancellationException) {
-                    // no-op
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Failed to fetch suggestions")
-                    setRow(index, HomeRowLoadingState.Error(title, null, ex))
+                    // Empty can also be an intermediate WorkManager state before a suggestion refresh starts.
+                    setRow(load, index, result, verified = resource is SuggestionsResource.Success)
                 }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.e(ex, "Failed to fetch suggestions")
+                setRow(load, index, HomeRowLoadingState.Error(title, null, ex))
             }
         }
 
@@ -372,6 +608,7 @@ class RecommendedViewModel
             watched: Boolean,
         ) {
             viewModelScope.launchIO {
+                if (!currentSession) return@launchIO
                 favoriteWatchManager.setWatched(itemId, watched)
                 refreshItem(position, itemId)
             }
@@ -383,6 +620,7 @@ class RecommendedViewModel
             watched: Boolean,
         ) {
             viewModelScope.launchIO {
+                if (!currentSession) return@launchIO
                 favoriteWatchManager.setFavorite(itemId, watched)
                 refreshItem(position, itemId)
             }
@@ -390,14 +628,45 @@ class RecommendedViewModel
 
         fun updateBackdrop(item: BaseItem) {
             viewModelScope.launchIO {
-                backdropService.submit(item)
+                if (currentSession) backdropService.submit(item)
             }
+        }
+
+        /** The remote Play key bypasses details. Never resume from a fallback row that is awaiting refresh. */
+        internal suspend fun playbackFor(
+            index: Int,
+            selected: BaseItem,
+        ): Destination.Playback? {
+            if (!currentSession) return null
+            val fresh =
+                synchronized(this) {
+                    val row = state.value.rows.getOrNull(index) as? HomeRowLoadingState.Success
+                    val stamp = refresh?.verified?.get(index)
+                    if (stamp?.isFresh(rowsMemory.nanoTime(), HomeFreshness.mark()) == true) {
+                        row?.items?.firstOrNull { it?.id == selected.id }
+                    } else {
+                        null
+                    }
+                }
+            val item =
+                fresh ?: withContext(WholphinDispatchers.IO) {
+                    if (!currentSession) return@withContext null
+                    try {
+                        BaseItem(api.userLibraryApi.getItem(selected.id).content)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            return item?.takeIf { currentSession && it.id == selected.id && it.playable }?.let { Destination.Playback(it) }
         }
 
         fun deleteItem(
             position: RowColumn,
             item: BaseItem,
         ) {
+            if (!currentSession) return
             deleteItem(context, mediaManagementService, item) {
                 viewModelScope.launchDefault {
                     val row = state.value.rows.getOrNull(position.row)
@@ -417,6 +686,7 @@ class RecommendedViewModel
             position: RowColumn,
             row: HomeRowLoadingState.Success,
         ) {
+            if (!currentSession) return
             if (position.row in shownRows.indices) {
                 val recommendedRow = shownRows[position.row] as RecommendedRow<Any>
                 navigationManager.navigateTo(
@@ -451,6 +721,23 @@ class RecommendedViewModel
             }
         }
     }
+
+/** Keep the four-row lookahead without allocating two lists per waiting service on every emission. */
+internal fun serviceRowInReach(
+    rows: List<HomeRowLoadingState>,
+    focus: Int,
+    index: Int,
+): Boolean {
+    var ahead = 0
+    for (i in focus until minOf(index, rows.size)) {
+        val row = rows[i]
+        if (!row.completed || (row is HomeRowLoadingState.Success && row.items.isNotEmpty())) {
+            ahead++
+            if (ahead > 4) return false
+        }
+    }
+    return true
+}
 
 /** The rows Movies and TV Shows keep from their library's list, before Suggestions and the Top 10 rows. */
 private val MAIN_LIBRARY_ROWS = setOf(R.string.recently_released, R.string.recently_added)

@@ -16,6 +16,7 @@ import com.github.damontecres.wholphin.ui.detail.series.SeasonEpisodeIds
 import com.github.damontecres.wholphin.ui.preferences.PreferenceScreenOption
 import com.github.damontecres.wholphin.ui.util.StringProvider
 import com.github.damontecres.wholphin.util.DiscoverRequestType
+import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.RequestHandler
 import com.github.damontecres.wholphin.util.SEERR_PAGE_SIZE
 import kotlinx.serialization.Contextual
@@ -81,7 +82,14 @@ sealed class Destination(
         /** Present only on eligible Seerr results that link straight to library details. */
         val monitoredTitle: TitleKey? = null,
     ) : Destination() {
-        constructor(item: BaseItem) : this(item.id, item.type, item.data.collectionType)
+        // A hint from the card that was just clicked. Never serialize it into a restored session.
+        @kotlinx.serialization.Transient
+        var openingCard: BaseItem? = null
+            private set
+
+        constructor(item: BaseItem) : this(item.id, item.type, item.data.collectionType) {
+            if (item.type == BaseItemKind.BOX_SET) openingCard = item
+        }
     }
 
     /**
@@ -155,7 +163,11 @@ sealed class Destination(
         val title: StringProvider,
         val config: HomeRowConfig,
         val initialPosition: Int,
-    ) : Destination(false)
+    ) : Destination(false) {
+        // Same-process handoff only. Never serialize a row or restore it from another profile.
+        @kotlinx.serialization.Transient
+        var openingRow: Pair<Long, HomeRowLoadingState.Success>? = null
+    }
 
     @Serializable
     data class Slideshow(

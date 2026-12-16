@@ -6,6 +6,7 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.SeerrApi
 import com.github.damontecres.wholphin.util.CoroutineContextApiClientFactory
 import com.github.damontecres.wholphin.util.WholphinDispatchers
@@ -95,7 +96,7 @@ object AppModule {
         OkHttpClient
             .Builder()
             .apply {
-                // TODO user agent, timeouts, logging, etc
+                PerfTrace.configure(this)
             }.build()
 
     @AuthOkHttpClient

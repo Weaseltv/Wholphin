@@ -21,7 +21,7 @@ The APK build record includes the source branch and commit.
 This combined Alpha uses versionCode 2. Legacy isolated branches produce code 1,
 so Android rejects them as downgrades. Resolve that error by merging the combined
 baseline and rebuilding, never by forcing a downgrade or deleting Alpha data.
-Build, transfer and install from the current thread's original machine as usual.
+Build on the thread's original machine and install on the Shield via the ThinkCentre.
 This Alpha-only version change does not affect customer release numbering.
 
 ## Fast change → build → install → owner verification
@@ -32,41 +32,19 @@ explicitly requests them. Compilation and the helper's existing Alpha-package an
 native-dependency safeguards remain. Do not gate an Alpha install on a clean tree,
 commit, PR, merge or CI result. Track finalized changes afterward.
 
-On the machine the thread was opened on (VPS or ThinkCentre; see `AGENTS.md`),
-from the working branch containing the change:
+Build on the machine the thread was opened on, from the branch containing
+the change. Skip this step if the intended Alpha APK is already built.
 
 ```bash
-export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
-./scripts/build-alpha.sh --install 100.105.135.30:5555
+./scripts/build-alpha.sh
 ```
-
-This builds arm64 Alpha, connects directly over Tailscale and installs in place.
-When ADB returns **Success**, report the change and installation and hand the
-iteration back to the owner. Do not open the app, send remote input, inspect the
-launcher, take screenshots, query installed package metadata or test playback/
-D-pad behavior. Device diagnostics are only for actual connection/install errors.
-The owner performs visual checks and requests the next change.
-
-Keep Tailscale connected and network debugging enabled on the Shield. The target
-is `100.105.135.30:5555` (`shield.taildbfaa7.ts.net`), reached directly over
-Tailscale from the thread's machine. The owner approves ADB authorization if
-prompted. Never move a build, transfer or install to the other machine; a
-connection failure does not authorize a fallback.
 
 The helper builds only arm64-v8a, skips release code/resource shrinking, and keeps
 Gradle's incremental outputs across tasks for subsequent builds. The first build on a fresh
 worktree is slower. It prints the path to `WeaselPlex-alpha-arm64-v8a.apk` and a
 build record with the commit, build time and any uncommitted changes.
 
-If the intended Alpha APK is already built, install it without rebuilding:
-
-```bash
-adb connect 100.105.135.30:5555
-adb -s 100.105.135.30:5555 install -r app/build/outputs/apk/weaselfin/alpha/WeaselPlex-alpha-arm64-v8a.apk
-```
-
-For a build without installation, use `./scripts/build-alpha.sh`. For another
-device architecture, use `--abi armeabi-v7a` or `--abi x86_64`.
+For another device architecture, use `--abi armeabi-v7a` or `--abi x86_64`.
 
 Android Studio can also build the `weaselfinAlpha` variant. The equivalent direct
 Gradle command is:
@@ -74,6 +52,126 @@ Gradle command is:
 ```bash
 ./gradlew :app:assembleWeaselfinAlpha -PWeaselPlexTargetAbi=arm64-v8a
 ```
+
+## Shield install
+
+Use ADB on the ThinkCentre (`justin-ThinkCentre-M73`) over the home network.
+Keep network debugging enabled on the Shield. The owner approves ADB
+authorization if prompted. Do not connect to the Shield over Tailscale.
+
+Run from the worktree containing the finished APK. The remote branch of this
+command transfers only the APK and removes the temporary copy on exit.
+
+```bash
+apk=app/build/outputs/apk/weaselfin/alpha/WeaselPlex-alpha-arm64-v8a.apk
+if [ "$(hostname)" = justin-ThinkCentre-M73 ]; then
+    export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
+    adb connect 192.168.0.24:5555 &&
+        adb -s 192.168.0.24:5555 install -r "$apk"
+else
+    ssh thinkcentre '
+        set -eu
+        test "$(hostname)" = justin-ThinkCentre-M73
+        export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
+        transfer=$(mktemp -d "$HOME/work/weaselplex-alpha.XXXXXXXX")
+        apk="$transfer/WeaselPlex-alpha-arm64-v8a.apk"
+        cleanup_alpha_transfer() {
+            rm -f -- "$apk"
+            rmdir -- "$transfer"
+        }
+        trap cleanup_alpha_transfer EXIT
+        cat > "$apk"
+        adb connect 192.168.0.24:5555
+        adb -s 192.168.0.24:5555 install -r "$apk"
+    ' < "$apk"
+fi
+```
+
+When ADB returns **Success**, report the change and installation and hand the
+iteration back to the owner. Do not open the app, send remote input, inspect the
+launcher, take screenshots, query installed package metadata or test playback/
+D-pad behavior. Device diagnostics are only for actual connection/install errors.
+If the connection fails, stop and report it. The owner resumes paused installs.
+
+## Optimized performance trials
+
+For requested performance measurements, `./scripts/build-alpha.sh --optimized`
+builds an arm64 Alpha using R8 optimization with Android debugging disabled.
+This takes longer than the default Alpha build. It retains the Alpha package,
+version code, debug signing key and preference namespace. It leaves class names
+intact for diagnostics and keeps resource shrinking off. Select the distinct
+`WeaselPlex-alpha-optimized-arm64-v8a.apk` explicitly. Keep the adjacent
+`.mapping.txt` and `.build.txt` locally. Transfer just the APK for installation.
+Guide capture uses the ordinary Alpha configuration.
+
+Use the normal in-place ThinkCentre install process. Compare the same compilation
+mode for before-and-after feature measurements. To diagnose a requested run,
+the Alpha accepts the Boolean launch extra `weaselplex.measure`. It enables
+anonymous stage and network timing until the activity stops. A new intent in an
+existing activity starts an `activity_return` trace. A created activity starts
+`activity_create`, even when a worker or an earlier activity kept the process alive.
+The `launch` entry reports compilation mode and process start on the same elapsed
+clock as the events. Use `t_ms - process_start_ms` for a process-to-focus interval
+only on a confirmed Android `COLD` start. Keep warm and hot launches separate.
+The first pre-draw, chosen screen and focused Home card or profile control have
+separate `alpha_` markers.
+
+## Paced Shield cold starts
+
+For owner-requested performance tests on the household Shield, use ADB through the
+ThinkCentre as described under [Shield install](#shield-install). Keep the same
+installed Alpha, profile, saved Home and app data throughout. Leave routine installs
+unopened. If another app is in use, leave it alone.
+
+1. Verify that automatic restoration works, the first Home refresh has completed
+   and no setup or update prompt is pending. Record the build and planned sample count.
+2. Stop only `tv.theweasel.weaselplex.alpha`, confirm its process exited and launch
+   its normal main activity with `am start -W` and `--ez weaselplex.measure true`.
+   Record the launch time immediately before the command on the Shield.
+3. Count a saved Home cold start only if Android reports `COLD`, the profile passes
+   live verification, the snapshot is used and a real Home title receives focus.
+   Record Android's first frame, time to title focus from launch and from process
+   start, and the time to the first poster. Keep other launch states separate.
+4. Space launch commands **at least two minutes apart**. Wait for Home to refresh
+   and for a configured Requests session to finish syncing. Respect any longer
+   retry delay. Monitor for errors throughout the interval.
+5. Stop on the first HTTP 429, authentication failure, connection error or lost
+   monitoring. Keep failed samples out of comparisons. Never switch builds or clear
+   data to retry. Report the interruption and wait for the owner before resuming.
+
+The spacing is a testing precaution. It does not guarantee a service will accept
+a request. A rapid benchmark in December 2026 triggered sign-in throttling and
+temporarily interrupted access for the entire household. Both the server's handling
+of throttling and the app's retry behavior have since changed.
+
+## Isolated cold-start benchmarks
+
+Use this procedure only for explicitly requested performance testing. Repeated stops and
+starts against live services used to sign the TV into Requests on each launch. On December
+13 those attempts triggered a temporary household-wide HTTPS block.
+
+Run on a dedicated **local Android TV emulator** with synthetic data. Keep the emulator
+isolated from production. Use its serial and matching ABI below. The benchmark build has
+its own package, disabled backups and updates, and fixed loopback media and Requests URLs.
+The Alpha installer never selects it. No household account or real credentials are needed.
+
+```bash
+python3 scripts/benchmark-startup.py --self-check
+serial=emulator-5554
+abi=x86_64
+./gradlew :app:assembleWeaselfinBenchmark -PWeaselPlexLocalBenchmark=true -PWeaselPlexTargetAbi="$abi"
+apk=(app/build/outputs/apk/weaselfin/benchmark/Wholphin-weaselfin-benchmark-*-"$abi".apk)
+test "${#apk[@]}" -eq 1 && test -f "${apk[0]}" &&
+    adb -s "$serial" install -r "${apk[0]}" &&
+    python3 scripts/benchmark-startup.py --emulator "$serial" --runs 5
+```
+
+The default route measures Android's first frame and confirms the signed-out fixture tile
+is visible. For signed-in Home, navigation, saved and changed lists, profile switches,
+slow responses and alternating comparisons, follow the [navigation benchmark guide](weaselplex-benchmark.md).
+The runner clears only the isolated benchmark package on the dedicated emulator before each
+trial. It stops the batch on the first error. Never substitute a household Shield, an
+Alpha, a customer build or a live server.
 
 ## Approved Home layout defaults
 
@@ -279,13 +377,12 @@ Poster focus enlargement and poster badge settings remain Home-card controls.
   Install subsequent Alpha APKs manually or with ADB.
 - Alpha has its own local login/settings. Sign in once. Reinstalling Alpha keeps
   those settings; server-side watch history still belongs to your account.
-- Version names end in `-alpha`. Alpha's versionCode stays at 1 so testing another
-  branch or an older commit does not require uninstalling it.
-- Alpha uses the build host's debug keystore, with no production signing key
-  required. Changing debug signing keys requires uninstalling Alpha and loses
-  its local settings. The VPS and ThinkCentre share the same **non-production**
-  debug key (synced 2026-10-12), so either can install over the other's Alpha.
-  Provision any new build host the same way, privately.
+- Version names end in `-alpha`. The combined Alpha uses versionCode 2. Both
+  ordinary and optimized test builds preserve this identity. Use the APK and
+  its build record to identify the installed candidate.
+- All three workers use the same non-production debug key. For a signature
+  mismatch, stop and report the error. Keep the app and its data in place.
+  For a downgrade error, include the combined Alpha baseline and rebuild.
 - Configure the Android SDK and the usual JDK/Gradle dependencies on the host.
   Native extensions come from the existing host-only
   `WholphinExtensionsUsername` / `WholphinExtensionsPassword` settings in
@@ -599,6 +696,12 @@ the taller row headings. Home and other page heading styles remain as configured
 Delivery remains arm64 Alpha; owner performs visual verification.
 
 ## Owner-supplied 32 loading illustrations (2026-10-09)
+
+**Historical entry.** The December 2026 navigation work removes the rotating loading
+illustrations from the TV app, including the children's set. New builds reserve
+space for posters and can use blurred previews from the titles while images arrive.
+Only real cards or controls may receive user input. See the
+[navigation targets](weaselplex-navigation-performance.md).
 
 Replace the previous 12 loading assets with all 32 original WebPs supplied in
 `weaselplex-loading-mascot-v6.zip`. The assets are bundled offline without

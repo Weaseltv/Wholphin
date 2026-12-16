@@ -9,7 +9,9 @@ import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.SeerrItemType
+import com.github.damontecres.wholphin.kids.ProfileKind
 import com.github.damontecres.wholphin.kids.isStaleSession
+import com.github.damontecres.wholphin.kids.profileKind
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.updateSearchPreferences
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
@@ -17,11 +19,16 @@ import com.github.damontecres.wholphin.services.KeyValueService
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.SearchIndexService
+import com.github.damontecres.wholphin.services.SearchLookupService
+import com.github.damontecres.wholphin.services.SeerrKidGuard
 import com.github.damontecres.wholphin.services.SeerrService
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
+import com.github.damontecres.wholphin.services.searchProfile
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.ui.components.ContextMenuProvider
 import com.github.damontecres.wholphin.ui.components.VoiceInputManager
@@ -46,6 +53,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,7 +66,14 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.personsApi
@@ -86,6 +102,7 @@ class SearchViewModel
         private val keyValueService: KeyValueService,
         private val navDrawerService: NavDrawerService,
         private val searchIndexService: SearchIndexService,
+        private val lookups: SearchLookupService,
     ) : ViewModel(),
         ContextMenuProvider {
         val seerrActive =
@@ -95,12 +112,16 @@ class SearchViewModel
                 initialValue = false,
             )
 
-        private val _state = MutableStateFlow(SearchState())
+        @Volatile private var profile = if (PerfFeatures.search) serverRepository.searchProfile() else null
+        private val _state = MutableStateFlow(SearchState(epoch = profile?.epoch, discoverEnabled = !PerfFeatures.search))
         val state: StateFlow<SearchState> = _state
         val position = MutableStateFlow(RowColumn(0, 0))
 
-        private var currentQuery: String? = null
-        private var combinedMode = false
+        @Volatile private var currentQuery: String? = null
+
+        @Volatile private var generation = 0L
+
+        @Volatile private var combinedMode = false
 
         private var userLibraryTypes: Set<BaseItemKind> = emptySet()
 
@@ -114,73 +135,104 @@ class SearchViewModel
 
         private val unindexed = MutableStateFlow<List<Unindexed>>(emptyList())
 
+        private val sections = mutableMapOf<BaseItemKind?, Job>()
+        private val refreshed = mutableMapOf<UUID, BaseItem>()
+        private var sectionTypes = emptyList<BaseItemKind>()
+        private var discoverJob: Job? = null
+        private val discoverPermit = Semaphore(1)
+        private val filters = Mutex()
+
         init {
-            init()
+            if (PerfFeatures.search) {
+                viewModelScope.launch {
+                    serverRepository.sessionEpoch.collectLatest {
+                        val next = serverRepository.searchProfile()
+                        if (next != profile) {
+                            cancelSearch()
+                            currentQuery = null
+                            profile = next
+                            userLibraryTypes = emptySet()
+                            position.value = RowColumn(0, 0)
+                            _state.value = SearchState(edit = generation, epoch = next?.epoch, discoverEnabled = false)
+                        }
+                        observeLibraries()
+                    }
+                }
+                viewModelScope.launch { seerrActive.collect { updateDiscover() } }
+            } else {
+                viewModelScope.launchIO {
+                    searchIndexService.index.collect { if (it != null) addIndexMatchesWhenReady() }
+                }
+                viewModelScope.launchDefault { observeLibraries() }
+            }
         }
 
-        private fun init() {
-            viewModelScope.launchIO {
-                // Sections searched before the title index was ready gain its matches once it is
-                searchIndexService.index.collect { if (it != null) addIndexMatchesWhenReady() }
-            }
-            viewModelScope.launchDefault {
-                val defaultExcludes = if (BuildConfig.FLAVOR == "weaselfin") listOf(BaseItemKind.BOX_SET) else emptyList()
-                val defaultDiscover = BuildConfig.FLAVOR != "weaselfin"
-                val excludedSearchableTypes =
-                    serverRepository.currentUser?.id?.let { userId ->
-                        try {
-                            keyValueService
-                                .get<List<BaseItemKind>>(
-                                    userId,
-                                    EXCLUDED_SEARCHABLE_TYPES_KEY,
-                                    defaultExcludes,
-                                ).firstOrNull()
-                        } catch (ex: Exception) {
-                            Timber.e(ex, "Error occurred fetching excluded search types")
-                            defaultExcludes
-                        }
-                    } ?: defaultExcludes
-                val discoverEnabled =
-                    serverRepository.currentUser?.id?.let { userId ->
-                        try {
-                            keyValueService
-                                .get(
-                                    userId,
-                                    INCLUDE_DISCOVER_KEY,
-                                    defaultDiscover,
-                                ).firstOrNull()
-                        } catch (ex: Exception) {
-                            Timber.e(ex, "Error occurred fetching excluded search types")
-                            defaultDiscover
-                        }
-                    } ?: defaultDiscover
-                _state.update {
-                    it.copy(discoverEnabled = discoverEnabled, excludedSearchableTypes = excludedSearchableTypes)
-                }
-                // A SEARCH intent can arrive before the navigation libraries load.
-                // Observe their types so the initial empty snapshot cannot permanently
-                // hide Movie, Series and Episode search. Preserve exclusions on refresh.
-                navDrawerService.state
-                    .map { nav -> nav.allLibraries.flatMap { it.collectionType.baseItemKinds }.toSet() }
-                    .distinctUntilChanged()
-                    .collectLatest { libraryTypes ->
-                        userLibraryTypes = libraryTypes
-                        val previousTypes = state.value.includedSearchableTypes
-                        val searchableTypes = determineSearchableTypes(state.value.excludedSearchableTypes)
-                        val possibleSearchableTypes = determineSearchableTypes(emptyList())
-                        _state.update {
-                            it.copy(
-                                includedSearchableTypes = searchableTypes,
-                                possibleSearchableTypes = possibleSearchableTypes,
-                                results = searchableTypes.associateWith { type -> it.results[type] ?: SearchResult.NoQuery },
-                            )
-                        }
-                        warmIndex(searchableTypes)
-                        if (previousTypes != searchableTypes && currentQuery.isNotNullOrBlank()) {
-                            search(currentQuery, combinedMode, force = true)
-                        }
+        private suspend fun observeLibraries() {
+            val member = serverRepository.currentUser?.id
+            val defaultExcludes = if (BuildConfig.FLAVOR == "weaselfin") listOf(BaseItemKind.BOX_SET) else emptyList()
+            val defaultDiscover = BuildConfig.FLAVOR != "weaselfin"
+            val excludedSearchableTypes =
+                member?.let { userId ->
+                    try {
+                        keyValueService
+                            .get<List<BaseItemKind>>(
+                                userId,
+                                EXCLUDED_SEARCHABLE_TYPES_KEY,
+                                defaultExcludes,
+                            ).firstOrNull()
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error occurred fetching excluded search types")
+                        defaultExcludes
                     }
+                } ?: defaultExcludes
+            val discoverEnabled =
+                member?.let { userId ->
+                    try {
+                        keyValueService
+                            .get(
+                                userId,
+                                INCLUDE_DISCOVER_KEY,
+                                defaultDiscover,
+                            ).firstOrNull()
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error occurred fetching excluded search types")
+                        defaultDiscover
+                    }
+                } ?: defaultDiscover
+            if (PerfFeatures.search && profile != serverRepository.searchProfile()) return
+            _state.update {
+                it.copy(discoverEnabled = discoverEnabled, excludedSearchableTypes = excludedSearchableTypes)
             }
+            if (PerfFeatures.search) updateDiscover()
+            // A SEARCH intent can arrive before the navigation libraries load.
+            // Observe their types so the initial empty snapshot cannot permanently
+            // hide Movie, Series and Episode search. Preserve exclusions on refresh.
+            navDrawerService.state
+                .map { nav -> nav.allLibraries.flatMap { it.collectionType.baseItemKinds }.toSet() }
+                .distinctUntilChanged()
+                .collectLatest { libraryTypes ->
+                    if (PerfFeatures.search && profile != serverRepository.searchProfile()) return@collectLatest
+                    userLibraryTypes = libraryTypes
+                    val firstSnapshot = state.value.possibleSearchableTypes.isEmpty()
+                    val previousTypes = state.value.includedSearchableTypes
+                    val searchableTypes = determineSearchableTypes(state.value.excludedSearchableTypes)
+                    val possibleSearchableTypes = determineSearchableTypes(emptyList())
+                    _state.update {
+                        it.copy(
+                            includedSearchableTypes = searchableTypes,
+                            possibleSearchableTypes = possibleSearchableTypes,
+                            results = searchableTypes.associateWith { type -> it.results[type] ?: SearchResult.NoQuery },
+                        )
+                    }
+                    warmIndex(searchableTypes)
+                    if ((previousTypes != searchableTypes || (PerfFeatures.search && firstSnapshot)) && currentQuery.isNotNullOrBlank()) {
+                        search(currentQuery, combinedMode, force = true)
+                    }
+                }
         }
 
         private fun determineSearchableTypes(excludedSearchableTypes: List<BaseItemKind>): List<BaseItemKind> {
@@ -199,21 +251,85 @@ class SearchViewModel
             return searchableTypes
         }
 
+        /** Invalidate outstanding results at the edit, before waiting for a typing pause. */
+        fun editing(query: String) {
+            if (currentQuery != query) search("", combinedMode)
+        }
+
+        /**
+         * Let the current edit use the typing pause for local work only. The field owns this scope,
+         * so corrections, submit, voice and leaving the screen also cancel the speculative scan.
+         * A cold index or a busy worker must never postpone the server search past the ordinary pause.
+         * A [whole] edit ([isWholeEdit]) starts after [WHOLE_EDIT_DELAY_MS], or once ranks of an index
+         * already in memory are ready. Requests, checks and their order are unchanged.
+         */
+        internal suspend fun typed(
+            query: String,
+            combined: Boolean,
+            whole: Boolean = false,
+            stillCurrent: () -> Boolean,
+        ) = coroutineScope {
+            val owner = profile
+            val trace = PerfTrace.token()
+            val types = state.value.includedSearchableTypes.filter { it in FuzzySearch.TYPES }
+            var prepared: SearchRanking? = null
+            // A whole edit waits for ranking work only, never for an index still being read or fetched.
+            val indexed = owner != null && searchIndexService.index.value?.holds(owner.serverId, owner.userId, types) == true
+            val scan =
+                if (owner != null && types.isNotEmpty() && query != currentQuery && query.trim().length >= 2) {
+                    launch {
+                        try {
+                            val titles = searchIndexService.index.first { it?.holds(owner.serverId, owner.userId, types) == true }!!
+                            PerfTrace.stage("search_index_ready", trace)
+                            rankTitles(titles, types, query, trace)?.let { prepared = SearchRanking(titles, query, types, it) }
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (_: Exception) {
+                            // Preparing matches during typing is optional. The edit still owns a normal search.
+                            PerfTrace.stage("search_rank_failed", trace)
+                        }
+                    }
+                } else {
+                    null
+                }
+            val pause = searchDelayMs(query)
+            if (whole) {
+                PerfTrace.stage("search_whole_edit", trace)
+                delay(WHOLE_EDIT_DELAY_MS)
+                if (indexed && scan != null) withTimeoutOrNull(pause - WHOLE_EDIT_DELAY_MS) { scan.join() }
+            } else {
+                delay(pause)
+            }
+            scan?.cancel()
+            if (!stillCurrent() || owner != profile) return@coroutineScope
+            if (prepared != null) PerfTrace.stage("search_rank_prepared", trace)
+            searchCurrent(query, combined, force = false, prepared = prepared)
+        }
+
+        @Synchronized
         fun search(
             query: String?,
             combined: Boolean = false,
             force: Boolean = false,
         ) {
+            if (PerfFeatures.search) {
+                searchCurrent(query.orEmpty(), combined, force)
+                return
+            }
             if (currentQuery == query && combinedMode == combined && !force) {
                 return
             }
+            generation++
             currentQuery = query
             combinedMode = combined
             unindexed.value = emptyList()
             dropEarlierSearches()
             if (query.isNotNullOrBlank()) {
+                PerfTrace.stage("search_start")
                 _state.update {
                     it.copy(
+                        edit = generation,
+                        trace = PerfTrace.token(),
                         results = it.includedSearchableTypes.associateWith { SearchResult.Searching },
                         combinedResults = SearchResult.Searching,
                     )
@@ -238,6 +354,154 @@ class SearchViewModel
             }
         }
 
+        private fun cancelSearch() {
+            generation++
+            refreshed.clear()
+            sections.values.forEach { it.cancel() }
+            sections.clear()
+            sectionTypes = emptyList()
+            discoverJob?.cancel()
+            discoverJob = null
+        }
+
+        internal fun isCurrent(edit: Long): Boolean =
+            !PerfFeatures.search || (edit == generation && profile?.current(serverRepository) == true)
+
+        /** Called on Main, the same dispatcher on which ServerRepository publishes a session change. */
+        private fun searchCurrent(
+            query: String,
+            combined: Boolean,
+            force: Boolean,
+            prepared: SearchRanking? = null,
+        ) {
+            val owner = profile
+            if (owner != serverRepository.searchProfile()) return
+            val types = state.value.includedSearchableTypes
+            val changed = query != currentQuery
+            if (!changed && combinedMode == combined && !force && types == sectionTypes) return
+            if (changed) {
+                cancelSearch()
+                currentQuery = query
+            }
+            // Changing presentation only replaces library sections. An identical Requests lookup can finish.
+            combinedMode = combined
+            val active = query.isNotBlank() && owner != null
+            val wanted = if (combined) listOf(null) else types
+            // Filter changes leave unaffected rows (including their pending lookups) alone.
+            sections.keys.toList().forEach {
+                if (it !in wanted || (it == null && types != sectionTypes)) sections.remove(it)?.cancel()
+            }
+            sectionTypes = types
+            val ticket = generation
+            val waiting = if (active) SearchResult.Searching else SearchResult.NoQuery
+            if (active) PerfTrace.stage("search_start")
+            _state.update { old ->
+                old.copy(
+                    edit = ticket,
+                    trace = PerfTrace.token(),
+                    results =
+                        types.associateWith { type ->
+                            when {
+                                combined -> SearchResult.NoQuery
+                                type in sections -> old.results[type] ?: waiting
+                                else -> waiting
+                            }
+                        },
+                    combinedResults =
+                        when {
+                            !combined -> SearchResult.NoQuery
+                            null in sections -> old.combinedResults
+                            else -> waiting
+                        },
+                    seerrResults = if (changed) SearchResult.NoQuery else old.seerrResults,
+                )
+            }
+            if (!active || state.value.possibleSearchableTypes.isEmpty()) return
+            wanted.forEach { type ->
+                if (type in sections) return@forEach
+                sections[type] =
+                    viewModelScope.launch {
+                        SearchSection(
+                            owner,
+                            query,
+                            if (type == null) types else listOf(type),
+                            combined,
+                            lookups,
+                            searchIndexService.index,
+                        ) { result ->
+                            if (isActive && isCurrent(ticket)) {
+                                val latest =
+                                    if (refreshed.isEmpty() || result !is SearchResult.Success) {
+                                        result
+                                    } else {
+                                        SearchResult.Success(result.items.map { item -> item?.let { refreshed[it.id] ?: it } })
+                                    }
+                                publish(ticket, type, latest)
+                            }
+                        }.run(prepared)
+                    }
+            }
+            if (force && state.value.seerrResults is SearchResult.Error && discoverJob?.isActive != true) {
+                discoverJob = null
+            }
+            updateDiscover()
+        }
+
+        /** Requests is independent of all library lookups, including on a slow sign-in or a retry. */
+        private fun updateDiscover() {
+            val owner = profile
+            val query = currentQuery
+
+            fun allowed(): Boolean {
+                if (owner == null || !owner.current(serverRepository) || !state.value.discoverEnabled || !seerrActive.value) return false
+                if (BuildConfig.FLAVOR != "weaselfin") return true
+                if (BuildConfig.KID_PROFILES_ENABLED && serverRepository.currentUser?.profileKind != ProfileKind.ADULT) return false
+                return SeerrKidGuard.isConfirmedAdult(owner.userId, serverRepository.currentUserDto)
+            }
+            if (query.isNullOrBlank() || !allowed()) {
+                discoverJob?.cancel()
+                discoverJob = null
+                _state.update { it.copy(seerrResults = SearchResult.NoQuery) }
+                return
+            }
+            // A cancelled permit waiter has no result. A successful lookup remains reusable for this edit.
+            if (discoverJob?.isCancelled == false) return
+            val ticket = generation
+            val trace = state.value.trace
+            _state.update { it.copy(seerrResults = SearchResult.Searching) }
+            discoverJob =
+                viewModelScope.launch {
+                    val result =
+                        try {
+                            PerfTrace.stage("search_discover_start", trace)
+                            val items =
+                                withContext(WholphinDispatchers.IO) {
+                                    discoverPermit.withPermit {
+                                        if (!allowed()) throw CancellationException()
+                                        seerrService
+                                            .search(query)
+                                            .filter { it.mediaType == "movie" || it.mediaType == "tv" }
+                                            .distinctBy { it.mediaType to it.id }
+                                            .map {
+                                                ensureActive()
+                                                seerrService.createDiscoverItem(it)
+                                            }
+                                    }
+                                }
+                            SearchResult.SuccessSeerr(items)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            SearchResult.Error(ex)
+                        }
+                    ensureActive()
+                    if (ticket == generation && allowed()) {
+                        PerfTrace.stage("search_discover_ready", trace)
+                        _state.update { it.copy(seerrResults = result) }
+                    }
+                }
+        }
+
         /**
          * Speed plan 18e (2026-11): the requests of the search now showing. A search already sent used to keep running
          * when a newer one started, and its late answer could land on top of the newer results. Starting a search (or
@@ -259,11 +523,20 @@ class SearchViewModel
             query: String,
             type: BaseItemKind,
         ) {
+            val ticket = generation
+            val trace = PerfTrace.token()
             viewModelScope
                 .launchIO {
                     try {
                         val indexTypes = listOf(type).filter { it in FuzzySearch.TYPES }
                         val indexed = indexMatchesAsync(query, indexTypes)
+                        if (indexed != null) {
+                            launch {
+                                val first = indexed.await().all
+                                if (first.isNotEmpty()) publish(ticket, type, SearchResult.Success(first), onlyIfWaiting = true)
+                            }
+                        }
+                        PerfTrace.stage("search_server_start", trace)
                         val items: List<BaseItem> =
                             when (type) {
                                 BaseItemKind.PERSON -> {
@@ -288,25 +561,32 @@ class SearchViewModel
                                     api.itemsApi.getItems(request).toBaseItems(api, false)
                                 }
                             }
+                        PerfTrace.stage("search_server_ready", trace)
                         val sorted =
                             items.sortedWith(
                                 compareBy<BaseItem> { SearchRelevance.score(it, query) },
                             )
+                        ensureActive()
+                        if (indexed != null && !indexed.isCompleted && sorted.isNotEmpty()) {
+                            publish(ticket, type, SearchResult.Success(sorted), onlyIfWaiting = true)
+                        }
                         val results = indexed?.let { FuzzySearch.merge(it.await(), sorted) { item -> item.id } } ?: sorted
                         Timber.v("Search finished for %s, %s results", type, results.size)
                         ensureActive()
-                        setResult(type, SearchResult.Success(results))
-                        if (indexed == null) addIndexMatchesLater(type, query, indexTypes, sorted)
+                        publish(ticket, type, SearchResult.Success(results))
+                        if (indexed == null && generation == ticket) addIndexMatchesLater(type, query, indexTypes, sorted)
                     } catch (ex: CancellationException) {
                         throw ex
                     } catch (ex: Exception) {
                         Timber.e(ex, "Exception searching for $type")
-                        setResult(type, SearchResult.Error(ex))
+                        publish(ticket, type, SearchResult.Error(ex), onlyIfWaiting = true)
                     }
                 }.ofThisSearch()
         }
 
         private fun searchCombined(query: String) {
+            val ticket = generation
+            val trace = PerfTrace.token()
             viewModelScope
                 .launch(ExceptionHandler() + WholphinDispatchers.IO) {
                     try {
@@ -314,6 +594,12 @@ class SearchViewModel
                         val types = state.value.includedSearchableTypes
                         val indexTypes = types.filter { it in FuzzySearch.TYPES }
                         val indexed = indexMatchesAsync(query, indexTypes)
+                        if (indexed != null) {
+                            launch {
+                                val first = indexed.await().all
+                                if (first.isNotEmpty()) publish(ticket, null, SearchResult.Success(first), onlyIfWaiting = true)
+                            }
+                        }
                         val request =
                             GetItemsRequest(
                                 searchTerm = query,
@@ -323,7 +609,9 @@ class SearchViewModel
                                 limit = SEARCH_LIMIT,
                             )
 
+                        PerfTrace.stage("search_server_start", trace)
                         val result = api.itemsApi.getItems(request).content
+                        PerfTrace.stage("search_server_ready", trace)
                         val items =
                             result.items.map {
                                 BaseItem(it, false)
@@ -332,17 +620,21 @@ class SearchViewModel
                             items.sortedWith(
                                 compareBy<BaseItem> { SearchRelevance.score(it, query) },
                             )
+                        ensureActive()
+                        if (indexed != null && !indexed.isCompleted && sorted.isNotEmpty()) {
+                            publish(ticket, null, SearchResult.Success(sorted), onlyIfWaiting = true)
+                        }
                         val results = indexed?.let { FuzzySearch.merge(it.await(), sorted) { item -> item.id } } ?: sorted
                         Timber.v("searchCombined complete %s results", results.size)
                         ensureActive()
-                        _state.update { it.copy(combinedResults = SearchResult.Success(results)) }
-                        if (indexed == null) addIndexMatchesLater(null, query, indexTypes, sorted)
+                        publish(ticket, null, SearchResult.Success(results))
+                        if (indexed == null && generation == ticket) addIndexMatchesLater(null, query, indexTypes, sorted)
                     } catch (ex: CancellationException) {
                         // Dropped for a newer search: not an error to show
                         throw ex
                     } catch (ex: Exception) {
                         Timber.e(ex, "Exception in combined search")
-                        _state.update { it.copy(combinedResults = SearchResult.Error(ex)) }
+                        publish(ticket, null, SearchResult.Error(ex), onlyIfWaiting = true)
                     }
                 }.ofThisSearch()
         }
@@ -369,7 +661,11 @@ class SearchViewModel
             types: List<BaseItemKind>,
         ): Deferred<FuzzySearch.Ranked<BaseItem>>? {
             if (types.isEmpty()) return null
-            val index = readyIndex(types) ?: return null
+            val index = readyIndex(types)
+            if (index == null) {
+                PerfTrace.stage("search_index_wait")
+                return null
+            }
             return async { indexMatches(index, query, types) }
         }
 
@@ -383,7 +679,11 @@ class SearchViewModel
             types: List<BaseItemKind>,
         ): FuzzySearch.Ranked<BaseItem> =
             try {
+                val trace = PerfTrace.token()
+                PerfTrace.stage("search_index_ready", trace)
+                PerfTrace.stage("search_rank_start", trace)
                 val ranked = FuzzySearch.rank(index.entries.filter { it.type in types }, query)
+                PerfTrace.stage("search_rank_ready", trace)
                 val byId =
                     coroutineScope {
                         // One request per type, so even combined results keep the URL short
@@ -392,6 +692,7 @@ class SearchViewModel
                             .values
                             .map { entries ->
                                 async {
+                                    PerfTrace.stage("search_ids_start", trace)
                                     api.itemsApi
                                         .getItems(
                                             GetItemsRequest(
@@ -401,6 +702,7 @@ class SearchViewModel
                                                 enableTotalRecordCount = false,
                                             ),
                                         ).content.items
+                                        .also { PerfTrace.stage("search_ids_ready", trace) }
                                 }
                             }.awaitAll()
                             .flatten()
@@ -437,16 +739,50 @@ class SearchViewModel
                 ready = sections.filter { index.holds(user.serverId, user.id, it.types) }
                 sections - ready.toSet()
             }
+            val ticket = generation
             ready.forEach { section ->
-                viewModelScope.launchIO {
-                    val indexed = indexMatches(index, section.query, section.types)
-                    if (indexed.all.isEmpty() || section.query != currentQuery) return@launchIO
-                    val result = SearchResult.Success(FuzzySearch.merge(indexed, section.items) { it.id })
-                    when {
-                        section.type == null -> if (combinedMode) _state.update { it.copy(combinedResults = result) }
-                        !combinedMode -> setResult(section.type, result)
-                    }
+                viewModelScope
+                    .launchIO {
+                        val indexed = indexMatches(index, section.query, section.types)
+                        if (indexed.all.isEmpty() || section.query != currentQuery) return@launchIO
+                        val result = SearchResult.Success(FuzzySearch.merge(indexed, section.items) { it.id })
+                        ensureActive()
+                        if ((section.type == null) == combinedMode) publish(ticket, section.type, result)
+                    }.ofThisSearch()
+            }
+        }
+
+        private fun publish(
+            ticket: Long,
+            type: BaseItemKind?,
+            result: SearchResult,
+            onlyIfWaiting: Boolean = false,
+        ) {
+            val first = result is SearchResult.Success && result.items.isNotEmpty()
+            var trace: Long? = null
+            _state.update { state ->
+                val previous = if (type == null) state.combinedResults else state.results[type]
+                if (generation != ticket || (onlyIfWaiting && previous != SearchResult.Searching)) return
+                trace = state.trace.takeIf { first && (previous !is SearchResult.Success || previous.items.isEmpty()) }
+                if (type == null) {
+                    state.copy(combinedResults = result)
+                } else {
+                    state.copy(results = state.results + (type to result))
                 }
+            }
+            // One first verified match per section, before the UI binds and draws the card.
+            if (trace != null) {
+                val stage =
+                    when (type) {
+                        null -> "search_combined_match"
+                        BaseItemKind.MOVIE -> "search_movie_match"
+                        BaseItemKind.SERIES -> "search_series_match"
+                        BaseItemKind.EPISODE -> "search_episode_match"
+                        BaseItemKind.PERSON -> "search_person_match"
+                        BaseItemKind.BOX_SET -> "search_collection_match"
+                        else -> "search_other_match"
+                    }
+                PerfTrace.stage(stage, trace)
             }
         }
 
@@ -520,6 +856,31 @@ class SearchViewModel
 
         private suspend fun refreshItem(itemId: UUID) {
             try {
+                if (PerfFeatures.search) {
+                    val ticket = generation
+                    if (!isCurrent(ticket)) return
+                    val item = BaseItem(api.userLibraryApi.getItem(itemId).content)
+                    currentCoroutineContext().ensureActive()
+                    withContext(WholphinDispatchers.Main) {
+                        if (!isCurrent(ticket) || item.id != itemId) return@withContext
+
+                        // A merge may have moved the card since the menu opened.
+                        fun replace(result: SearchResult): SearchResult {
+                            if (result !is SearchResult.Success) return result
+                            val index = result.items.indexOfFirst { it?.id == itemId }
+                            if (index < 0) return result
+                            refreshed[itemId] = item
+                            return SearchResult.Success(result.items.toMutableList().apply { set(index, item) })
+                        }
+                        _state.update { state ->
+                            state.copy(
+                                combinedResults = replace(state.combinedResults),
+                                results = state.results.mapValues { replace(it.value) },
+                            )
+                        }
+                    }
+                    return
+                }
                 val position = position.value
                 val searchResult =
                     if (combinedMode) {
@@ -558,6 +919,8 @@ class SearchViewModel
                         }
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Timber.e(ex, "Error refreshing item %s", itemId)
                 if (!ex.isStaleSession()) showToast(context, "Error refreshing")
@@ -591,7 +954,8 @@ class SearchViewModel
         override fun sendReportFor(itemId: UUID) = serverReportService.sendMediaReportFor(itemId)
 
         fun onClickExcludeSearchableType(type: BaseItemKind) {
-            viewModelScope.launchIO {
+            val owner = profile
+            updateFilter { member ->
                 try {
                     val state = state.value
                     val updateSearch: Boolean
@@ -607,9 +971,10 @@ class SearchViewModel
                             }
                         }
                     Timber.v("newExcludes=%s", newExcludes)
-                    serverRepository.currentUser?.id?.let { userId ->
+                    member?.let { userId ->
                         keyValueService.save(userId, EXCLUDED_SEARCHABLE_TYPES_KEY, newExcludes)
                     }
+                    if (PerfFeatures.search && owner != serverRepository.searchProfile()) return@updateFilter
                     val searchableTypes = determineSearchableTypes(newExcludes)
                     _state.update {
                         it.copy(
@@ -618,7 +983,7 @@ class SearchViewModel
                         )
                     }
                     warmIndex(searchableTypes)
-                    if (updateSearch && currentQuery.isNotNullOrBlank()) {
+                    if ((updateSearch || PerfFeatures.search) && currentQuery.isNotNullOrBlank()) {
                         Timber.d("Need to update search")
                         search(currentQuery, combinedMode, true)
                     }
@@ -632,19 +997,23 @@ class SearchViewModel
         }
 
         fun onClickExcludeDiscover() {
-            viewModelScope.launchIO {
+            val owner = profile
+            updateFilter { member ->
                 try {
                     val newIncludeDiscover = state.value.discoverEnabled.not()
                     Timber.v("newIncludeDiscover=%s", newIncludeDiscover)
-                    serverRepository.currentUser?.id?.let { userId ->
+                    member?.let { userId ->
                         keyValueService.save(userId, INCLUDE_DISCOVER_KEY, newIncludeDiscover)
                     }
+                    if (PerfFeatures.search && owner != serverRepository.searchProfile()) return@updateFilter
                     _state.update {
                         it.copy(
                             discoverEnabled = newIncludeDiscover,
                         )
                     }
-                    if (newIncludeDiscover) {
+                    if (PerfFeatures.search) {
+                        updateDiscover()
+                    } else if (newIncludeDiscover) {
                         currentQuery?.takeIf { it.isNotNullOrBlank() }?.let { query ->
                             searchSeerr(query)
                         }
@@ -654,6 +1023,17 @@ class SearchViewModel
                 } catch (ex: Exception) {
                     Timber.e(ex, "Exception discover")
                     showToast(context, "An error occurred: ${ex.localizedMessage}")
+                }
+            }
+        }
+
+        private fun updateFilter(block: suspend (UUID?) -> Unit) {
+            val epoch = serverRepository.sessionEpoch.value
+            viewModelScope.launch {
+                filters.withLock {
+                    if (epoch != serverRepository.sessionEpoch.value) return@withLock
+                    if (PerfFeatures.search && profile != serverRepository.searchProfile()) return@withLock
+                    block(serverRepository.currentUser?.id)
                 }
             }
         }
@@ -675,6 +1055,7 @@ sealed interface SearchResult {
 
     data class Success(
         val items: List<BaseItem?>,
+        val awaitingIndex: Boolean = false,
     ) : SearchResult
 
     data class SuccessSeerr(
@@ -683,6 +1064,9 @@ sealed interface SearchResult {
 }
 
 data class SearchState(
+    val edit: Long = 0L,
+    val epoch: Long? = null,
+    val trace: Long? = null,
     val results: Map<BaseItemKind, SearchResult> = emptyMap(),
     val seerrResults: SearchResult = SearchResult.NoQuery,
     val combinedResults: SearchResult = SearchResult.NoQuery,
@@ -706,4 +1090,4 @@ private val allSearchableTypes =
         BaseItemKind.PHOTO_ALBUM,
     )
 
-private const val SEARCH_LIMIT = 50
+internal const val SEARCH_LIMIT = 50

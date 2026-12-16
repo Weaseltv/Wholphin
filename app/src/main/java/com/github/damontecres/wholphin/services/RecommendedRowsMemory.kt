@@ -1,7 +1,7 @@
 package com.github.damontecres.wholphin.services
 
 import com.github.damontecres.wholphin.util.HomeRowLoadingState
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -20,24 +20,86 @@ import javax.inject.Singleton
 class RecommendedRowsMemory
     @Inject
     constructor() {
-        /**
-         * @param rows the tab's rows, in order
-         * @param mainLibraryRows whether the library's own rows were cut down to Movies' and TV Shows' short list
-         */
+        // A partial page can contain a mixture of new answers, old fallback cards and pending rows.
+        // Only a successful fetch earns a stamp. Copying a page or focusing a card never renews it.
+        data class VerifiedRow(
+            val startedNanos: Long,
+            val changes: Long,
+            val serviceCode: String? = null,
+        ) {
+            fun isFresh(
+                now: Long,
+                mark: Long,
+            ) = changes == mark && now - startedNanos in 0 until REUSE_NANOS
+
+            // A rebuilt library would already bind the same snapshot and immediately
+            // refresh any expired row. Keep its view through that refresh instead.
+            fun canKeepView(
+                now: Long,
+                mark: Long,
+            ) = changes == mark && now - startedNanos in 0 until KEEP_VIEW_NANOS
+        }
+
         data class Page(
             val rows: List<HomeRowLoadingState>,
             val mainLibraryRows: Boolean,
-        )
+            val verified: Map<Int, VerifiedRow> = emptyMap(),
+        ) {
+            fun reusable(
+                index: Int,
+                now: Long,
+                changes: Long,
+                serviceCode: String? = null,
+            ): Boolean {
+                val stamp = verified[index] ?: return false
+                return rows.getOrNull(index) is HomeRowLoadingState.Success &&
+                    stamp.serviceCode == serviceCode && stamp.isFresh(now, changes)
+            }
+        }
 
-        private val pages = ConcurrentHashMap<String, Page>()
+        internal var nanoTime: () -> Long = System::nanoTime
+
+        private val pages =
+            com.google.common.cache.CacheBuilder
+                .newBuilder()
+                .maximumSize(6)
+                .expireAfterWrite(5, java.util.concurrent.TimeUnit.MINUTES)
+                .build<String, Page>()
+
+        private val selections =
+            com.google.common.cache.CacheBuilder
+                .newBuilder()
+                .maximumSize(6)
+                .expireAfterWrite(5, java.util.concurrent.TimeUnit.MINUTES)
+                .build<String, Pair<Int, UUID>>()
+
+        fun selection(key: String) = selections.getIfPresent(key)
+
+        fun rememberSelection(
+            key: String,
+            row: Int,
+            id: UUID,
+        ) {
+            selections.put(key, row to id)
+        }
 
         /** [key] names the server, the profile and the library */
-        fun get(key: String): Page? = pages[key]
+        fun get(key: String): Page? = pages.getIfPresent(key)
+
+        fun forget(key: String) {
+            pages.invalidate(key)
+            selections.invalidate(key)
+        }
 
         fun put(
             key: String,
             page: Page,
         ) {
-            pages[key] = page
+            pages.put(key, page)
+        }
+
+        companion object {
+            internal const val REUSE_NANOS = 30_000_000_000L
+            internal const val KEEP_VIEW_NANOS = 90_000_000_000L
         }
     }

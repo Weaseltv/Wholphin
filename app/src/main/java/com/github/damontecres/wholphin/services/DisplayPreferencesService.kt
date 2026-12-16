@@ -35,14 +35,19 @@ class DisplayPreferencesService
             userId: UUID,
             displayPreferencesId: String = DEFAULT_DISPLAY_PREF_ID,
             client: String = DEFAULT_CLIENT,
+            stillValid: () -> Boolean = { true },
             block: MutableMap<String, String?>.() -> Unit,
         ) {
             mutex.withLock {
+                // Background maintenance can outlive its session while queued or reading the document.
+                if (!stillValid()) return
                 val current = getDisplayPreferences(userId, displayPreferencesId, client)
+                if (!stillValid()) return
                 val customPrefs =
                     current.customPrefs.toMutableMap().apply {
                         block.invoke(this)
                     }
+                if (!stillValid()) return
                 api.displayPreferencesApi.updateDisplayPreferences(
                     displayPreferencesId = displayPreferencesId,
                     userId = userId,
@@ -54,6 +59,13 @@ class DisplayPreferencesService
 
         companion object {
             const val DEFAULT_DISPLAY_PREF_ID = "default"
-            val DEFAULT_CLIENT = if (BuildConfig.DEBUG) "Wholphin (Debug)" else "Wholphin"
+
+            // Optimized Alphas and fixture runs share their usual preference namespace.
+            val DEFAULT_CLIENT =
+                if (BuildConfig.BUILD_TYPE != "release") {
+                    "Wholphin (Debug)"
+                } else {
+                    "Wholphin"
+                }
         }
     }

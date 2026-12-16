@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.services
 
+import android.app.Application
 import android.content.ContentResolver
 import android.content.Context
 import androidx.tvprovider.media.tv.TvContractCompat
@@ -29,7 +30,7 @@ import java.util.UUID
 
 /** Kid profiles (plan 4.1): the Recently Added launcher channel is never written for a profile that is no longer current */
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [30])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [30])
 class TvProviderWorkerSessionTest {
     private val serverId = UUID.randomUUID()
     private val userId = UUID.randomUUID()

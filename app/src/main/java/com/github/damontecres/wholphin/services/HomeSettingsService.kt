@@ -128,6 +128,15 @@ class HomeSettingsService
          */
         val currentSettings = MutableStateFlow(HomePageResolvedSettings.EMPTY)
 
+        // Only Home consumes this prefix. Settings editors, the shell and saved copies need the full layout.
+        private val openingRows = MutableStateFlow<HomePageResolvedSettings?>(null)
+
+        internal val openingUpdates: Flow<HomePageResolvedSettings>
+            get() =
+                combine(settingsUpdates, openingRows) { settings, opening ->
+                    if (!isCurrent(settings) && opening != null && isCurrent(opening)) opening else settings
+                }
+
         /**
          * Kid content rules (PR #97 review round 1): whether [settings] belong to the session as it is now, read in
          * one snapshot (the epoch first, then the session it covers). A kid or unknown session only takes the kids
@@ -353,7 +362,9 @@ class HomeSettingsService
             // policy refresh writes it before the session changes, so a kid on either side means the kids Home.
             val epoch = serverRepository.sessionEpoch.value
             val session = serverRepository.current.value?.user
-            if (session == null || session.id != userId) {
+            if (session == null || session.id != userId ||
+                (user != null && (user.id != userId || user.serverId != session.serverId || user.rowId != session.rowId))
+            ) {
                 Timber.i("Home settings not loaded for a user who isn't signed in")
                 return
             }
@@ -364,9 +375,29 @@ class HomeSettingsService
                 return
             }
             if (BuildConfig.FLAVOR == "weaselfin") {
-                val home = StreamingCollections.withStreamingRow(fixedHome(userId))
-                publish(home.copy(owner = owner))
-                syncApprovedLayoutToServer(userId, home)
+                val trace = PerfTrace.token()
+                PerfTrace.stage("home_settings_start", trace)
+                val (home, toSave) = fixedHome(owner, trace)
+                if (!isCurrent(owner)) return
+
+                fun publishHome() {
+                    PerfTrace.stage("home_settings_ready", trace)
+                    publish(home.copy(owner = owner))
+                    openingRows.update { if (it?.owner == owner) null else it }
+                }
+                if (PerfFeatures.home) publishHome()
+                // Persist the resolved layout only after Home can start using it.
+                if (toSave != null) {
+                    try {
+                        saveToLocal(userId, toSave)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Unable to save the fixed Home")
+                    }
+                }
+                if (!PerfFeatures.home) publishHome()
+                if (isCurrent(owner)) syncApprovedLayoutToServer(userId, home)
                 return
             }
             Timber.v("Getting setting for %s", userId)
@@ -423,7 +454,11 @@ class HomeSettingsService
          * Services), except for the Movies and TV Shows library ids in its Recently Added rows, so Home doesn't wait on
          * the server for them. The fixed layout is saved on the device for that.
          */
-        private suspend fun fixedHome(userId: UUID): HomePageResolvedSettings {
+        private suspend fun fixedHome(
+            owner: HomeSettingsOwner,
+            trace: Long?,
+        ): Pair<HomePageResolvedSettings, HomePageSettings?> {
+            val userId = owner.userId
             val saved =
                 try {
                     loadFromLocal(userId)
@@ -433,6 +468,7 @@ class HomeSettingsService
                     Timber.w(ex, "Error loading local settings")
                     null
                 }
+            PerfTrace.stage("home_layout_read", trace)
             val savedRecent =
                 saved
                     ?.rows
@@ -442,6 +478,18 @@ class HomeSettingsService
                     .distinctBy { it.collectionType }
                     .map { it.copy(viewOptions = HomeRowViewOptions()) }
             val haveAll = WeaselHomeRows.RecentlyAddedKinds.all { kind -> savedRecent.any { it.collectionType == kind } }
+            if (!haveAll) {
+                PerfTrace.stage("home_layout_libraries_needed", trace)
+                if (PerfFeatures.home && isCurrent(owner)) {
+                    // Neither of the first two rows depends on a library. Build them from the same fixed layout
+                    // as the final page, so a first sign-in can start showing real titles during the views query.
+                    val first =
+                        fixedConfigs(emptyList(), emptyList())
+                            .takeWhile { it is HomeRowConfig.ContinueWatchingCombined || StreamingCollections.isStreamingRow(it) }
+                            .mapIndexed { index, config -> resolve(index, config) }
+                    openingRows.value = HomePageResolvedSettings(first, owner, awaitingLibraries = true)
+                }
+            }
             val libraries =
                 if (haveAll) {
                     emptyList()
@@ -455,22 +503,24 @@ class HomeSettingsService
                         emptyList()
                     }
                 }
-            val configs =
-                WeaselHomeRows.arrange(savedRecent, libraries).map { config ->
-                    config.updateViewOptions(
-                        ApprovedHomeLayout.upgrade(config.viewOptions, 0, StreamingCollections.isStreamingRow(config)),
-                    )
+            val configs = fixedConfigs(savedRecent, libraries)
+            val toSave =
+                if ((haveAll || libraries.isNotEmpty()) && saved?.rows != configs) {
+                    HomePageSettings(configs, SUPPORTED_HOME_PAGE_SETTINGS_VERSION)
+                } else {
+                    null
                 }
-            if ((haveAll || libraries.isNotEmpty()) && saved?.rows != configs) {
-                try {
-                    saveToLocal(userId, HomePageSettings(configs, SUPPORTED_HOME_PAGE_SETTINGS_VERSION))
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.w(ex, "Unable to save the fixed Home")
-                }
-            }
-            return HomePageResolvedSettings(configs.mapIndexed { index, config -> resolve(index, config) })
+            val resolved = HomePageResolvedSettings(configs.mapIndexed { index, config -> resolve(index, config) })
+            return StreamingCollections.withStreamingRow(resolved) to toSave
+        }
+
+        private fun fixedConfigs(
+            savedRecent: List<HomeRowConfig>,
+            libraries: List<Library>,
+        ) = WeaselHomeRows.arrange(savedRecent, libraries).map { config ->
+            config.updateViewOptions(
+                ApprovedHomeLayout.upgrade(config.viewOptions, 0, StreamingCollections.isStreamingRow(config)),
+            )
         }
 
         /**
@@ -1238,6 +1288,7 @@ class HomeSettingsService
             limit: Int = prefs.maxItemsPerRow,
             isRefresh: Boolean,
             usePaging: Boolean = false,
+            deferLabels: Boolean = false,
         ): HomeRowLoadingState =
             when (row) {
                 is HomeRowConfig.ContinueWatching -> {
@@ -1251,7 +1302,7 @@ class HomeSettingsService
 
                     Success(
                         title = ResStringProvider(R.string.continue_watching),
-                        items = resolveItemLibraries(resume, userDto.id, libraries),
+                        items = if (deferLabels) resume else resolveItemLibraries(resume, userDto.id, libraries),
                         viewOptions = row.viewOptions,
                         rowType = row,
                         showViewMore = resume.size >= limit,
@@ -1282,6 +1333,7 @@ class HomeSettingsService
                     // Resume and Next Up at once (owner, 2026-10-23: Resume takes seconds, Next Up a moment)
                     val (resume, nextUp) =
                         coroutineScope {
+                            val removals = async { latestNextUpService.getRemovedFromNextUp(userDto.id) }
                             val resume =
                                 async {
                                     latestNextUpService.getResume(
@@ -1289,6 +1341,7 @@ class HomeSettingsService
                                         limit,
                                         true,
                                         row.viewOptions.useSeries,
+                                        removals,
                                     )
                                 }
                             val nextUp =
@@ -1300,6 +1353,7 @@ class HomeSettingsService
                                         false,
                                         prefs.maxDaysNextUp,
                                         row.viewOptions.useSeries,
+                                        removals,
                                     )
                                 }
                             resume.await() to nextUp.await()
@@ -1308,7 +1362,14 @@ class HomeSettingsService
 
                     Success(
                         title = ResStringProvider(R.string.continue_watching),
-                        items = resolveItemLibraries(combined.take(limit), userDto.id, libraries),
+                        items =
+                            if (deferLabels) {
+                                combined.take(
+                                    limit,
+                                )
+                            } else {
+                                resolveItemLibraries(combined.take(limit), userDto.id, libraries)
+                            },
                         viewOptions = row.viewOptions,
                         rowType = row,
                         showViewMore = combined.size >= limit,
@@ -1912,6 +1973,8 @@ data class HomePageResolvedSettings(
     val rows: List<HomeRowConfigDisplay>,
     /** Whose session these were made for ([HomeSettingsService.isCurrent]); null for edits in Home settings */
     val owner: HomeSettingsOwner? = null,
+    /** A first-run Home can render the leading rows while Recently Added resolves the user's library IDs. */
+    val awaitingLibraries: Boolean = false,
 ) {
     companion object {
         val EMPTY = HomePageResolvedSettings(listOf())

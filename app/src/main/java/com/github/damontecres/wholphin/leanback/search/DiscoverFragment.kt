@@ -34,7 +34,7 @@ import kotlinx.coroutines.isActive
  * ACTIVITY tab (owner design 2026-11-03); under it the search bar (voice button and field), then the request queue,
  * or the search results while a search runs (a Retry button under the bar when the search failed).
  *
- * Kept from the old page: typing searches Seerr after 400 ms (2 characters at least), the keyboard's Search action and
+ * Kept from the old page: typing searches Seerr after 300 ms (2 characters at least), the keyboard's Search action and
  * voice search at once; a submitted search moves focus to the results when they arrive (or back to the field when
  * there are none); first focus is the voice button (the field when it is hidden); scrolling the results past their
  * first row hides the tab row, and the search bar then stops short of the clock; BACK on the field stops editing, then
@@ -50,6 +50,9 @@ class DiscoverFragment : DestinationFragment() {
     private var query = ""
     private var position = -1
     private var pendingFocusQuery: String? = null
+    private var ignoreSubmitRelease = false
+    private var focusRequest = 0L
+    private var renderedResult: SearchResult = SearchResult.NoQuery
     private var showHeader = true
     private var voiceButtonVisible = true
     private var showClock = true
@@ -134,12 +137,10 @@ class DiscoverFragment : DestinationFragment() {
         field = SearchFieldController(box)
         field.setText(query)
         field.onUserQuery = { text ->
-            pendingFocusQuery = null
+            cancelPendingFocus()
             setQuery(text, fromUser = true)
         }
         field.onSubmit = { triggerImmediateSearch(query) }
-        // A submitted search waiting for its results keeps OK from starting to edit again
-        field.canActivate = { pendingFocusQuery == null }
         root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         retry =
@@ -217,7 +218,8 @@ class DiscoverFragment : DestinationFragment() {
             }
         searchViewModel.seerrResults.collectWhileStarted { result ->
             render(result)
-            onResults(result)
+            renderedResult = result
+            focusSubmittedResult()
         }
         val requests = requestsViewModel.requests
         combine(requests.state, requests.progress.state, requestsViewModel.actionError) { state, progress, error ->
@@ -244,17 +246,25 @@ class DiscoverFragment : DestinationFragment() {
     }
 
     override fun onPause() {
+        searchViewModel.leavePage()
+        cancelPendingFocus()
         voice.stop()
         super.onPause()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (hidden) voice.stop()
+        if (hidden) {
+            searchViewModel.leavePage()
+            cancelPendingFocus()
+            voice.stop()
+        }
         updateQueueVisible()
     }
 
     override fun onDestroyView() {
+        cancelPendingFocus()
+        renderedResult = SearchResult.NoQuery
         endPaddingAnimator?.cancel()
         voice.release()
         if (queueVisibleReported) {
@@ -281,7 +291,15 @@ class DiscoverFragment : DestinationFragment() {
         }
     }
 
-    override fun onPreviewKeyEvent(event: KeyEvent): Boolean = field.handleKey(event)
+    override fun onPreviewKeyEvent(event: KeyEvent): Boolean {
+        // Even a synchronous result can leave focus here until Leanback lays out the new cards.
+        val fresh = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+        if (fresh) ignoreSubmitRelease = false
+        if (!fresh && (ignoreSubmitRelease || pendingFocusQuery != null)) return false
+        if (!field.handleKey(event)) return false
+        cancelPendingFocus()
+        return true
+    }
 
     override fun onBackPressed(): Boolean {
         if (field.handleBack()) return true
@@ -305,23 +323,40 @@ class DiscoverFragment : DestinationFragment() {
     }
 
     private fun triggerImmediateSearch(searchQuery: String) {
+        ignoreSubmitRelease = true
         field.setActive(false)
+        cancelPendingFocus()
         pendingFocusQuery = searchQuery.trim().takeIf { it.isNotEmpty() }
         // Start each submitted search on the first poster
         results.startOver()
         searchViewModel.search(searchQuery, immediate = true)
+        // An already displayed success causes no new StateFlow emission.
+        focusSubmittedResult()
     }
 
-    /** The old `LaunchedEffect(pendingFocusQuery, seerrResults)` */
-    private fun onResults(result: SearchResult) {
+    private fun cancelPendingFocus() {
+        pendingFocusQuery = null
+        focusRequest++
+    }
+
+    private fun focusSubmittedResult() {
         val submitted = pendingFocusQuery ?: return
-        if (submitted != searchViewModel.currentQuery) return
+        val result = renderedResult
+        if (result === SearchResult.NoQuery && searchViewModel.seerrResults.value === result) {
+            cancelPendingFocus()
+            return
+        }
+        if (submitted != searchViewModel.currentQuery || result !== searchViewModel.seerrResults.value) return
+        if (result !is SearchResult.SuccessSeerr && result !is SearchResult.Error) return
+        pendingFocusQuery = null
+        if (!isTopScreen) return
         if (result is SearchResult.SuccessSeerr && result.items.isNotEmpty()) {
-            pendingFocusQuery = null
-            if (isTopScreen) results.focusFirst()
-        } else if (result is SearchResult.Error || result is SearchResult.SuccessSeerr) {
-            pendingFocusQuery = null
-            if (isTopScreen) field.box.editText.requestFocus()
+            val request = focusRequest
+            results.focusFirst {
+                request == focusRequest && isTopScreen && result === searchViewModel.seerrResults.value
+            }
+        } else {
+            field.box.editText.requestFocus()
         }
     }
 
@@ -382,6 +417,7 @@ class DiscoverFragment : DestinationFragment() {
         val visible = queueBox.visibility == View.VISIBLE && !isHidden && started
         if (visible != queueVisibleReported) {
             queueVisibleReported = visible
+            queue.setQueueVisible(visible)
             requestsViewModel.requests.setVisible(visible)
         }
     }

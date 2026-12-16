@@ -82,14 +82,13 @@ class HomeHeaderView(
     private val eyebrow = AppCompatTextView(context)
     private val titleOrLogo = TitleOrLogoView(context)
     private val titleBox = MaxHeightFrame(context)
-    private val compactTitle = AppCompatTextView(context)
-    private val compactTitleRow = LinearLayout(context)
+    private val compactTitle by lazy(LazyThreadSafetyMode.NONE) { AppCompatTextView(context) }
     private val details = FractionLinearLayout(context, if (neon) .92f else .6f)
     private val subtitle = AppCompatTextView(context)
     private val quickDetails = QuickDetailsView(context)
     private val overview = AppCompatTextView(context)
     private val overviewSpacer = View(context)
-    private val streaming = StreamingProviderHeaderView(context)
+    private var streaming: StreamingProviderHeaderView? = null
 
     init {
         clipChildren = false
@@ -100,17 +99,12 @@ class HomeHeaderView(
         standard.orientation = LinearLayout.VERTICAL
         standard.clipChildren = false
         addView(standard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(streaming, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        streaming.visibility = GONE
 
         eyebrow.maxLines = 1
         eyebrow.ellipsize = TextUtils.TruncateAt.END
         subtitle.maxLines = 1
         subtitle.ellipsize = TextUtils.TruncateAt.END
         overview.ellipsize = TextUtils.TruncateAt.END
-        compactTitle.maxLines = 1
-        compactTitle.ellipsize = TextUtils.TruncateAt.END
-
         if (compactDetails) {
             buildCompact()
         } else {
@@ -159,6 +153,9 @@ class HomeHeaderView(
     /** The compact header (`compactDetails`): eyebrow, one row of title (or a 160 × 28dp logo) and episode name, details, one line of overview */
     private fun buildCompact() {
         val gap = context.dp(2)
+        val compactTitleRow = LinearLayout(context)
+        compactTitle.maxLines = 1
+        compactTitle.ellipsize = TextUtils.TruncateAt.END
         standard.addView(eyebrow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         compactTitleRow.orientation = LinearLayout.HORIZONTAL
         compactTitleRow.gravity = Gravity.CENTER_VERTICAL
@@ -205,11 +202,16 @@ class HomeHeaderView(
         shownItem = item
         if (neon && item != null && StreamingCollections.isStreamingCollection(item.data)) {
             standard.visibility = GONE
-            streaming.visibility = VISIBLE
-            streaming.bind(item, displayToggles, pageStyle.sectionAccent)
+            val provider =
+                streaming ?: StreamingProviderHeaderView(context).also {
+                    streaming = it
+                    addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                }
+            provider.visibility = VISIBLE
+            provider.bind(item, displayToggles, pageStyle.sectionAccent)
             return
         }
-        streaming.visibility = GONE
+        streaming?.visibility = GONE
         standard.visibility = VISIBLE
         val palette = AppTheme.palette
         val isEpisode = item?.type == BaseItemKind.EPISODE

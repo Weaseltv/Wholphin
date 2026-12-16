@@ -88,11 +88,28 @@ class JustWatchRowService
             userId: UUID,
             code: String,
             list: StreamingQuickList,
-        ): List<UUID>? =
-            lists(userId, STREAMING_PREFS_ID)
-                .await()["service_${list.name.lowercase()}_$code"]
-                ?.split(',')
-                ?.mapNotNull { it.toUUIDOrNull() }
+        ): List<UUID>? = serviceRanking(userId, code, list)?.ids
+
+        internal class ServiceRanking(
+            val ids: List<UUID>,
+            val current: () -> Boolean,
+        )
+
+        /** A button may reuse the ranking only for the lifetime of this exact preferences read. */
+        internal suspend fun serviceRanking(
+            userId: UUID,
+            code: String,
+            list: StreamingQuickList,
+        ): ServiceRanking? {
+            val key = userId to STREAMING_PREFS_ID
+            val response = lists(userId, STREAMING_PREFS_ID)
+            val saved = response.await()["service_${list.name.lowercase()}_$code"] ?: return null
+            return ServiceRanking(saved.split(',').mapNotNull { it.toUUIDOrNull() }) {
+                val entry = lists[key]
+                entry != null && entry.second === response &&
+                    System.currentTimeMillis() - entry.first in 0 until REUSE_FOR.inWholeMilliseconds
+            }
+        }
 
         private suspend fun ranked(
             userId: UUID,
@@ -131,7 +148,7 @@ class JustWatchRowService
                 .compute(userId to prefsId) { _, current ->
                     // A failed read counts as cancelled, so it's tried again
                     current?.takeIf { (readAt, saved) ->
-                        System.currentTimeMillis() - readAt < REUSE_FOR.inWholeMilliseconds && !saved.isCancelled
+                        System.currentTimeMillis() - readAt in 0 until REUSE_FOR.inWholeMilliseconds && !saved.isCancelled
                     } ?: (
                         System.currentTimeMillis() to
                             scope.async {

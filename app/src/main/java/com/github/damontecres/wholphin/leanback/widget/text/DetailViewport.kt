@@ -179,8 +179,8 @@ fun View.reportDetailActionHeight() {
 
 /**
  * A detail page's root (`DetailPageViewport`): on the WeaselTV theme it provides a [DetailViewport] to the views
- * inside and keeps the page invisible until the header knows the first row and action bar sizes (or 300 ms pass),
- * then fixes the header's size and fades the page in over 100 ms, so nothing shifts as it appears. Other themes show
+ * inside and keeps the page invisible until the header knows the first row and action bar sizes (or 100 ms pass),
+ * then fixes the header's size and fades the page in over 80 ms, so nothing shifts as it appears. Other themes show
  * the page at once and provide no viewport.
  */
 class DetailPageLayout(
@@ -243,7 +243,7 @@ class DetailPageLayout(
             viewport?.lock()
             NavTiming.mark("page revealed", once = true)
             ValueAnimator.ofFloat(alpha, 1f).apply {
-                duration = 100
+                duration = 80
                 addUpdateListener { alpha = it.animatedValue as Float }
                 start()
             }
@@ -257,7 +257,7 @@ class DetailPageLayout(
 
     companion object {
         /** How long a page waits for its first row and action bar to be measured before showing */
-        const val HEADER_MEASURE_TIMEOUT_MS = 300L
+        const val HEADER_MEASURE_TIMEOUT_MS = 100L
     }
 }
 

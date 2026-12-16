@@ -197,11 +197,22 @@ class SeriesViewModel
                 // Step 5: and without the half-second pause meant for moving across cards
                 viewModelScope.launchIO { backdropService.submit(series, pauseFirst = false) }
 
+                if (!kidPage) {
+                    _state.update { it.copy(series = DataLoadingState.Success(series)) }
+                }
                 val (seasonsDeferred, episodeListDeferred) = early ?: startSeasonsAndEpisodes()
                 val (seasons, episodes) =
                     try {
                         val seasons = seasonsDeferred.await()
-                        val episodes = episodeListDeferred.await()
+                        val episodes =
+                            try {
+                                episodeListDeferred.await()
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                if (kidPage) throw ex
+                                EpisodeList.Error(ex)
+                            }
                         seasons to episodes
                     } catch (ex: CancellationException) {
                         throw ex
@@ -313,7 +324,7 @@ class SeriesViewModel
             state.value.series.successValue?.let { item ->
                 // Back from watching, the next episode has moved on; not on the first display, which [open] covers
                 kidSeriesPlay?.resumed()
-                viewModelScope.launchDefault { backdropService.submit(item) }
+                viewModelScope.launchDefault { backdropService.submit(item, pauseFirst = false) }
                 viewModelScope.launchDefault {
                     themeSongPlayer.playThemeFor(seriesId)
                 }

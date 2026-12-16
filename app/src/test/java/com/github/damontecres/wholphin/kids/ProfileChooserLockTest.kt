@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.kids
 
+import android.app.Application
 import android.content.Intent
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.CurrentUser
@@ -46,7 +47,7 @@ import java.util.UUID
 /** "Always return to the profile chooser" (plan 4.5): Play On lock, exempt returns, held deep links */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [30])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [30])
 class ProfileChooserLockTest {
     private val serverRepository = mockk<ServerRepository>()
     private val serverDao = mockk<JellyfinServerDao>()

@@ -76,7 +76,15 @@ class FilterOptionCache
             parentId: UUID?,
             filterOption: FilterBy<*, *>,
         ): List<FilterValueOption> {
-            val cacheKey = FilterOptionCacheKey(serverRepository.currentUser?.id, parentId, filterOption)
+            if (filterOption == DecadeFilter) {
+                return getFilterOptionValues(parentId, YearFilter)
+                    .mapNotNull { (it.value as? Int)?.let { year -> year / 10 * 10 } }
+                    .distinct()
+                    .sorted()
+                    .map { FilterValueOption("$it's", it) }
+            }
+            val cacheKey =
+                FilterOptionCacheKey(serverRepository.currentUser?.id, parentId, filterOption, serverRepository.sessionEpoch.value)
             return try {
                 cache
                     .getOrPut(cacheKey) { (userId, parentId, filterOption) ->
@@ -268,5 +276,6 @@ class FilterOptionCache
             val userId: UUID?,
             val parentId: UUID?,
             val filterOption: FilterBy<*, *>,
+            val epoch: Long,
         )
     }

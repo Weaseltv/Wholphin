@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.services
 
 import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnectException
+import com.github.damontecres.wholphin.api.seerr.infrastructure.ClientError
 import com.github.damontecres.wholphin.api.seerr.infrastructure.ClientException
 import org.junit.Assert
 import org.junit.Test
@@ -36,32 +37,50 @@ class SeerrReconnectPolicyTest {
     }
 
     @Test
-    fun `first attempt is always allowed`() {
-        Assert.assertTrue(SeerrReconnectPolicy.mayRetry(null, true, now))
+    fun `first attempt is allowed and a backwards clock cannot block forever`() {
+        Assert.assertTrue(SeerrReconnectPolicy.mayRetry(0, now))
+        Assert.assertTrue(SeerrReconnectPolicy.mayRetry(now + SeerrReconnectPolicy.MAX_COOLDOWN_MS + 1, now))
     }
 
     @Test
-    fun `a refusal is not retried inside the cooldown`() {
-        Assert.assertFalse(SeerrReconnectPolicy.mayRetry(now - 1000L, true, now))
-        Assert.assertTrue(
-            SeerrReconnectPolicy.mayRetry(
-                now - SeerrReconnectPolicy.REFUSAL_COOLDOWN_MS,
-                true,
-                now,
-            ),
-        )
+    fun `deadlines survive a cold start and expire at the boundary`() {
+        for ((failure, delay) in listOf(
+            SeerrQuickConnectException("no", 403) to SeerrReconnectPolicy.REFUSAL_COOLDOWN_MS,
+            ClientException("no", 401) to SeerrReconnectPolicy.REFUSAL_COOLDOWN_MS,
+            SeerrQuickConnectException("busy", 429) to SeerrReconnectPolicy.THROTTLE_COOLDOWN_MS,
+            SeerrQuickConnectException("offline") to SeerrReconnectPolicy.FAILURE_COOLDOWN_MS,
+        )) {
+            val saved = SeerrReconnectPolicy.retryAt(failure, now)
+            Assert.assertEquals(now + delay, saved)
+            Assert.assertFalse(SeerrReconnectPolicy.mayRetry(saved, now + delay - 1))
+            Assert.assertTrue(SeerrReconnectPolicy.mayRetry(saved, now + delay))
+        }
     }
 
     @Test
-    fun `an outage is retried after a short gap`() {
-        Assert.assertFalse(SeerrReconnectPolicy.mayRetry(now - 1000L, false, now))
-        Assert.assertTrue(
-            SeerrReconnectPolicy.mayRetry(
-                now - SeerrReconnectPolicy.FAILURE_COOLDOWN_MS,
-                false,
-                now,
-            ),
+    fun `throttle pauses all profiles for bounded retry after seconds`() {
+        val throttled = SeerrQuickConnectException("busy", 429, "300")
+        Assert.assertTrue(SeerrReconnectPolicy.isThrottled(throttled))
+        Assert.assertFalse(SeerrReconnectPolicy.isRefusal(throttled))
+        Assert.assertEquals(now + 300_000L, SeerrReconnectPolicy.retryAt(throttled, now))
+        Assert.assertEquals(
+            now + SeerrReconnectPolicy.MAX_COOLDOWN_MS,
+            SeerrReconnectPolicy.retryAt(SeerrQuickConnectException("busy", 429, Long.MAX_VALUE.toString()), now),
         )
+        for (value in listOf("bad", "-1", "0", "Sun, 06 Nov 1994 08:49:37 GMT")) {
+            Assert.assertEquals(
+                now + SeerrReconnectPolicy.THROTTLE_COOLDOWN_MS,
+                SeerrReconnectPolicy.retryAt(SeerrQuickConnectException("busy", 429, value), now),
+            )
+        }
+    }
+
+    @Test
+    fun `generated api errors use case insensitive HTTP date headers`() {
+        val headers = mapOf("retry-after" to listOf("Tue, 14 Nov 2023 22:18:20 GMT"))
+        val failure = ClientException("busy", 429, ClientError<Unit>(statusCode = 429, headers = headers))
+        Assert.assertTrue(SeerrReconnectPolicy.isThrottled(failure))
+        Assert.assertEquals(now + 300_000L, SeerrReconnectPolicy.retryAt(failure, now))
     }
 
     @Test

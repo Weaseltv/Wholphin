@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.doOnPreDraw
 import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -41,6 +42,7 @@ import com.github.damontecres.wholphin.leanback.theme.withAlpha
 import com.github.damontecres.wholphin.leanback.widget.control.ListLeading
 import com.github.damontecres.wholphin.leanback.widget.dialog.MenuDialog
 import com.github.damontecres.wholphin.leanback.widget.dialog.MenuItem
+import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.RequestProgressState
 import com.github.damontecres.wholphin.services.RequestStatusItem
 import com.github.damontecres.wholphin.services.RequestsState
@@ -182,6 +184,21 @@ internal class RequestsQueueView(
     private var cancelled: Pair<Int, Int>? = null
     private var menu: MenuDialog? = null
     private var warmJob: Job? = null
+    private var warmKey: Any? = null
+    private var visibleQueue = false
+
+    fun setQueueVisible(visible: Boolean) {
+        if (visibleQueue == visible) return
+        visibleQueue = visible
+        if (visible) {
+            clock = Instant.now()
+            render()
+        } else {
+            warmJob?.cancel()
+            warmKey = null
+        }
+    }
+
     private var owner: LifecycleOwner? = null
 
     init {
@@ -237,10 +254,11 @@ internal class RequestsQueueView(
     private fun formatAiringTime(instant: Instant): String = timeFormat.format(java.util.Date.from(instant))
 
     private fun render() {
+        if (!visibleQueue) return
         val state = requestsState
         val progress = progressState
         val computed =
-            state.items.map { row ->
+            state.items.ifEmpty { state.preview }.map { row ->
                 val live = row.liveProgress(progress)
                 activityRow(row, live, live != null && (live.stale || progress?.transportStale == true), clock, ::formatAiringTime)
             }
@@ -285,6 +303,12 @@ internal class RequestsQueueView(
             }
         }
         adapter.submit(ordered)
+        if (ordered.isNotEmpty() || empty.visibility == VISIBLE) {
+            val trip = NavTiming.current()
+            doOnPreDraw {
+                if (isShown && (table.isShown || empty.isShown)) NavTiming.mark("requests entry", trip, once = true)
+            }
+        }
         val order = ordered.map { it.row.request.id }
         if (order != oldOrder || scopeChanged) onOrderChanged(order)
         warmRows()
@@ -339,6 +363,7 @@ internal class RequestsQueueView(
 
     /** Warm only the viewport neighbours and the leading rows, never all history (metadata and posters) */
     private fun warmRows() {
+        if (!visibleQueue) return
         val lifecycleOwner = owner ?: return
         val lm = list.layoutManager as LinearLayoutManager
         val first = lm.findFirstVisibleItemPosition()
@@ -352,6 +377,9 @@ internal class RequestsQueueView(
             }
         }
         val warm = rows.filter { it.row.request.id in wanted }.take(8)
+        val key = scope to warm.map { it.row.request.id to it.row.item?.posterUrl }
+        if (key == warmKey) return
+        warmKey = key
         warmJob?.cancel()
         warmJob =
             lifecycleOwner.lifecycleScope.launch {
@@ -527,22 +555,15 @@ internal class RequestsQueueView(
             val old = items
             items = newItems
             if (old.map { it.row.request.id } == newItems.map { it.row.request.id }) {
-                newItems.indices.forEach { if (old[it] != newItems[it] || headingChanged(old, newItems, it)) notifyItemChanged(it) }
+                val before = old.groupingBy { it.section }.eachCount()
+                val after = newItems.groupingBy { it.section }.eachCount()
+                newItems.forEachIndexed { i, item ->
+                    if (old[i] != item || before[item.section] != after[item.section]) notifyItemChanged(i)
+                }
             } else {
                 notifyDataSetChanged()
             }
         }
-
-        private fun headingChanged(
-            old: List<ActivityRow>,
-            new: List<ActivityRow>,
-            index: Int,
-        ): Boolean = sectionCount(old, old[index].section) != sectionCount(new, new[index].section)
-
-        private fun sectionCount(
-            list: List<ActivityRow>,
-            section: ActivitySection,
-        ) = list.count { it.section == section }
 
         override fun getItemCount(): Int = items.size
 

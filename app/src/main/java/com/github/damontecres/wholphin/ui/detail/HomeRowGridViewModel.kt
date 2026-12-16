@@ -20,6 +20,7 @@ import com.github.damontecres.wholphin.services.ThemeSongPlayer
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.ui.components.ContextMenuProvider
+import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -38,6 +39,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -86,7 +88,16 @@ class HomeRowGridViewModel
             ): HomeRowGridViewModel
         }
 
-        private val _state = MutableStateFlow(HomeRowGridState())
+        private val opening =
+            (navigationManager.backStack.lastOrNull() as? Destination.MoreHomeRow)
+                ?.takeIf { it.config == rowConfig }
+        private val initialRow =
+            opening
+                ?.openingRow
+                ?.takeIf {
+                    it.first == serverRepository.sessionEpoch.value && !isKidOrUnknown(serverRepository.currentUser)
+                }?.second
+        private val _state = MutableStateFlow(initialRow?.let { HomeRowGridState(it, true) } ?: HomeRowGridState())
 
         /** Recently Added TV Shows' page: its Season and Series cards' badges as in the row (owner 2026-12-09) */
         private val showsRow = RecentlyAddedShows.isShowsRow(rowConfig)
@@ -125,6 +136,15 @@ class HomeRowGridViewModel
                 }
         }
 
+        private val expand = Channel<Unit>(Channel.CONFLATED)
+        private val combined = rowConfig is HomeRowConfig.RecentlyAddedCombined || rowConfig is HomeRowConfig.ContinueWatchingCombined
+
+        fun onPosition(index: Int) {
+            if (!combined || state.value.opening) return
+            val row = state.value.loading as? HomeRowLoadingState.Success ?: return
+            if (index >= row.items.size - 20) expand.trySend(Unit)
+        }
+
         init {
             viewModelScope.launchDefault {
                 when (rowConfig) {
@@ -151,28 +171,70 @@ class HomeRowGridViewModel
                     val preferences = userPreferencesService.getCurrent()
                     val prefs = preferences.appPreferences.homePagePreferences
                     serverRepository.currentUserDto?.let { userDto ->
-                        val libraries =
-                            navDrawerService.getAllUserLibraries(userDto.id)
-                        val result =
-                            homeSettingsService.fetchDataForRow(
-                                row = rowConfig,
-                                scope = viewModelScope,
-                                prefs = prefs,
-                                userDto = userDto,
-                                libraries = libraries,
-                                isRefresh = true,
-                                limit = 1_000, // TODO
-                                usePaging = true,
-                            )
-                        Timber.v(
-                            "Got %s items for %s",
-                            (result as? HomeRowLoadingState.Success)?.items?.size,
-                            rowConfig,
-                        )
-                        _state.update { it.copy(loading = result) }
+                        val epoch = serverRepository.sessionEpoch.value
+                        val from = opening?.initialPosition ?: 0
+                        // Latest and combined Next Up do not support stable offsets. Grow the globally sorted
+                        // prefix as the viewer reaches it, keeping the current grid usable during expansion.
+                        var limit = if (combined) (from + 36).coerceIn(60, 1000) else 1000
+                        val libraries = if (combined) emptyList() else navDrawerService.getAllUserLibraries(userDto.id)
+                        var labels: Job? = null
+                        while (epoch == serverRepository.sessionEpoch.value) {
+                            val result =
+                                homeSettingsService.fetchDataForRow(
+                                    row = rowConfig,
+                                    scope = viewModelScope,
+                                    prefs = prefs,
+                                    userDto = userDto,
+                                    libraries = libraries,
+                                    isRefresh = true,
+                                    limit = limit,
+                                    usePaging = true,
+                                    deferLabels = combined,
+                                )
+                            if (epoch != serverRepository.sessionEpoch.value) return@launchDefault
+                            val previous = (_state.value.loading as? HomeRowLoadingState.Success)?.items
+                            if (combined && previous != null && !_state.value.opening &&
+                                (result !is HomeRowLoadingState.Success || result.items.size < previous.size)
+                            ) {
+                                break
+                            }
+                            _state.update { it.copy(loading = result, opening = false) }
+                            if (rowConfig is HomeRowConfig.ContinueWatchingCombined && result is HomeRowLoadingState.Success) {
+                                labels?.cancel()
+                                labels =
+                                    launch(WholphinDispatchers.IO) {
+                                        try {
+                                            val available = navDrawerService.getAllUserLibraries(userDto.id)
+                                            val cards =
+                                                homeSettingsService.resolveItemLibraries(
+                                                    result.items.filterNotNull(),
+                                                    userDto.id,
+                                                    available,
+                                                )
+                                            _state.update {
+                                                if (it.loading !== result || epoch != serverRepository.sessionEpoch.value) {
+                                                    it
+                                                } else {
+                                                    it.copy(loading = result.copy(items = cards))
+                                                }
+                                            }
+                                        } catch (ex: CancellationException) {
+                                            throw ex
+                                        } catch (ex: Exception) {
+                                            Timber.w(ex, "More library labels unavailable")
+                                        }
+                                    }
+                            }
+                            if (!combined || limit == 1000 || result !is HomeRowLoadingState.Success || result.items.size < limit) break
+                            expand.receive()
+                            limit = (limit * 2).coerceAtMost(1000)
+                        }
                     }
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error fetching: %s", rowConfig)
+                    if (_state.value.loading is HomeRowLoadingState.Success) return@launchDefault
                     _state.update {
                         it.copy(
                             loading =
@@ -275,4 +337,5 @@ private const val MAX_COUNTED = 48
 
 data class HomeRowGridState(
     val loading: HomeRowLoadingState = HomeRowLoadingState.Pending(StringStringProvider("")),
+    val opening: Boolean = false,
 )

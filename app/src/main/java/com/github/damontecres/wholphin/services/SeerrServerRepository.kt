@@ -18,6 +18,7 @@ import com.github.damontecres.wholphin.kids.KidSessionGate
 import com.github.damontecres.wholphin.services.hilt.StandardOkHttpClient
 import com.github.damontecres.wholphin.ui.setup.seerr.createSeerrApiUrl
 import com.github.damontecres.wholphin.util.LoadingState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +51,7 @@ class SeerrServerRepository
         private val serverRepository: ServerRepository,
         @param:StandardOkHttpClient private val okHttpClient: OkHttpClient,
         private val kidSessionGate: Provider<KidSessionGate>,
+        private val signInCooldown: SeerrSignInCooldown,
     ) {
         private val _connection =
             MutableStateFlow<SeerrConnectionStatus>(SeerrConnectionStatus.NotConfigured)
@@ -212,94 +214,76 @@ class SeerrServerRepository
             }
         }
 
-        // WeaselFin: one sign-in attempt at a time, and a record of how the last one
-        // for this Jellyfin user ended, so reconnects obey SeerrReconnectPolicy.
         private val connectMutex = Mutex()
-        private var lastAttemptUserRowId: Int? = null
-        private var lastAttemptAt: Long? = null
-        private var lastAttemptWasRefusal = false
 
-        private fun recordAttempt(
-            user: JellyfinUser,
-            failure: Throwable?,
-        ) {
-            lastAttemptUserRowId = user.rowId
-            lastAttemptAt = if (failure == null) null else System.currentTimeMillis()
-            lastAttemptWasRefusal = failure != null && SeerrReconnectPolicy.isRefusal(failure)
+        private suspend fun pinnedServer(): SeerrServer? {
+            if (BuildConfig.DEFAULT_SEERR_URL.isBlank()) return null
+            val url = createSeerrApiUrl(BuildConfig.DEFAULT_SEERR_URL)
+            seerrServerDao.getServer(url)?.let { return it.server }
+            seerrServerDao.addServer(SeerrServer(url = url))
+            return seerrServerDao.getServer(url)?.server
         }
 
-        /**
-         * WeaselFin: sign this Jellyfin user in to Seerr, the way the app does on every
-         * user switch. With a stored Seerr account the session is minted again from it
-         * (Quick Connect, password or API key); with none, and a pinned server, the
-         * account is provisioned silently. The outcome lands in [connection].
-         *
-         * Called on user switch and by [reconnectIfNeeded]. A failed attempt for the
-         * same user is not repeated inside the policy's cooldown, so a cold start that
-         * also fires an activity start cannot strike the request server twice; a
-         * different user always gets an attempt.
-         */
+        /** First-time provisioning, user switches and foreground retries share one sign-in gate. */
         suspend fun connectForUser(user: JellyfinUser): Boolean =
             connectMutex.withLock {
                 if (!seerrAllowedFor(user)) {
-                    // Never leave a previous adult's Seerr session up for a kid.
                     clear()
                     return@withLock false
                 }
-                if (connection.value is SeerrConnectionStatus.Success &&
-                    lastAttemptUserRowId == user.rowId
-                ) {
-                    return@withLock true
-                }
-                if (lastAttemptUserRowId == user.rowId &&
-                    !SeerrReconnectPolicy.mayRetry(
-                        lastAttemptAt,
-                        lastAttemptWasRefusal,
-                        System.currentTimeMillis(),
-                    )
-                ) {
-                    Timber.d("Seerr sign-in for this user failed recently; not retrying yet")
-                    return@withLock false
-                }
+                val connected = (connection.value as? SeerrConnectionStatus.Success)?.current
+                if (connected?.user?.jellyfinUserRowId == user.rowId) return@withLock true
+                if (connected != null) clear()
 
                 val existing = seerrServerDao.getUsersByJellyfinUser(user.rowId).lastOrNull()
-                if (existing == null) {
-                    // Nothing configured yet. If this build pins a Seerr server, connect
-                    // to it silently using the Jellyfin session. No-op when unpinned.
-                    return@withLock provisionPinnedServer(user)
-                }
-                val server = seerrServerDao.getServer(existing.serverId)?.server
-                if (server == null) {
-                    recordAttempt(user, null)
+                val server =
+                    if (existing == null) {
+                        pinnedServer() ?: return@withLock false
+                    } else {
+                        seerrServerDao.getServer(existing.serverId)?.server ?: return@withLock false
+                    }
+                if (!signInCooldown.begin(server.id, user.rowId)) {
+                    Timber.d("Requests sign-in deferred until the retry deadline")
                     return@withLock false
                 }
-                Timber.i("Found a seerr user & server")
+                if (!seerrAllowedFor(user)) return@withLock false
+                val account =
+                    existing ?: SeerrUser(
+                        jellyfinUserRowId = user.rowId,
+                        serverId = server.id,
+                        authMethod = SeerrAuthMethod.QUICK_CONNECT,
+                        username = null,
+                        password = null,
+                        credential = null,
+                    )
                 try {
-                    seerrApi.update(server.url, existing.credential)
+                    seerrApi.update(server.url, account.credential)
                     val userConfig =
-                        if (existing.authMethod != SeerrAuthMethod.API_KEY) {
-                            seerrLogin(
-                                seerrApi.api,
-                                existing.authMethod,
-                                existing.username,
-                                existing.password,
-                            ) { code ->
-                                // Only ever the code Seerr just issued to us; see
-                                // seerrQuickConnectLogin.
-                                serverRepository.authorizeQuickConnect(code)
-                            }
-                        } else {
-                            seerrApi.api.usersApi.authMeGet()
+                        seerrLogin(
+                            seerrApi.api,
+                            account.authMethod,
+                            account.username,
+                            account.password,
+                        ) { code ->
+                            serverRepository.authorizeQuickConnect(code)
                         }
-                    set(server, existing, userConfig, user)
-                    recordAttempt(user, null)
-                    true
+                    if (existing == null) seerrServerDao.addUser(account)
+                    set(server, account, userConfig, user)
+                } catch (ex: CancellationException) {
+                    // The short in-flight deadline covers an interrupted sign-in.
+                    throw ex
                 } catch (ex: Exception) {
-                    Timber.w(ex, "Error logging into %s", server.url)
-                    if (seerrAllowedFor(user)) error(server, existing, ex) else dropStale()
-                    recordAttempt(user, ex)
-                    false
+                    signInCooldown.finish(server.id, user.rowId, ex)
+                    Timber.w(ex, "Requests sign-in failed")
+                    when {
+                        !seerrAllowedFor(user) -> dropStale()
+                        existing == null -> clear()
+                        else -> error(server, existing, ex)
+                    }
+                    return@withLock false
                 }
+                signInCooldown.finish(server.id, user.rowId, null)
+                true
             }
 
         /**
@@ -321,8 +305,6 @@ class SeerrServerRepository
                             return@withLock false
                         }
                         _connection.value = SeerrConnectionStatus.Expired(expected)
-                        // Expiry is a fresh failure; the probe has not consumed a connect attempt.
-                        lastAttemptAt = null
                         true
                     }
                 if (expired && expected.user.authMethod in listOf(SeerrAuthMethod.QUICK_CONNECT, SeerrAuthMethod.API_KEY) &&
@@ -350,61 +332,6 @@ class SeerrServerRepository
             val user = serverRepository.currentUser ?: return false
             if (!seerrAllowedFor(user)) return false
             return connectForUser(user)
-        }
-
-        /**
-         * WeaselFin: connect this Jellyfin user to the pinned Seerr server with no
-         * interaction at all, reusing the Jellyfin session they just signed in with.
-         *
-         * Called only when the user has no Seerr account configured yet. Returns false
-         * when nothing is pinned (every upstream flavor), so the normal manual setup
-         * flow is untouched.
-         *
-         * Failures are logged and surfaced through [error]; they never block sign-in,
-         * because a customer must still be able to watch when the request service is
-         * down.
-         */
-        suspend fun provisionPinnedServer(jellyfinUser: JellyfinUser? = serverRepository.currentUser): Boolean {
-            val pinned = BuildConfig.DEFAULT_SEERR_URL
-            if (pinned.isBlank()) return false
-            if (jellyfinUser == null) return false
-            if (!seerrAllowedFor(jellyfinUser)) return false
-
-            val url = createSeerrApiUrl(pinned)
-            var stored = seerrServerDao.getServer(url)
-            if (stored == null) {
-                seerrServerDao.addServer(SeerrServer(url = url))
-                stored = seerrServerDao.getServer(url)
-            }
-            val server = stored?.server ?: return false
-
-            return try {
-                seerrApi.update(server.url, null)
-                val userConfig =
-                    seerrQuickConnectLogin(seerrApi.api) { code ->
-                        serverRepository.authorizeQuickConnect(code)
-                    }
-                val seerrUser =
-                    SeerrUser(
-                        jellyfinUserRowId = jellyfinUser.rowId,
-                        serverId = server.id,
-                        authMethod = SeerrAuthMethod.QUICK_CONNECT,
-                        username = null,
-                        // Nothing to store: the session came from Jellyfin, and a new
-                        // one is minted the same way on every sign-in.
-                        password = null,
-                        credential = null,
-                    )
-                seerrServerDao.addUser(seerrUser)
-                set(server, seerrUser, userConfig, jellyfinUser)
-                recordAttempt(jellyfinUser, null)
-                Timber.i("Connected to the pinned Seerr server silently")
-                true
-            } catch (ex: Exception) {
-                Timber.w(ex, "Silent Seerr connect failed for %s", server.url)
-                recordAttempt(jellyfinUser, ex)
-                false
-            }
         }
 
         suspend fun testConnection(

@@ -91,7 +91,7 @@
     }
     select.value = artworks.some(([name]) => name === params.get('art')) ? params.get('art') : 'cinema';
     function stage(name, title) {
-      return `<div class="stage"><img src="../../app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_${name}.webp" alt="${title}"></div>`;
+      return `<div class="stage"><img src="../../art/loading-artwork/originals/weaselplex_loading_${name}.webp" alt="${title}"></div>`;
     }
     function show() {
       const [name, title] = artworks.find(([name]) => name === select.value);

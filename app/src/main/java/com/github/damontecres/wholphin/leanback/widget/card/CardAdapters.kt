@@ -355,6 +355,46 @@ class CardGridAdapter<T : CardGridItem>(
         this.items = items
     }
 
+    /**
+     * Preserve the selected title unless the toolbar explicitly replaces the top of a settled grid.
+     * At the top, Movies and Shows can have no common prefix. Their position IDs are still stable,
+     * so rebind the changed positions and adjust only the tail.
+     */
+    internal fun replaceAfterPrefix(
+        items: List<T?>,
+        selected: Int,
+        rebindTop: Boolean = false,
+    ): Boolean {
+        val overlap = minOf(count, items.size)
+        if (selected !in 0 until overlap) return false
+        val replaceFirst = rebindTop && selected == 0 && items[0] != null && this.items[0] != null
+        if (!replaceFirst && this.items[selected] !== items[selected]) return false
+        var prefix = 0
+        while (prefix < overlap && this.items[prefix] === items[prefix]) prefix++
+        if (!replaceFirst && prefix <= selected) return false
+
+        val oldCount = count
+        this.items = items
+        count = items.size
+        if (prefix < overlap) notifyItemRangeChanged(prefix, overlap - prefix, REFRESH)
+        if (count < oldCount) notifyItemRangeRemoved(count, oldCount - count)
+        if (count > oldCount) notifyItemRangeInserted(oldCount, count - oldCount)
+        return true
+    }
+
+    /**
+     * [items] is the shown list followed by more, the same objects first ([extendedBy]): insert only the new cards, so
+     * the shown ones keep their views, the selection and focus. Any other list changes nothing and returns false.
+     */
+    internal fun append(items: List<T?>): Boolean {
+        if (this.items.size != count || !this.items.extendedBy(items)) return false
+        val start = count
+        this.items = items
+        count = items.size
+        notifyItemRangeInserted(start, count - start)
+        return true
+    }
+
     /** Rebind the card at [position] */
     internal fun refreshAt(position: Int) {
         if (position in 0 until count) notifyItemChanged(position, REFRESH)

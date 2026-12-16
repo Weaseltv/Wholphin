@@ -5,131 +5,131 @@
   "artworks": [
     {
       "name": "cinema",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_cinema.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_cinema.webp"
     },
     {
       "name": "director",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_director.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_director.webp"
     },
     {
       "name": "orbit",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_orbit.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_orbit.webp"
     },
     {
       "name": "television",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_television.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_television.webp"
     },
     {
       "name": "rooftop",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_rooftop.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_rooftop.webp"
     },
     {
       "name": "popcorn",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_popcorn.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_popcorn.webp"
     },
     {
       "name": "expedition",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_expedition.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_expedition.webp"
     },
     {
       "name": "dj",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_dj.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_dj.webp"
     },
     {
       "name": "submarine",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_submarine.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_submarine.webp"
     },
     {
       "name": "arcade",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_arcade.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_arcade.webp"
     },
     {
       "name": "castle",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_castle.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_castle.webp"
     },
     {
       "name": "tickets",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_tickets.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_tickets.webp"
     },
     {
       "name": "chubby_midnight_snack",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_chubby_midnight_snack.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_chubby_midnight_snack.webp"
     },
     {
       "name": "chubby_pool",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_chubby_pool.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_chubby_pool.webp"
     },
     {
       "name": "chubby_recliner",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_chubby_recliner.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_chubby_recliner.webp"
     },
     {
       "name": "chubby_snacks",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_chubby_snacks.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_chubby_snacks.webp"
     },
     {
       "name": "drive",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_drive.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_drive.webp"
     },
     {
       "name": "hologram",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_hologram.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_hologram.webp"
     },
     {
       "name": "motorcycle",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_motorcycle.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_motorcycle.webp"
     },
     {
       "name": "movie_bullet_dodge",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_movie_bullet_dodge.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_movie_bullet_dodge.webp"
     },
     {
       "name": "movie_desert_rv",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_movie_desert_rv.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_movie_desert_rv.webp"
     },
     {
       "name": "movie_jungle_commando",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_movie_jungle_commando.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_movie_jungle_commando.webp"
     },
     {
       "name": "movie_mob_boss",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_movie_mob_boss.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_movie_mob_boss.webp"
     },
     {
       "name": "movie_museum_steps",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_movie_museum_steps.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_movie_museum_steps.webp"
     },
     {
       "name": "movie_space_knight",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_movie_space_knight.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_movie_space_knight.webp"
     },
     {
       "name": "penthouse",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_penthouse.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_penthouse.webp"
     },
     {
       "name": "popcorn_explosion",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_popcorn_explosion.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_popcorn_explosion.webp"
     },
     {
       "name": "ripped_flex",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_ripped_flex.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_ripped_flex.webp"
     },
     {
       "name": "ripped_gym",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_ripped_gym.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_ripped_gym.webp"
     },
     {
       "name": "skatepark",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_skatepark.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_skatepark.webp"
     },
     {
       "name": "stadium",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_stadium.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_stadium.webp"
     },
     {
       "name": "tangled",
-      "asset": "app/src/weaselfin/res/drawable-nodpi/weaselplex_loading_tangled.webp"
+      "asset": "art/loading-artwork/originals/weaselplex_loading_tangled.webp"
     }
   ]
 }

@@ -17,6 +17,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.RowTitleView
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.ui.search.SearchResult
+import com.github.damontecres.wholphin.ui.search.searchSelection
 
 /**
  * Combined results (`SearchCombinedResults`): "Searching…", the error or "No results found for “query”" under a Results title (16dp
@@ -27,6 +28,7 @@ internal class CombinedResultsView<T : CardGridItem>(
     private val pageStyle: () -> PageStyle,
     private val presenter: CardPresenter<T>,
     private val callbacks: CardGridCallbacks<T>,
+    private val preserveSelection: Boolean = false,
 ) {
     val view = FrameLayout(context).apply { clipChildren = false }
     private val placeholderBox =
@@ -44,6 +46,7 @@ internal class CombinedResultsView<T : CardGridItem>(
     var grid = CardGridView(context)
         private set
     private var lastWasGrid = false
+    private var bound: List<T?>? = null
 
     init {
         val pad = context.dp(16)
@@ -64,6 +67,7 @@ internal class CombinedResultsView<T : CardGridItem>(
     /** The next results get a fresh grid at the first card (Requests: a new grid for every submitted search) */
     fun startOver() {
         lastWasGrid = false
+        bound = null
     }
 
     /** The grid shows cards and can take focus */
@@ -81,7 +85,7 @@ internal class CombinedResultsView<T : CardGridItem>(
             text: CharSequence,
             error: Boolean,
         ) {
-            lastWasGrid = false
+            startOver()
             gridColumn.visibility = View.GONE
             placeholderBox.visibility = View.VISIBLE
             placeholder.bind(
@@ -100,6 +104,9 @@ internal class CombinedResultsView<T : CardGridItem>(
                 message(context.noResultsText(query, pageStyle().sectionAccent), false)
                 return
             }
+            if (preserveSelection && bound === items) return
+            val keep =
+                if (preserveSelection && grid.hasFocus()) searchSelection(bound.orEmpty(), items, grid.grid.selectedPosition) else null
             if (!lastWasGrid) {
                 // The old grid was a new composition after "Searching…": start a fresh one at the first card
                 gridColumn.removeView(grid)
@@ -117,10 +124,15 @@ internal class CombinedResultsView<T : CardGridItem>(
                 titleStartPaddingDp = if (AppTheme.isNeon) 0f else 8f,
             )
             grid.setCards(items, presenter, callbacks, CardGridConfig(), pageStyle())
+            if (preserveSelection) {
+                bound = items
+                // The grid can update a same-size list in place. A ranking change may still move the title.
+                if (keep != null && keep != grid.grid.selectedPosition) grid.grid.selectedPosition = keep
+            }
         }
         when (result) {
             SearchResult.NoQuery -> {
-                lastWasGrid = false
+                startOver()
                 placeholderBox.visibility = View.GONE
                 gridColumn.visibility = View.GONE
             }

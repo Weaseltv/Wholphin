@@ -251,7 +251,7 @@ class HomeCardPresenter : CardPresenter<BaseItem>() {
                     name = item?.data?.seriesName ?: item?.name,
                     cardHeightDp = options.heightDp.toFloat(),
                     aspectRatio = ratio,
-                    cornerText = item?.ui?.episodeUnplayedCornerText,
+                    cornerText = item?.episodeUnplayedCornerText,
                     played = item?.data?.userData?.played ?: false,
                     favorite = item?.favorite ?: false,
                     playPercent = item?.data?.userData?.playedPercentage ?: 0.0,

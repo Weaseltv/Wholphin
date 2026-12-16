@@ -108,6 +108,19 @@ val guideCapture =
         .map { it.toBoolean() }
         .orElse(false)
         .get()
+// Only register the separate, loopback-only launch target on an explicit lab build.
+val localBenchmark = providers.gradleProperty("WeaselPlexLocalBenchmark").orNull == "true"
+// Opt in for device performance trials. Keep routine debug iterations, package names,
+// the debug signing key, and the customer release configuration unchanged.
+val optimizeTrial = providers.gradleProperty("WeaselPlexOptimizeTrial").orNull == "true"
+require(!optimizeTrial || !guideCapture) { "Use the regular Alpha for guide capture" }
+val disabledPerfFeatures = providers.gradleProperty("WeaselPlexPerfDisabled").orNull.orEmpty()
+if (disabledPerfFeatures.isNotEmpty()) {
+    val known = setOf("home", "streaming", "collections", "group", "search", "navigation", "cards")
+    require(localBenchmark && disabledPerfFeatures.split(",").all { it in known }) {
+        "WeaselPlexPerfDisabled accepts benchmark feature names only"
+    }
+}
 if (guideCapture &&
     gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 ) {
@@ -132,6 +145,7 @@ configure<ApplicationExtension> {
         // kid-profile screens can be captured on the spare capture Shield. Off unless the
         // Alpha is built with -PWeaselPlexGuideCapture=true; release builds refuse it.
         buildConfigField("boolean", "GUIDE_CAPTURE", "false")
+        buildConfigField("String", "PERF_DISABLED", "\"\"")
 
         // WeaselFin: pinned server URL. Blank for every upstream flavor so behaviour is
         // unchanged; only the `weaselfin` flavor overrides it. Declared here so
@@ -270,11 +284,36 @@ configure<ApplicationExtension> {
         // the host's debug key. Skip R8/resource shrinking for quick iterations.
         create("alpha") {
             initWith(getByName("debug"))
+            if (optimizeTrial) {
+                isDebuggable = false
+                isMinifyEnabled = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro", "performance-rules.pro")
+            }
             applicationIdSuffix = ".alpha"
             versionNameSuffix = "-alpha"
             matchingFallbacks += "debug"
             buildConfigField("boolean", "UPDATING_ENABLED", "false")
             buildConfigField("boolean", "GUIDE_CAPTURE", guideCapture.toString())
+        }
+        if (localBenchmark) {
+            create("benchmark") {
+                initWith(getByName("debug"))
+                if (optimizeTrial) {
+                    isDebuggable = false
+                    isMinifyEnabled = true
+                    proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro", "performance-rules.pro")
+                }
+                applicationIdSuffix = ".benchmark"
+                buildConfigField("String", "PERF_DISABLED", "\"$disabledPerfFeatures\"")
+                versionNameSuffix = "-benchmark"
+                matchingFallbacks += "debug"
+                buildConfigField("boolean", "UPDATING_ENABLED", "false")
+                buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://127.0.0.1:18196\"")
+                buildConfigField("String", "DEFAULT_SEERR_URL", "\"http://127.0.0.1:18555\"")
+                buildConfigField("String", "WEASELPLEX_WEBSITE_URL", "\"\"")
+                buildConfigField("String", "QUICK_CONNECT_APPROVE_URL", "\"http://127.0.0.1:18196/connect\"")
+                buildConfigField("String", "QUICK_CONNECT_APPROVE_LABEL", "\"Benchmark only\"")
+            }
         }
     }
     flavorDimensions += "version"
@@ -421,6 +460,9 @@ configure<ApplicationExtension> {
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("benchmark")) { variant ->
+        variant.enable = variant.productFlavors.any { it.second == "weaselfin" }
+    }
     beforeVariants(selector().withBuildType("alpha")) { variant ->
         // Alpha is a WeaselPlex workflow; don't add upstream Alpha variants.
         variant.enable = variant.productFlavors.any { it.second == "weaselfin" }

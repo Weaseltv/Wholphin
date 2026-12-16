@@ -7,6 +7,7 @@ import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.isIdentity
 import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.hilt.DefaultCoroutineScope
 import com.github.damontecres.wholphin.services.hilt.IoDispatcher
 import dagger.Binds
@@ -362,9 +363,13 @@ class KidSessionGateImpl
         ): CurrentUser {
             val owned = mutableSetOf<ParentUnlock>()
             try {
+                val trace = PerfTrace.token()
+                PerfTrace.stage("profile_prior_start", trace)
                 serverRepository.withdrawUnentered(entryOwner)
+                PerfTrace.stage("profile_prior_checked", trace)
                 val first = evaluation(user)
                 first.seen?.let(owned::add)
+                PerfTrace.stage("profile_gate_checked", trace)
                 if (first.decision != GateDecision.Allow) throw ProfileGateException(first.decision)
                 // The unlock the final gate check relied on, if it allowed an escalation
                 var grant: ParentUnlock? = null
@@ -399,12 +404,16 @@ class KidSessionGateImpl
             userId: UUID?,
         ): CurrentUser? {
             if (serverId == null || userId == null) return null
+            val trace = PerfTrace.token()
             if (serverRepository.current.value.isIdentity(serverId, userId)) {
                 // Still this profile's session once the session lock is held: just its credentials again
                 serverRepository.restoreCurrentSession(serverId, userId)?.let { return it }
                 // Another session was published meanwhile: this profile is restored gated, like any other
             }
-            val serverUsers = withContext(ioDispatcher) { serverDao.getServer(serverId) } ?: return null
+            PerfTrace.stage("profile_room_start", trace)
+            val serverUsers = withContext(ioDispatcher) { serverDao.getServer(serverId) }
+            PerfTrace.stage("profile_room_ready", trace)
+            if (serverUsers == null) return null
             val row = serverUsers.users.firstOrNull { it.id == userId } ?: return null
             if (row.isProtected) {
                 Timber.i("Not restoring protected profile %s", row.rowId)

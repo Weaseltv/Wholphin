@@ -68,6 +68,8 @@ class HomeRowGridFragment : DestinationFragment() {
     private lateinit var content: FrameLayout
     private var grid: CardGridView? = null
     private var contentKind = 0
+    private var showingOpeningRow = false
+    private var moved = false
     private var changesJob: Job? = null
 
     /** The page's accent: the row's (`ProvideNeonSectionAccent(homeRowAccent(...))`) */
@@ -111,7 +113,11 @@ class HomeRowGridFragment : DestinationFragment() {
         super.onViewCreated(view, savedInstanceState)
         applyStyle()
         viewModel.navigationLibraries.collectWhileStarted { applyStyle() }
-        viewModel.state.collectWhileStarted { render(it.loading) }
+        viewModel.state.renderWhileVisible {
+            val extend = showingOpeningRow && !it.opening && !moved && grid?.grid?.hasFocus() == true
+            showingOpeningRow = it.opening
+            render(it.loading, extend)
+        }
     }
 
     override fun onPageStyleChanged(style: PageStyle) {
@@ -134,7 +140,10 @@ class HomeRowGridFragment : DestinationFragment() {
         title.bind(dest.title.getString(requireContext()), accent)
     }
 
-    private fun render(state: HomeRowLoadingState) {
+    private fun render(
+        state: HomeRowLoadingState,
+        extend: Boolean,
+    ) {
         when (state) {
             is HomeRowLoadingState.Error -> {
                 show(KIND_ERROR) { ErrorView(requireContext(), state.message, state.exception, onSendLogs = errorViewModel::sendLogs) }
@@ -148,7 +157,7 @@ class HomeRowGridFragment : DestinationFragment() {
                 when (val config = dest.config) {
                     is HomeRowConfig.Genres -> show(KIND_GENRES) { genreGrid(config.parentId) }
                     is HomeRowConfig.Studios -> show(KIND_STUDIOS) { studioGrid(config.parentId) }
-                    else -> showItems(state)
+                    else -> showItems(state, extend)
                 }
             }
         }
@@ -189,7 +198,10 @@ class HomeRowGridFragment : DestinationFragment() {
     }
 
     /** Any other row: the random button at the top right, then the posters */
-    private fun showItems(state: HomeRowLoadingState.Success) {
+    private fun showItems(
+        state: HomeRowLoadingState.Success,
+        extend: Boolean,
+    ) {
         val created = contentKind != KIND_ITEMS
         if (created) {
             show(KIND_ITEMS) {
@@ -230,9 +242,14 @@ class HomeRowGridFragment : DestinationFragment() {
         val ratio = options.aspectRatio.ratio
         g.setCards(
             items = state.items,
+            advanceFromPreview = extend,
             presenter = itemPresenter,
             callbacks =
                 CardGridCallbacks(
+                    onPosition = { _, index ->
+                        if (showingOpeningRow && index != dest.initialPosition - 1) moved = true
+                        viewModel.onPosition(index)
+                    },
                     onClick = { index, item -> viewModel.navigateTo(item.destination(index)) },
                     onLongClick = { index, item -> contextMenu.showContextMenu(index, item, g) },
                 ),

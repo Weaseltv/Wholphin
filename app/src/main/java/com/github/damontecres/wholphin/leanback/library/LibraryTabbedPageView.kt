@@ -1,9 +1,11 @@
 package com.github.damontecres.wholphin.leanback.library
 
 import android.content.Context
+import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.github.damontecres.wholphin.leanback.shell.PageContainer
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.widget.control.AppTabRow
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
@@ -52,6 +54,7 @@ class LibraryTabbedPageView(
     private val contentFrame = FrameLayout(context)
     private val contents = HashMap<Int, LibraryTabContent>()
     private var loading: View? = null
+    private var navigatingTabs = false
 
     /** OK on tab [index] */
     var onTabClick: ((Int) -> Unit)? = null
@@ -86,6 +89,10 @@ class LibraryTabbedPageView(
     /** Show tab [index] (the ViewModel's selection) */
     fun select(index: Int) {
         if (index == selectedIndex) return
+        if (selectedIndex >= 0) {
+            (selectedContent as? RecommendedContentView)?.cancelEntry()
+            navigatingTabs = false
+        }
         loading?.let { contentFrame.removeView(it) }
         loading = null
         selectedIndex = index
@@ -113,6 +120,39 @@ class LibraryTabbedPageView(
 
     /** The content of the selected tab */
     val selectedContent: LibraryTabContent? get() = contents[selectedIndex]
+
+    // The shell gives the selected tab default focus while its rows are loading. Only
+    // user navigation on the tabs should cancel the eventual move to the first title.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (tabRow.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                -> {
+                    navigatingTabs = true
+                    (selectedContent as? RecommendedContentView)?.cancelEntry()
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    internal fun permitsEntry(content: RecommendedContentView): Boolean {
+        if (selectedContent !== content) return false
+        val focused = rootView.findFocus() ?: return true
+        return content.hasFocus() || (focused.parent as? PageContainer)?.sink === focused ||
+            (!navigatingTabs && tabRow.tabAt(selectedIndex) === focused)
+    }
+
+    internal fun focusRecommended(
+        restoring: Boolean,
+        last: View?,
+    ): Boolean {
+        val content = selectedContent as? RecommendedContentView ?: return false
+        if (restoring && last != null && generateSequence(last) { it.parent as? View }.any { it === tabRow }) return false
+        navigatingTabs = false
+        return content.focusEntry(restoring)
+    }
 
     /** Focus the selected tab (`tabFocusRequester`) */
     fun focusSelectedTab(): Boolean {

@@ -30,6 +30,8 @@ import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.watchedIconBackground
 import com.github.damontecres.wholphin.leanback.theme.watchedIconColor
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
+import com.github.damontecres.wholphin.preferences.AppThemeColors
+import com.github.damontecres.wholphin.services.PerfFeatures
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -43,6 +45,7 @@ open class CardCaptionView(
 ) : LinearLayout(context) {
     private val slidePx = context.dpF((CardDimens.SLIDE_TOTAL_DP - CardDimens.SLIDE_FOCUSED_BOTTOM_DP).toFloat())
     private var captionFocused = false
+    private var slideAnimated = false
 
     init {
         orientation = VERTICAL
@@ -57,14 +60,16 @@ open class CardCaptionView(
         if (focused == captionFocused && animate) return
         captionFocused = focused
         val target = if (focused) slidePx else 0f
-        animate().cancel()
+        // animate() itself creates a ViewPropertyAnimator. Most recycled captions have never slid.
+        if (!PerfFeatures.cards || slideAnimated) animate().cancel()
+        slideAnimated = animate
         if (animate) {
             animate()
                 .translationY(target)
                 .setDuration(SLIDE_MS)
                 .setInterpolator(FastOutSlowInInterpolator())
                 .start()
-        } else {
+        } else if (!PerfFeatures.cards || translationY != target) {
             translationY = target
         }
     }
@@ -72,6 +77,52 @@ open class CardCaptionView(
     companion object {
         private const val SLIDE_MS = 150L
     }
+}
+
+/** Snapshot on a style change only. Item text, colour and badge fill are independent of these metrics. */
+@Suppress("DEPRECATION") // Legacy scaledDensity and the font scale for nonlinear SP can change independently.
+private class AppliedTypography(
+    view: AppCompatTextView,
+    private val spec: TextSpec,
+    private val verticalPadding: Int,
+) {
+    private val theme = AppTheme.theme
+    private val typeface = view.typeface
+    private val density = view.resources.displayMetrics.density
+    private val scaledDensity = view.resources.displayMetrics.scaledDensity
+    private val fontScale = view.resources.configuration.fontScale
+    private val top = view.paddingTop
+    private val bottom = view.paddingBottom
+
+    fun matches(
+        view: AppCompatTextView,
+        spec: TextSpec,
+        padH: Int,
+        padV: Int,
+    ): Boolean {
+        val metrics = view.resources.displayMetrics
+        return this.spec == spec && theme == AppTheme.theme && typeface === view.typeface &&
+            density == metrics.density && scaledDensity == metrics.scaledDensity &&
+            fontScale == view.resources.configuration.fontScale &&
+            view.paddingLeft == padH && view.paddingRight == padH && verticalPadding == padV &&
+            view.paddingTop == top && view.paddingBottom == bottom
+    }
+}
+
+private fun AppCompatTextView.bindTypography(
+    previous: AppliedTypography?,
+    spec: TextSpec,
+    padH: Int,
+    padV: Int? = null,
+): AppliedTypography? {
+    if (previous?.matches(this, spec, padH, padV ?: 0) == true) return previous
+    // Captions start with their side padding. Badges add their own padding around the text baselines.
+    if (padV != null || (PerfFeatures.cards && (paddingLeft != padH || paddingRight != padH))) {
+        setPaddingRelative(padH, 0, padH, 0)
+    }
+    applySpec(spec)
+    if (padV != null) setPadding(paddingLeft, paddingTop + padV, paddingRight, paddingBottom + padV)
+    return if (PerfFeatures.cards) AppliedTypography(this, spec, padV ?: 0) else null
 }
 
 /**
@@ -83,6 +134,9 @@ class PosterCaptionView(
 ) : CardCaptionView(context) {
     val title: AppCompatTextView = captionText(context, maxLines = 2)
     val subtitle: AppCompatTextView = captionText(context, maxLines = 1)
+    private var titleStyle: AppliedTypography? = null
+    private var subtitleStyle: AppliedTypography? = null
+    private var colorTheme: AppThemeColors? = null
     private var focused = false
 
     init {
@@ -94,31 +148,40 @@ class PosterCaptionView(
         title: String?,
         subtitle: String?,
     ) {
-        this.title.applySpec(CardTextStyles.posterTitle())
-        this.subtitle.applySpec(CardTextStyles.posterSubtitle())
-        this.title.text = title.orEmpty()
-        this.subtitle.text = subtitle.orEmpty()
+        val pad = context.dp(4)
+        titleStyle = this.title.bindTypography(titleStyle, CardTextStyles.posterTitle(), pad)
+        subtitleStyle = this.subtitle.bindTypography(subtitleStyle, CardTextStyles.posterSubtitle(), pad)
+        this.title.bindText(title.orEmpty())
+        this.subtitle.bindText(subtitle.orEmpty())
         this.subtitle.visibility = if (subtitle.isNullOrBlank()) View.GONE else View.VISIBLE
-        applyColors()
+        applyColors(focused)
+    }
+
+    private fun AppCompatTextView.bindText(value: String) {
+        if (!PerfFeatures.cards || !TextUtils.equals(text, value)) text = value
     }
 
     override fun setCardFocused(
         focused: Boolean,
         animate: Boolean,
     ) {
-        this.focused = focused
-        applyColors()
+        applyColors(focused)
         super.setCardFocused(focused, animate)
     }
 
-    private fun applyColors() {
+    private fun applyColors(focused: Boolean) {
+        val theme = AppTheme.theme
+        val themeChanged = !PerfFeatures.cards || colorTheme != theme
+        if (!themeChanged && this.focused == focused) return
         if (AppTheme.isNeon) {
             title.setTextColor(if (focused) NeonColors.TEXT else NeonColors.MID)
-            subtitle.setTextColor(NeonColors.LOW)
-        } else {
+            if (themeChanged) subtitle.setTextColor(NeonColors.LOW)
+        } else if (themeChanged) {
             title.setTextColor(AppTheme.palette.onSurface)
             subtitle.setTextColor(AppTheme.palette.onSurface)
         }
+        colorTheme = theme
+        this.focused = focused
     }
 
     companion object {
@@ -180,6 +243,7 @@ internal fun LinearLayout.spaceChildren(spacingPx: Int) {
 class NeonBadgeView(
     context: Context,
 ) : AppCompatTextView(context) {
+    private var typography: AppliedTypography? = null
     private val painter = NeonBadgePainter(context)
     private var accent = NeonColors.VOLT
     private var filled = false
@@ -200,9 +264,8 @@ class NeonBadgeView(
         this.filled = filled
         val padH = context.dp(countAppearance?.badgeHorizontalPaddingDp ?: 4)
         val padV = context.dp(countAppearance?.badgeVerticalPaddingDp ?: 4)
-        setPaddingRelative(padH, 0, padH, 0)
-        applySpec(roleSpec(TextRole.BODY_SMALL, sizeSp = (countAppearance?.badgeTextSizeSp ?: 11).toFloat()).copy(trackingEm = 0f))
-        setPadding(paddingLeft, paddingTop + padV, paddingRight, paddingBottom + padV)
+        val spec = roleSpec(TextRole.BODY_SMALL, sizeSp = (countAppearance?.badgeTextSizeSp ?: 11).toFloat()).copy(trackingEm = 0f)
+        typography = bindTypography(typography, spec, padH, padV)
         this.text = text.uppercase()
         setTextColor(if (filled) NeonColors.ON_ACCENT else accent)
         invalidate()
@@ -221,6 +284,7 @@ class NeonBadgeView(
 class CountBadgeView(
     context: Context,
 ) : AppCompatTextView(context) {
+    private var typography: AppliedTypography? = null
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private var cornerPercent = 25
@@ -241,9 +305,7 @@ class CountBadgeView(
     ) {
         this.cornerPercent = cornerPercent
         bgPaint.color = backgroundColor
-        setPaddingRelative(paddingHorizontalPx, 0, paddingHorizontalPx, 0)
-        applySpec(spec)
-        setPadding(paddingLeft, paddingTop + paddingVerticalPx, paddingRight, paddingBottom + paddingVerticalPx)
+        typography = bindTypography(typography, spec, paddingHorizontalPx, paddingVerticalPx)
         this.text = text
         // `onSurface.copy(alpha = …)` replaced the colour's alpha
         setTextColor(withAlpha(AppTheme.palette.onSurface, textAlpha))

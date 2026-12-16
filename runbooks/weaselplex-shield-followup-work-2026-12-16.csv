@@ -1,0 +1,1162 @@
+Build,Action,Trial,External ms,App marker,Marker ms,HTTP calls started,Completed body bytes,Calls cancelled,Frames over 33.33 ms,Highest sampled managed heap KiB
+r3a,First Collections selectable card,1,7482,first_focused_card,7421,3,193869,0,3,30998
+r3a,Collections card on return,1,96,first_focused_card,71,0,0,0,0,24358
+r3a,Collections card on return,2,178,first_focused_card,148,0,0,0,0,35258
+r3a,Collections card on return,3,401,first_focused_card,381,1,0,0,1,23820
+r3a,Collections card on return,4,331,first_focused_card,315,1,0,0,1,26182
+r3a,Collections card on return,5,281,first_focused_card,256,1,0,0,1,28443
+r3a,"Movies ↔ TV Shows, warm",1,94,first_focused_card,49,0,0,0,0,23480
+r3a,"Movies ↔ TV Shows, warm",2,72,first_focused_card,45,0,0,0,0,24491
+r3a,"Movies ↔ TV Shows, warm",3,77,first_focused_card,42,0,0,0,0,25550
+r3a,"Movies ↔ TV Shows, warm",4,77,first_focused_card,44,0,0,0,0,26596
+r3a,"Movies ↔ TV Shows, warm",5,351,first_focused_card,339,5,0,0,2,29448
+r3a,"Movies ↔ TV Shows, warm",6,78,first_focused_card,43,0,0,0,0,35726
+r3a,"Movies ↔ TV Shows, warm",7,76,first_focused_card,41,0,0,0,0,36739
+r3a,"Movies ↔ TV Shows, warm",8,77,first_focused_card,44,0,0,0,0,37797
+r3a,"Movies ↔ TV Shows, warm",9,86,first_focused_card,53,0,0,0,0,40295
+r3a,"Movies ↔ TV Shows, warm",10,334,first_focused_card,311,6,0,0,2,43003
+r3a,"Movies ↔ TV Shows, warm",11,84,first_focused_card,43,0,0,0,0,32001
+r3a,"Movie details, first visit",1,709,play_focused,665,5,7495,0,1,34546
+r3a,Movie confirmation on first visit,1,,details_verified,560,1,7495,0,1,34321
+r3a,"Movie details, return to Play focus",1,380,play_focused,89,1,0,0,0,27883
+r3a,Movie confirmation on return,1,,details_verified,437,1,7385,0,1,28919
+r3a,"Movie details, return to Play focus",2,127,play_focused,84,1,0,0,0,30676
+r3a,Movie confirmation on return,2,,details_verified,500,1,7545,0,1,31667
+r3a,"Movie details, return to Play focus",3,116,play_focused,78,1,0,0,0,37190
+r3a,Movie confirmation on return,3,,details_verified,573,2,7528,0,1,39554
+r3a,"Movie details, return to Play focus",4,123,play_focused,79,1,0,0,0,40898
+r3a,Movie confirmation on return,4,,details_verified,414,1,7384,0,1,41838
+r3a,"Movie details, return to Play focus",5,113,play_focused,79,1,0,0,0,43482
+r3a,Movie confirmation on return,5,,details_verified,525,1,7508,0,1,43596
+r3a,"Movie details, return to Play focus",6,120,play_focused,81,1,0,0,0,30794
+r3a,Movie confirmation on return,6,,details_verified,554,1,7551,0,1,31926
+r3a,"Requests, first cached entry",1,317,requests_entry,221,8,0,0,0,30475
+r3a,"Requests, first cached entry",2,215,requests_entry,135,3,0,0,0,31240
+r3a,"Requests, first cached entry",3,198,requests_entry,118,2,0,0,0,34927
+r3a,Search to matching card,1,2193,search_result,2167,4,2262,0,0,40491
+r3a,Search to matching card,2,1935,search_result,1903,4,2807,0,0,42061
+r3a,Search to matching card,3,1138,search_result,1102,5,3870,0,0,43248
+r3a,Search to matching card,4,671,search_result,655,4,2321,0,0,44113
+r3a,Search to matching card,5,780,search_result,763,5,2778,1,0,33192
+r3a,Search to matching card,6,799,search_result,768,5,3901,0,0,34107
+r3a,Search to matching card,7,801,search_result,788,5,2261,1,0,34989
+r3a,Search to matching card,8,947,search_result,932,5,2813,1,0,35934
+r3a,Search to matching card,9,639,search_result,628,6,2831,1,0,36800
+r3a,Search to matching card,10,3077,search_result,3068,5,2294,1,0,38580
+r3a,Search to matching card,11,1341,search_result,1315,5,2778,1,0,39637
+r3a,Search to matching card,12,945,search_result,653,6,1055,1,0,40343
+r3a,First Netflix visit,1,597,streaming_title,500,5,934,0,2,42152
+r3a,Netflix selectable title on return,1,633,streaming_title,603,4,934,0,1,48863
+r3a,Netflix selectable title on return,2,682,streaming_title,614,4,934,0,1,52209
+r3a,Netflix selectable title on return,3,1033,streaming_title,981,4,934,0,1,41000
+r3a,Netflix selectable title on return,4,1094,streaming_title,1046,4,934,0,1,44330
+r3a,Netflix selectable title on return,5,951,streaming_title,908,4,934,0,1,47563
+r3a,Netflix filter change,1,119,streaming_title,34,1,0,0,0,49315
+r3a,Netflix filter change,2,103,streaming_title,47,1,0,0,0,50228
+r3a,Netflix filter change,3,83,streaming_title,36,0,0,0,0,51095
+r3a,Netflix filter change,4,72,streaming_title,31,0,0,0,0,51399
+r3a,Netflix filter change,5,63,streaming_title,36,0,0,0,0,53208
+r3a,Netflix filter change,6,77,streaming_title,36,0,0,0,0,53610
+r3a,Netflix filter change,7,76,streaming_title,29,0,0,0,0,30857
+r3a,Netflix filter change,8,65,streaming_title,37,0,0,0,0,31227
+r3a,Netflix filter change,9,59,streaming_title,32,0,0,0,0,31660
+r3a,Netflix filter change,10,55,streaming_title,28,0,0,0,0,31997
+r3a,Netflix filter change,11,66,streaming_title,35,0,0,0,0,32381
+r3a,Netflix filter change,12,76,streaming_title,33,0,0,0,0,32831
+r3a,Netflix filter change,13,57,streaming_title,28,0,0,0,0,33120
+r3a,Netflix filter change,14,82,streaming_title,36,0,0,0,0,33474
+r3a,Netflix filter change,15,74,streaming_title,34,0,0,0,0,33891
+r3a,Netflix filter change,16,63,streaming_title,31,0,0,0,0,34309
+r3a,Netflix filter change,17,77,streaming_title,34,0,0,0,0,34661
+r3a,Netflix filter change,18,79,streaming_title,36,0,0,0,0,35032
+r3a,Netflix filter change,19,66,streaming_title,25,0,0,0,0,35405
+r3a,Netflix filter change,20,80,streaming_title,35,0,0,0,0,35775
+r3a,Netflix filter change,21,73,streaming_title,29,0,0,0,0,36176
+r3a,Netflix filter change,22,69,streaming_title,27,0,0,0,0,36434
+r3a,Netflix filter change,23,62,streaming_title,32,0,0,0,0,36786
+r3a,Netflix filter change,24,73,streaming_title,29,0,0,0,0,37188
+r3a,Netflix filter change,25,75,streaming_title,33,0,0,0,0,37508
+r3a,Netflix filter change,26,69,streaming_title,36,0,0,0,0,37862
+r3a,Netflix filter change,27,72,streaming_title,29,0,0,0,0,38279
+r3a,Netflix filter change,28,52,streaming_title,25,0,0,0,0,38569
+r3a,Netflix filter change,29,74,streaming_title,30,0,0,0,0,39018
+r3a,Netflix filter change,30,73,streaming_title,31,0,0,0,0,39420
+r3a,Netflix filter change,31,56,streaming_title,29,0,0,0,0,39709
+r3a,Netflix filter change,32,79,streaming_title,35,0,0,0,0,40077
+r3a,Netflix filter change,33,64,streaming_title,35,0,0,0,0,40511
+r3a,Netflix filter change,34,71,streaming_title,27,0,0,0,0,40816
+r3a,Netflix filter change,35,86,streaming_title,41,0,0,0,0,41288
+r3a,Netflix filter change,36,88,streaming_title,41,0,0,0,0,42970
+r3a,Netflix filter change,37,57,streaming_title,28,0,0,0,0,43259
+r3a,Netflix filter change,38,57,streaming_title,31,0,0,0,0,43645
+r3a,Netflix filter change,39,76,streaming_title,35,0,0,0,0,44062
+r3a,Netflix filter change,40,70,streaming_title,26,0,0,0,0,44382
+r3a,Netflix filter change,41,81,streaming_title,34,0,0,0,0,44783
+r3a,Netflix filter change,42,74,streaming_title,32,0,0,0,0,45185
+r3a,Netflix filter change,43,71,streaming_title,28,0,0,0,0,45490
+r3a,Netflix filter change,44,62,streaming_title,32,0,0,0,0,45876
+r3a,Netflix filter change,45,60,streaming_title,31,0,0,0,0,46309
+r3a,Netflix filter change,46,56,streaming_title,26,0,0,0,0,46599
+r3a,Netflix filter change,47,64,streaming_title,32,0,0,0,0,46983
+r3a,Netflix filter change,48,77,streaming_title,36,0,0,0,0,47434
+r3a,Netflix filter change,49,56,streaming_title,30,0,0,0,0,47738
+r3a,Netflix filter change,50,62,streaming_title,35,0,0,0,0,48139
+r3a,Netflix filter change,51,85,streaming_title,42,0,0,0,0,48668
+r3a,Netflix filter change,52,70,streaming_title,26,0,0,0,0,49054
+r3a,Netflix filter change,53,63,streaming_title,31,0,0,0,0,49471
+r3a,Netflix filter change,54,58,streaming_title,32,0,0,0,0,49873
+r3a,Netflix selectable title on return,6,474,streaming_title,442,6,934,0,0,56213
+r3a,Netflix selectable title on return,7,474,streaming_title,440,4,934,0,1,47855
+r3a,Netflix selectable title on return,8,440,streaming_title,406,4,934,0,1,51057
+r3a,Netflix selectable title on return,9,419,streaming_title,389,4,934,0,1,54290
+r3a,Netflix selectable title on return,10,436,streaming_title,405,4,934,0,1,37865
+r3a,Collections card after expiry,1,3266,first_focused_card,3128,3,193820,0,1,55595
+r3a,Collections card on return,6,126,first_focused_card,101,0,0,0,0,33512
+r3a,Collections card on return,7,73,first_focused_card,50,0,0,0,0,34750
+r3a,Collections card on return,8,78,first_focused_card,47,0,0,0,0,35874
+r3a,Collections card on return,9,80,first_focused_card,44,0,0,0,0,36935
+r3a,Collections card on return,10,220,first_focused_card,223,1,0,0,2,39197
+r3aopt,First Collections selectable card,1,2761,first_focused_card,2712,3,193766,0,2,31195
+r3aopt,Collections card on return,1,117,first_focused_card,91,0,0,0,0,25443
+r3aopt,Collections card on return,2,57,first_focused_card,40,0,0,0,0,26521
+r3aopt,Collections card on return,3,57,first_focused_card,35,0,0,0,0,27749
+r3aopt,Collections card on return,4,66,first_focused_card,36,0,0,0,0,28735
+r3aopt,Collections card on return,5,263,first_focused_card,217,1,0,0,1,30315
+r3aopt,Collections card on return,6,171,first_focused_card,187,2,0,0,2,22465
+r3aopt,"Movies ↔ TV Shows, warm",1,155,first_focused_card,144,5,0,0,2,26101
+r3aopt,"Movies ↔ TV Shows, warm",2,66,first_focused_card,30,0,0,0,0,30172
+r3aopt,"Movies ↔ TV Shows, warm",3,49,first_focused_card,29,0,0,0,0,31087
+r3aopt,"Movies ↔ TV Shows, warm",4,60,first_focused_card,34,0,0,0,0,31987
+r3aopt,"Movies ↔ TV Shows, warm",5,53,first_focused_card,34,0,0,0,0,32885
+r3aopt,"Movies ↔ TV Shows, warm",6,50,first_focused_card,32,0,0,0,0,33832
+r3aopt,"Movies ↔ TV Shows, warm",7,46,first_focused_card,27,0,0,0,0,34730
+r3aopt,"Movies ↔ TV Shows, warm",8,54,first_focused_card,30,0,0,0,0,35630
+r3aopt,"Movies ↔ TV Shows, warm",9,52,first_focused_card,32,0,0,0,0,36512
+r3aopt,"Movies ↔ TV Shows, warm",10,55,first_focused_card,35,0,0,0,0,37459
+r3aopt,"Movies ↔ TV Shows, warm",11,61,first_focused_card,36,0,0,0,0,38421
+r3aopt,"Movies ↔ TV Shows, warm",12,215,first_focused_card,196,5,0,0,1,40103
+r3aopt,"Movies ↔ TV Shows, warm",13,184,first_focused_card,176,5,0,0,2,30641
+r3aopt,"Movie details, first visit",1,357,play_focused,316,5,3405,0,0,35199
+r3aopt,Movie confirmation on first visit,1,,details_verified,300,1,3405,0,0,34943
+r3aopt,"Movie details, return to Play focus",1,91,play_focused,57,1,0,0,0,21393
+r3aopt,Movie confirmation on return,1,,details_verified,267,1,3393,0,1,21605
+r3aopt,"Movie details, return to Play focus",2,92,play_focused,46,1,0,0,0,24905
+r3aopt,Movie confirmation on return,2,,details_verified,252,1,3372,0,1,25118
+r3aopt,"Movie details, return to Play focus",3,96,play_focused,48,1,0,0,0,28210
+r3aopt,Movie confirmation on return,3,,details_verified,253,1,3365,0,1,28406
+r3aopt,"Movie details, return to Play focus",4,88,play_focused,46,1,0,0,0,30220
+r3aopt,Movie confirmation on return,4,,details_verified,267,1,3393,0,1,30450
+r3aopt,"Movie details, return to Play focus",5,82,play_focused,47,1,0,0,0,32134
+r3aopt,Movie confirmation on return,5,,details_verified,266,1,3393,0,1,32378
+r3aopt,"Movie details, return to Play focus",6,82,play_focused,47,1,0,0,0,34031
+r3aopt,Movie confirmation on return,6,,details_verified,263,1,3406,0,1,34275
+r3aopt,"Movie details, return to Play focus",7,92,play_focused,47,1,0,0,0,36024
+r3aopt,Movie confirmation on return,7,,details_verified,269,1,3374,0,1,36220
+r3aopt,"Movie details, return to Play focus",8,79,play_focused,47,1,0,0,0,24948
+r3aopt,Movie confirmation on return,8,,details_verified,251,1,3424,0,1,25290
+r3aopt,"Movie details, return to Play focus",9,76,play_focused,43,1,0,0,0,27038
+r3aopt,Movie confirmation on return,9,,details_verified,272,1,3410,0,1,27315
+r3aopt,"Movie details, return to Play focus",10,71,play_focused,40,1,0,0,0,29031
+r3aopt,Movie confirmation on return,10,,details_verified,266,1,3392,0,1,29259
+r3aopt,"Requests, first cached entry",1,229,requests_entry,110,8,0,0,0,26141
+r3aopt,"Requests, first cached entry",2,117,requests_entry,70,3,0,0,0,37871
+r3aopt,"Requests, first cached entry",3,116,requests_entry,73,3,0,0,0,27255
+r3aopt,Search to matching card,1,616,search_result,598,4,2292,0,0,31822
+r3aopt,Search to matching card,2,514,search_result,495,4,2806,0,0,33500
+r3aopt,Search to matching card,3,601,search_result,581,5,3939,0,0,34814
+r3aopt,Search to matching card,4,578,search_result,570,4,2262,0,0,36065
+r3aopt,Search to matching card,5,580,search_result,571,4,2778,0,0,37423
+r3aopt,Search to matching card,6,593,search_result,584,5,2884,0,0,38432
+r3aopt,Search to matching card,7,505,search_result,495,4,2292,0,0,19752
+r3aopt,Search to matching card,8,498,search_result,487,4,2773,0,0,21175
+r3aopt,Search to matching card,9,582,search_result,572,5,2816,0,0,22153
+r3aopt,Search to matching card,10,583,search_result,574,4,2266,0,0,23594
+r3aopt,Search to matching card,11,496,search_result,486,4,2778,0,0,24969
+r3aopt,Search to matching card,12,502,search_result,490,5,2884,0,0,26011
+r3aopt,Search final key to matching card,1,591,search_result,581,5,2262,1,0,28592
+r3aopt,Search final key to matching card,2,495,search_result,502,4,2804,0,0,21317
+r3aopt,Search final key to matching card,3,633,search_result,607,8,43177,2,0,31262
+r3aopt,Search final key to matching card,4,525,search_result,515,5,2266,0,0,21462
+r3aopt,Search final key to matching card,5,530,search_result,520,5,2812,1,0,28007
+r3aopt,Search final key to matching card,6,521,search_result,512,6,2884,1,0,35619
+r3aopt,Search final key to matching card,7,794,search_result,785,5,2266,1,0,25479
+r3aopt,Search final key to matching card,8,797,search_result,788,5,2804,1,0,29484
+r3aopt,Search final key to matching card,9,527,search_result,513,6,2897,1,0,33833
+r3aopt,First Netflix visit,1,519,streaming_title,416,6,934,0,0,40153
+r3aopt,Netflix selectable title on return,1,435,streaming_title,401,4,934,0,1,56422
+r3aopt,Netflix selectable title on return,2,410,streaming_title,381,4,934,0,1,59431
+r3aopt,Netflix selectable title on return,3,381,streaming_title,355,4,934,0,1,62361
+r3aopt,Netflix selectable title on return,4,372,streaming_title,344,4,934,0,1,65371
+r3aopt,Netflix selectable title on return,5,412,streaming_title,384,4,934,0,0,68332
+r3aopt,Netflix filter change,1,97,streaming_title,23,1,0,0,0,69791
+r3aopt,Netflix filter change,2,88,streaming_title,38,1,0,0,0,70832
+r3aopt,Netflix filter change,3,50,streaming_title,23,0,0,0,0,46994
+r3aopt,Netflix filter change,4,48,streaming_title,24,0,0,0,0,47250
+r3aopt,Netflix filter change,5,51,streaming_title,26,0,0,0,0,47588
+r3aopt,Netflix filter change,6,65,streaming_title,25,0,0,0,0,47941
+r3aopt,Netflix filter change,7,48,streaming_title,17,0,0,0,0,48183
+r3aopt,Netflix filter change,8,50,streaming_title,25,0,0,0,0,48519
+r3aopt,Netflix filter change,9,64,streaming_title,23,0,0,0,0,48857
+r3aopt,Netflix filter change,10,46,streaming_title,20,0,0,0,0,49114
+r3aopt,Netflix filter change,11,55,streaming_title,23,0,0,0,0,49435
+r3aopt,Netflix filter change,12,52,streaming_title,27,0,0,0,0,49805
+r3aopt,Netflix filter change,13,48,streaming_title,17,0,0,0,0,50046
+r3aopt,Netflix filter change,14,51,streaming_title,24,0,0,0,0,50367
+r3aopt,Netflix filter change,15,62,streaming_title,24,0,0,0,0,50721
+r3aopt,Netflix filter change,16,44,streaming_title,20,0,0,0,0,50961
+r3aopt,Netflix filter change,17,54,streaming_title,24,0,0,0,0,51283
+r3aopt,Netflix filter change,18,48,streaming_title,21,0,0,0,0,51636
+r3aopt,Netflix filter change,19,47,streaming_title,20,0,0,0,0,51877
+r3aopt,Netflix filter change,20,52,streaming_title,19,0,0,0,0,52199
+r3aopt,Netflix filter change,21,65,streaming_title,26,0,0,0,0,52536
+r3aopt,Netflix filter change,22,44,streaming_title,19,0,0,0,0,52777
+r3aopt,Netflix filter change,23,53,streaming_title,27,0,0,0,0,54346
+r3aopt,Netflix filter change,24,64,streaming_title,24,0,0,0,0,54860
+r3aopt,Netflix filter change,25,47,streaming_title,16,0,0,0,0,55165
+r3aopt,Netflix filter change,26,56,streaming_title,26,0,0,0,0,55502
+r3aopt,Netflix filter change,27,49,streaming_title,24,0,0,0,0,55856
+r3aopt,Netflix filter change,28,45,streaming_title,19,0,0,0,0,56097
+r3aopt,Netflix filter change,29,51,streaming_title,25,0,0,0,0,56417
+r3aopt,Netflix filter change,30,61,streaming_title,25,0,0,0,0,56771
+r3aopt,Netflix filter change,31,51,streaming_title,20,0,0,0,0,57111
+r3aopt,Netflix filter change,32,54,streaming_title,24,0,0,0,0,57416
+r3aopt,Netflix filter change,33,62,streaming_title,24,0,0,0,0,57786
+r3aopt,Netflix filter change,34,45,streaming_title,20,0,0,0,0,58026
+r3aopt,Netflix filter change,35,51,streaming_title,22,0,0,0,0,58348
+r3aopt,Netflix filter change,36,51,streaming_title,26,0,0,0,0,58701
+r3aopt,Netflix filter change,37,47,streaming_title,23,0,0,0,0,58948
+r3aopt,Netflix filter change,38,50,streaming_title,21,0,0,0,0,59247
+r3aopt,Netflix filter change,39,50,streaming_title,19,0,0,0,0,59617
+r3aopt,Netflix filter change,40,46,streaming_title,19,0,0,0,0,59858
+r3aopt,Netflix filter change,41,53,streaming_title,21,0,0,0,0,60163
+r3aopt,Netflix filter change,42,50,streaming_title,19,0,0,0,0,60532
+r3aopt,Netflix filter change,43,46,streaming_title,16,0,0,0,0,60774
+r3aopt,Netflix filter change,44,50,streaming_title,21,0,0,0,0,61126
+r3aopt,Netflix filter change,45,50,streaming_title,19,0,0,0,0,61545
+r3aopt,Netflix filter change,46,47,streaming_title,22,0,0,0,0,61801
+r3aopt,Netflix filter change,47,52,streaming_title,25,0,0,0,0,62155
+r3aopt,Netflix filter change,48,53,streaming_title,24,0,0,0,0,62556
+r3aopt,Netflix filter change,49,46,streaming_title,21,0,0,0,0,62845
+r3aopt,Netflix filter change,50,49,streaming_title,21,0,0,0,0,63182
+r3aopt,Netflix filter change,51,50,streaming_title,25,0,0,0,0,63568
+r3aopt,Netflix filter change,52,46,streaming_title,21,0,0,0,0,63809
+r3aopt,Netflix filter change,53,53,streaming_title,21,0,0,0,0,64162
+r3aopt,Netflix filter change,54,62,streaming_title,26,0,0,0,0,64563
+r3aopt,Netflix selectable title on return,6,2001,streaming_title,1952,7,934,0,0,73393
+r3aopt,Netflix selectable title on return,7,543,streaming_title,509,4,934,0,1,40606
+r3aopt,Netflix selectable title on return,8,443,streaming_title,415,4,934,0,1,43744
+r3aopt,Netflix selectable title on return,9,536,streaming_title,506,4,934,0,0,46834
+r3aopt,Netflix selectable title on return,10,615,streaming_title,576,4,934,0,0,49955
+r3aopt,Collections card after expiry,1,3328,first_focused_card,3300,3,193506,0,1,52644
+r3aopt,Collections card on return,7,102,first_focused_card,71,0,0,0,0,33038
+r3aopt,Collections card on return,8,52,first_focused_card,33,0,0,0,0,34003
+r3aopt,Collections card on return,9,65,first_focused_card,32,0,0,0,0,34951
+r3aopt,Collections card on return,10,57,first_focused_card,34,0,0,0,0,35869
+r3aopt,Collections card on return,11,136,first_focused_card,158,1,0,0,2,37986
+r3dopt,First Collections selectable card,1,3181,first_focused_card,3113,4,198889,0,1,35394
+r3dopt,Collections card on return,1,284,first_focused_card,47,0,0,0,0,33778
+r3dopt,Collections card on return,2,58,first_focused_card,38,0,0,0,0,25632
+r3dopt,Collections card on return,3,62,first_focused_card,38,0,0,0,0,26908
+r3dopt,Collections card on return,4,61,first_focused_card,35,1,0,0,0,28023
+r3dopt,Collections card on return,5,66,first_focused_card,40,0,0,0,0,34016
+r3dopt,Collections card on return,6,68,first_focused_card,37,0,0,0,0,34345
+r3dopt,Collections card on return,7,64,first_focused_card,41,0,0,0,0,31582
+r3dopt,Collections card on return,8,61,first_focused_card,42,0,0,0,0,24084
+r3dopt,Collections card on return,9,62,first_focused_card,34,0,0,0,0,25001
+r3dopt,Collections card on return,10,60,first_focused_card,37,0,0,0,0,25918
+r3dopt,"Movies ↔ TV Shows, warm",1,76,first_focused_card,35,0,0,0,0,32270
+r3dopt,"Movies ↔ TV Shows, warm",2,72,first_focused_card,30,0,0,0,0,33203
+r3dopt,"Movies ↔ TV Shows, warm",3,73,first_focused_card,46,0,0,0,0,20674
+r3dopt,"Movies ↔ TV Shows, warm",4,57,first_focused_card,30,0,0,0,0,21637
+r3dopt,"Movies ↔ TV Shows, warm",5,65,first_focused_card,38,0,0,0,0,22651
+r3dopt,"Movies ↔ TV Shows, warm",6,70,first_focused_card,34,0,0,0,0,23550
+r3dopt,"Movies ↔ TV Shows, warm",7,46,first_focused_card,28,0,0,0,0,25729
+r3dopt,"Movies ↔ TV Shows, warm",8,74,first_focused_card,39,0,0,0,0,26612
+r3dopt,"Movies ↔ TV Shows, warm",9,86,first_focused_card,31,3,0,0,0,27737
+r3dopt,"Movies ↔ TV Shows, warm",10,57,first_focused_card,31,0,0,0,0,34978
+r3dopt,"Movies ↔ TV Shows, warm",11,53,first_focused_card,32,0,0,0,0,35877
+r3dopt,"Movies ↔ TV Shows, warm",12,76,first_focused_card,40,4,0,0,0,37098
+r3dopt,"Movies ↔ TV Shows, warm",13,50,first_focused_card,28,0,0,0,0,26944
+r3dopt,"Movie details, first visit",1,375,play_focused,333,5,5345,0,1,28626
+r3dopt,Movie confirmation on first visit,1,,details_verified,315,1,5345,0,1,28321
+r3dopt,"Movie details, return to Play focus",1,97,play_focused,57,1,0,0,0,21595
+r3dopt,Movie confirmation on return,1,,details_verified,274,1,5350,0,1,21879
+r3dopt,"Movie details, return to Play focus",2,80,play_focused,51,1,0,0,0,23388
+r3dopt,Movie confirmation on return,2,,details_verified,271,1,5343,0,1,23675
+r3dopt,"Movie details, return to Play focus",3,86,play_focused,54,1,0,0,0,25009
+r3dopt,Movie confirmation on return,3,,details_verified,287,1,5389,0,1,25326
+r3dopt,"Movie details, return to Play focus",4,88,play_focused,47,1,0,0,0,26725
+r3dopt,Movie confirmation on return,4,,details_verified,291,1,5352,0,1,27073
+r3dopt,"Movie details, return to Play focus",5,75,play_focused,44,1,0,0,0,34762
+r3dopt,Movie confirmation on return,5,,details_verified,273,1,5350,0,1,35014
+r3dopt,"Movie details, return to Play focus",6,76,play_focused,50,1,0,0,0,36315
+r3dopt,Movie confirmation on return,6,,details_verified,280,1,5479,0,1,36698
+r3dopt,"Movie details, return to Play focus",7,77,play_focused,46,1,0,0,0,37999
+r3dopt,Movie confirmation on return,7,,details_verified,269,1,5441,0,1,38331
+r3dopt,"Movie details, return to Play focus",8,76,play_focused,45,1,0,0,0,39649
+r3dopt,Movie confirmation on return,8,,details_verified,281,1,5429,0,1,40061
+r3dopt,"Movie details, return to Play focus",9,89,play_focused,47,1,0,0,0,23722
+r3dopt,Movie confirmation on return,9,,details_verified,267,1,5343,0,1,24038
+r3dopt,"Movie details, return to Play focus",10,81,play_focused,45,1,0,0,0,25517
+r3dopt,Movie confirmation on return,10,,details_verified,265,1,5389,0,1,25804
+r3dopt,"Requests, first cached entry",1,228,requests_entry,99,8,0,0,0,38888
+r3dopt,"Requests, full refresh",1,935,requests_sync_complete,921,23,428457,7,4,40026
+r3dopt,"Requests, first cached entry",2,126,requests_entry,77,3,0,0,0,35659
+r3dopt,"Requests, full refresh",2,853,requests_sync_complete,842,5,132247,0,2,37647
+r3dopt,"Requests, first cached entry",3,117,requests_entry,66,3,0,0,0,39144
+r3dopt,"Requests, full refresh",3,946,requests_sync_complete,923,4,132247,0,2,39768
+r3dopt,Search to matching card,1,429,search_result,411,4,2260,0,0,29430
+r3dopt,Search to matching card,2,342,search_result,323,4,2778,0,0,30965
+r3dopt,Search to matching card,3,433,search_result,408,5,3935,0,0,32279
+r3dopt,Search to matching card,4,562,search_result,552,4,2260,0,0,33577
+r3dopt,Search to matching card,5,328,search_result,314,4,2820,0,0,34999
+r3dopt,Search to matching card,6,479,search_result,369,5,1055,0,0,35752
+r3dopt,Search to matching card,7,568,search_result,557,4,2287,0,0,37307
+r3dopt,Search to matching card,8,434,search_result,427,4,2824,0,0,38616
+r3dopt,Search to matching card,9,498,search_result,472,5,3898,0,0,39546
+r3dopt,Search to matching card,10,389,search_result,376,4,2266,0,0,27345
+r3dopt,Search to matching card,11,435,search_result,424,4,2819,0,0,28114
+r3dopt,Search to matching card,12,487,search_result,386,5,1055,0,0,28836
+r3dopt,Search final key to matching card,1,600,search_result,592,4,2295,0,0,32116
+r3dopt,Search final key to matching card,2,801,search_result,791,4,2778,0,0,33614
+r3dopt,Search final key to matching card,3,682,search_result,486,5,1055,0,0,34544
+r3dopt,Search final key to matching card,4,583,search_result,575,4,2260,0,0,36130
+r3dopt,Search final key to matching card,5,603,search_result,592,4,2820,0,0,37681
+r3dopt,Search final key to matching card,6,666,search_result,586,5,1055,0,0,38692
+r3dopt,Search final key to matching card,7,599,search_result,589,4,2295,0,0,40054
+r3dopt,Search final key to matching card,8,500,search_result,491,4,2819,0,0,28570
+r3dopt,Search final key to matching card,9,501,search_result,493,5,2816,0,0,29516
+r3dopt,Search final key to matching card,10,504,search_result,492,4,2260,0,0,30494
+r3dopt,Search final key to matching card,11,751,search_result,742,4,2778,0,0,31999
+r3dopt,Search final key to matching card,12,534,search_result,525,5,2884,0,0,33057
+r3dopt,First Netflix visit,1,483,streaming_title,409,6,934,0,1,37034
+r3dopt,Netflix selectable title on return,1,447,streaming_title,422,4,934,0,1,61265
+r3dopt,Netflix selectable title on return,2,640,streaming_title,398,4,934,0,0,64275
+r3dopt,Netflix selectable title on return,3,436,streaming_title,399,4,934,0,1,68661
+r3dopt,Netflix selectable title on return,4,448,streaming_title,416,4,934,0,1,30788
+r3dopt,Netflix selectable title on return,5,419,streaming_title,378,4,934,0,1,33717
+r3dopt,Netflix filter change,1,100,streaming_title,21,1,0,0,0,35144
+r3dopt,Netflix filter change,2,76,streaming_title,34,1,0,0,0,36025
+r3dopt,Netflix filter change,3,68,streaming_title,23,0,0,0,0,36859
+r3dopt,Netflix filter change,4,46,streaming_title,21,0,0,0,0,37099
+r3dopt,Netflix filter change,5,55,streaming_title,23,0,0,0,0,37437
+r3dopt,Netflix filter change,6,60,streaming_title,23,0,0,0,0,37806
+r3dopt,Netflix filter change,7,43,streaming_title,18,0,0,0,0,38064
+r3dopt,Netflix filter change,8,59,streaming_title,27,0,0,0,0,38416
+r3dopt,Netflix filter change,9,67,streaming_title,35,0,0,0,0,38771
+r3dopt,Netflix filter change,10,47,streaming_title,17,0,0,0,0,39011
+r3dopt,Netflix filter change,11,53,streaming_title,23,0,0,0,0,39332
+r3dopt,Netflix filter change,12,48,streaming_title,23,0,0,0,0,39686
+r3dopt,Netflix filter change,13,49,streaming_title,18,0,0,0,0,39927
+r3dopt,Netflix filter change,14,53,streaming_title,26,0,0,0,0,40248
+r3dopt,Netflix filter change,15,52,streaming_title,26,0,0,0,0,40602
+r3dopt,Netflix filter change,16,45,streaming_title,16,0,0,0,0,40859
+r3dopt,Netflix filter change,17,52,streaming_title,25,0,0,0,0,41196
+r3dopt,Netflix filter change,18,49,streaming_title,22,0,0,0,0,41549
+r3dopt,Netflix filter change,19,45,streaming_title,20,0,0,0,0,41806
+r3dopt,Netflix filter change,20,53,streaming_title,23,0,0,0,0,42112
+r3dopt,Netflix filter change,21,59,streaming_title,18,0,0,0,0,42497
+r3dopt,Netflix filter change,22,44,streaming_title,14,0,0,0,0,42786
+r3dopt,Netflix filter change,23,49,streaming_title,24,0,0,0,0,43107
+r3dopt,Netflix filter change,24,61,streaming_title,23,0,0,0,0,43461
+r3dopt,Netflix filter change,25,43,streaming_title,20,0,0,0,0,43735
+r3dopt,Netflix filter change,26,53,streaming_title,27,0,0,0,0,44055
+r3dopt,Netflix filter change,27,50,streaming_title,24,0,0,0,0,44425
+r3dopt,Netflix filter change,28,46,streaming_title,21,0,0,0,0,44666
+r3dopt,Netflix filter change,29,52,streaming_title,23,0,0,0,0,45003
+r3dopt,Netflix filter change,30,62,streaming_title,22,0,0,0,0,45357
+r3dopt,Netflix filter change,31,46,streaming_title,17,0,0,0,0,47119
+r3dopt,Netflix filter change,32,52,streaming_title,18,0,0,0,0,47471
+r3dopt,Netflix filter change,33,45,streaming_title,17,0,0,0,0,47841
+r3dopt,Netflix filter change,34,48,streaming_title,17,0,0,0,0,48055
+r3dopt,Netflix filter change,35,51,streaming_title,23,0,0,0,0,48387
+r3dopt,Netflix filter change,36,48,streaming_title,19,0,0,0,0,48757
+r3dopt,Netflix filter change,37,44,streaming_title,22,0,0,0,0,48966
+r3dopt,Netflix filter change,38,54,streaming_title,23,0,0,0,0,49303
+r3dopt,Netflix filter change,39,51,streaming_title,22,0,0,0,0,49689
+r3dopt,Netflix filter change,40,50,streaming_title,17,0,0,0,0,49913
+r3dopt,Netflix filter change,41,56,streaming_title,25,0,0,0,0,50267
+r3dopt,Netflix filter change,42,60,streaming_title,18,0,0,0,0,50620
+r3dopt,Netflix filter change,43,45,streaming_title,21,0,0,0,0,50861
+r3dopt,Netflix filter change,44,57,streaming_title,23,0,0,0,0,51198
+r3dopt,Netflix filter change,45,64,streaming_title,25,0,0,0,0,51584
+r3dopt,Netflix filter change,46,52,streaming_title,25,0,0,0,0,51825
+r3dopt,Netflix filter change,47,49,streaming_title,17,0,0,0,0,29475
+r3dopt,Netflix filter change,48,61,streaming_title,24,0,0,0,0,29861
+r3dopt,Netflix filter change,49,43,streaming_title,21,0,0,0,0,30118
+r3dopt,Netflix filter change,50,51,streaming_title,23,0,0,0,0,30471
+r3dopt,Netflix filter change,51,50,streaming_title,24,0,0,0,0,30824
+r3dopt,Netflix filter change,52,45,streaming_title,18,0,0,0,0,31066
+r3dopt,Netflix filter change,53,49,streaming_title,23,0,0,0,0,31404
+r3dopt,Netflix filter change,54,62,streaming_title,27,0,0,0,0,31773
+r3dopt,Netflix selectable title on return,6,931,streaming_title,893,4,934,0,1,34661
+r3dopt,Netflix selectable title on return,7,409,streaming_title,380,4,934,0,0,37639
+r3dopt,Netflix selectable title on return,8,388,streaming_title,361,4,934,0,0,40520
+r3dopt,Netflix selectable title on return,9,395,streaming_title,363,4,934,0,0,43370
+r3dopt,Netflix selectable title on return,10,397,streaming_title,365,4,934,0,1,46204
+r3dopt,Collections card after expiry,1,2745,first_focused_card,2703,3,193181,0,0,52150
+r3dopt,Collections card on return,11,64,first_focused_card,43,0,0,0,0,46477
+r3dopt,Collections card on return,12,84,first_focused_card,46,0,0,0,0,33876
+r3dopt,Collections card on return,13,54,first_focused_card,33,0,0,0,0,34810
+r3dopt,Collections card on return,14,62,first_focused_card,39,0,0,0,0,35727
+r3dopt,Collections card on return,15,69,first_focused_card,34,1,0,0,0,36643
+r3eopt,First Collections selectable card,1,2900,first_focused_card,2865,3,192797,0,2,32434
+r3eopt,Collections card on return,1,200,first_focused_card,37,0,0,0,0,23842
+r3eopt,Collections card on return,2,57,first_focused_card,37,0,0,0,0,24792
+r3eopt,Collections card on return,3,61,first_focused_card,43,0,0,0,0,28177
+r3eopt,Collections card on return,4,55,first_focused_card,35,1,0,0,0,30555
+r3eopt,Collections card on return,5,67,first_focused_card,42,0,0,0,0,26601
+r3eopt,Collections card on return,6,64,first_focused_card,41,0,0,0,0,21741
+r3eopt,Collections card on return,7,56,first_focused_card,39,0,0,0,0,22935
+r3eopt,Collections card on return,8,54,first_focused_card,35,0,0,0,0,32887
+r3eopt,Collections card on return,9,52,first_focused_card,35,0,0,0,0,33787
+r3eopt,Collections card on return,10,67,first_focused_card,36,0,0,0,0,34608
+r3eopt,Collections card on return,11,69,first_focused_card,34,1,0,0,0,35525
+r3eopt,Collections card on return,12,67,first_focused_card,48,0,0,0,0,27261
+r3eopt,Collections card on return,13,60,first_focused_card,38,0,0,0,0,34770
+r3eopt,Collections card on return,14,56,first_focused_card,33,0,0,0,0,35639
+r3eopt,"Movies ↔ TV Shows, warm",1,62,first_focused_card,33,0,0,0,0,24319
+r3eopt,"Movies ↔ TV Shows, warm",2,90,first_focused_card,35,0,0,0,0,25267
+r3eopt,"Movies ↔ TV Shows, warm",3,59,first_focused_card,36,0,0,0,0,26136
+r3eopt,"Movies ↔ TV Shows, warm",4,80,first_focused_card,35,0,0,0,0,27104
+r3eopt,"Movies ↔ TV Shows, warm",5,54,first_focused_card,34,0,0,0,0,28005
+r3eopt,"Movies ↔ TV Shows, warm",6,63,first_focused_card,32,0,0,0,0,28954
+r3eopt,"Movies ↔ TV Shows, warm",7,71,first_focused_card,29,0,0,0,0,29874
+r3eopt,"Movies ↔ TV Shows, warm",8,61,first_focused_card,34,0,0,0,0,30839
+r3eopt,"Movies ↔ TV Shows, warm",9,53,first_focused_card,33,5,0,0,0,32140
+r3eopt,"Movies ↔ TV Shows, warm",10,58,first_focused_card,27,0,0,0,0,37480
+r3eopt,"Movies ↔ TV Shows, warm",11,53,first_focused_card,33,0,0,0,0,38396
+r3eopt,"Movies ↔ TV Shows, warm",12,58,first_focused_card,27,5,0,0,0,39649
+r3eopt,"Movies ↔ TV Shows, warm",13,60,first_focused_card,33,0,0,0,0,25660
+r3eopt,"Movies ↔ TV Shows, warm",14,59,first_focused_card,29,0,0,0,0,28128
+r3eopt,"Movies ↔ TV Shows, warm",15,54,first_focused_card,35,0,0,0,0,29013
+r3eopt,"Movies ↔ TV Shows, warm",16,61,first_focused_card,28,0,0,0,0,29917
+r3eopt,"Movies ↔ TV Shows, warm",17,58,first_focused_card,28,0,0,0,0,30898
+r3eopt,"Movies ↔ TV Shows, warm",18,59,first_focused_card,27,0,0,0,0,31879
+r3eopt,"Movies ↔ TV Shows, warm",19,62,first_focused_card,33,0,0,0,0,32751
+r3eopt,"Movies ↔ TV Shows, warm",20,46,first_focused_card,27,0,0,0,0,33715
+r3eopt,"Movies ↔ TV Shows, warm",21,68,first_focused_card,41,5,0,0,0,34908
+r3eopt,"Movies ↔ TV Shows, warm",22,53,first_focused_card,32,0,0,0,0,40260
+r3eopt,"Movies ↔ TV Shows, warm",23,48,first_focused_card,28,0,0,0,0,41161
+r3eopt,"Movies ↔ TV Shows, warm",24,79,first_focused_card,30,3,0,0,0,42206
+r3eopt,"Movies ↔ TV Shows, warm",25,73,first_focused_card,33,0,0,0,0,27319
+r3eopt,"Movies ↔ TV Shows, warm",26,53,first_focused_card,32,0,0,0,0,28364
+r3eopt,"Movies ↔ TV Shows, warm",27,52,first_focused_card,31,0,0,0,0,29297
+r3eopt,"Movies ↔ TV Shows, warm",28,57,first_focused_card,35,0,0,0,0,30297
+r3eopt,"Movies ↔ TV Shows, warm",29,59,first_focused_card,28,0,0,0,0,31165
+r3eopt,"Movies ↔ TV Shows, warm",30,61,first_focused_card,40,0,0,0,0,32082
+r3eopt,"Movies ↔ TV Shows, warm",31,61,first_focused_card,30,0,0,0,0,33002
+r3eopt,"Movies ↔ TV Shows, warm",32,59,first_focused_card,28,0,0,0,0,34018
+r3eopt,"Movies ↔ TV Shows, warm",33,54,first_focused_card,33,5,0,0,0,35239
+r3eopt,"Movies ↔ TV Shows, warm",34,61,first_focused_card,27,0,0,0,0,23392
+r3eopt,"Movies ↔ TV Shows, warm",35,55,first_focused_card,29,0,0,0,0,24389
+r3eopt,"Movies ↔ TV Shows, warm",36,61,first_focused_card,31,5,0,0,0,25674
+r3eopt,"Movies ↔ TV Shows, warm",37,57,first_focused_card,32,0,0,0,0,33502
+r3eopt,"Movies ↔ TV Shows, warm",38,56,first_focused_card,34,0,0,0,0,34387
+r3eopt,"Movies ↔ TV Shows, warm",39,50,first_focused_card,30,0,0,0,0,35272
+r3eopt,"Movies ↔ TV Shows, warm",40,61,first_focused_card,31,0,0,0,0,36208
+r3eopt,"Movies ↔ TV Shows, warm",41,53,first_focused_card,32,0,0,0,0,37204
+r3eopt,"Movies ↔ TV Shows, warm",42,47,first_focused_card,27,0,0,0,0,38025
+r3eopt,"Movies ↔ TV Shows, warm",43,51,first_focused_card,31,0,0,0,0,39006
+r3eopt,"Movies ↔ TV Shows, warm",44,59,first_focused_card,30,0,0,0,0,39926
+r3eopt,"Movies ↔ TV Shows, warm",45,61,first_focused_card,30,3,0,0,0,40970
+r3eopt,"Movies ↔ TV Shows, warm",46,59,first_focused_card,29,0,0,0,0,26451
+r3eopt,"Movies ↔ TV Shows, warm",47,53,first_focused_card,31,0,0,0,0,27671
+r3eopt,"Movies ↔ TV Shows, warm",48,71,first_focused_card,41,5,0,0,0,28895
+r3eopt,"Movies ↔ TV Shows, warm",49,52,first_focused_card,30,0,0,0,0,35791
+r3eopt,"Movies ↔ TV Shows, warm",50,59,first_focused_card,27,0,0,0,0,36821
+r3eopt,"Movies ↔ TV Shows, warm",51,68,first_focused_card,34,0,0,0,0,37692
+r3eopt,Collections card after expiry,1,2951,first_focused_card,2776,3,192689,0,0,39108
+r3eopt,Collections card on return,15,56,first_focused_card,34,0,0,0,0,22905
+r3eopt,Collections card on return,16,68,first_focused_card,40,0,0,0,0,23965
+r3eopt,Collections card on return,17,60,first_focused_card,43,0,0,0,0,24866
+r3eopt,"Movie details, first visit",1,515,play_focused,486,5,7454,0,1,34872
+r3eopt,Movie confirmation on first visit,1,,details_verified,472,1,7454,0,1,34679
+r3eopt,"Movie details, return to Play focus",1,88,play_focused,52,1,0,0,0,20370
+r3eopt,Movie confirmation on return,1,,details_verified,367,1,7455,0,1,21374
+r3eopt,"Movie details, return to Play focus",2,93,play_focused,49,1,0,0,0,24315
+r3eopt,Movie confirmation on return,2,,details_verified,336,1,7481,0,1,25257
+r3eopt,"Movie details, return to Play focus",3,74,play_focused,40,1,0,0,0,26725
+r3eopt,Movie confirmation on return,3,,details_verified,338,1,7527,0,1,27505
+r3eopt,"Movie details, return to Play focus",4,80,play_focused,42,1,0,0,0,28862
+r3eopt,Movie confirmation on return,4,,details_verified,342,1,7483,0,1,29818
+r3eopt,"Movie details, return to Play focus",5,78,play_focused,51,1,0,0,0,31255
+r3eopt,Movie confirmation on return,5,,details_verified,489,1,7538,0,1,32309
+r3eopt,"Movie details, return to Play focus",6,70,play_focused,44,1,0,0,0,33696
+r3eopt,Movie confirmation on return,6,,details_verified,432,1,7457,0,1,34734
+r3eopt,"Movie details, return to Play focus",7,75,play_focused,45,1,0,0,0,36172
+r3eopt,Movie confirmation on return,7,,details_verified,484,1,7534,0,1,37080
+r3eopt,"Movie details, return to Play focus",8,85,play_focused,55,1,0,0,0,26489
+r3eopt,Movie confirmation on return,8,,details_verified,402,1,7481,0,1,28022
+r3eopt,"Movie details, return to Play focus",9,82,play_focused,49,1,0,0,0,29474
+r3eopt,Movie confirmation on return,9,,details_verified,360,1,7461,0,1,30462
+r3eopt,"Movie details, return to Play focus",10,74,play_focused,43,1,0,0,0,31835
+r3eopt,Movie confirmation on return,10,,details_verified,365,1,7468,0,1,32777
+r3eopt,"Movie details, return to Play focus",11,84,play_focused,50,1,0,0,0,34149
+r3eopt,Movie confirmation on return,11,,details_verified,477,1,7484,0,1,35153
+r3eopt,"Movie details, return to Play focus",12,87,play_focused,47,1,0,0,0,36461
+r3eopt,Movie confirmation on return,12,,details_verified,437,1,7496,0,1,37354
+r3eopt,"Movie details, return to Play focus",13,74,play_focused,46,1,0,0,0,38774
+r3eopt,Movie confirmation on return,13,,details_verified,501,1,7466,0,1,38854
+r3eopt,"Movie details, return to Play focus",14,77,play_focused,40,1,0,0,0,21957
+r3eopt,Movie confirmation on return,14,,details_verified,369,1,7461,0,1,22739
+r3eopt,"Movie details, return to Play focus",15,73,play_focused,43,1,0,0,0,24095
+r3eopt,Movie confirmation on return,15,,details_verified,418,1,7519,0,1,24827
+r3eopt,"Movie details, return to Play focus",16,79,play_focused,42,1,0,0,0,26216
+r3eopt,Movie confirmation on return,16,,details_verified,373,1,7546,0,1,26964
+r3eopt,"Movie details, return to Play focus",17,74,play_focused,46,1,0,0,0,28401
+r3eopt,Movie confirmation on return,17,,details_verified,480,1,7463,0,1,29309
+r3eopt,"Movie details, return to Play focus",18,75,play_focused,43,1,0,0,0,30811
+r3eopt,Movie confirmation on return,18,,details_verified,443,1,7445,0,1,31754
+r3eopt,"Movie details, return to Play focus",19,76,play_focused,42,1,0,0,0,33173
+r3eopt,Movie confirmation on return,19,,details_verified,306,1,7454,0,1,34161
+r3eopt,"Movie details, return to Play focus",20,73,play_focused,44,1,0,0,0,22876
+r3eopt,Movie confirmation on return,20,,details_verified,335,1,7461,0,1,24120
+r3eopt,"Movie details, return to Play focus",21,66,play_focused,44,1,0,0,0,26133
+r3eopt,Movie confirmation on return,21,,details_verified,327,1,7462,0,1,26865
+r3eopt,"Movie details, return to Play focus",22,88,play_focused,46,1,0,0,0,28333
+r3eopt,Movie confirmation on return,22,,details_verified,338,1,7468,0,1,29340
+r3eopt,"Movie details, return to Play focus",23,64,play_focused,40,1,0,0,0,30727
+r3eopt,Movie confirmation on return,23,,details_verified,320,1,7514,0,1,31667
+r3eopt,"Movie details, return to Play focus",24,66,play_focused,41,1,0,0,0,33104
+r3eopt,Movie confirmation on return,24,,details_verified,306,1,7467,0,1,34044
+r3eopt,"Movie details, return to Play focus",25,69,play_focused,44,1,0,0,0,36681
+r3eopt,Movie confirmation on return,25,,details_verified,516,1,7581,0,1,37687
+r3eopt,"Movie details, return to Play focus",26,78,play_focused,48,1,0,0,0,26063
+r3eopt,Movie confirmation on return,26,,details_verified,429,1,7483,0,1,26957
+r3eopt,"Movie details, return to Play focus",27,71,play_focused,43,1,0,0,0,28112
+r3eopt,Movie confirmation on return,27,,details_verified,320,1,7477,0,1,28828
+r3eopt,"Movie details, return to Play focus",28,60,play_focused,38,1,0,0,0,29969
+r3eopt,Movie confirmation on return,28,,details_verified,314,1,7518,0,1,30669
+r3eopt,"Movie details, return to Play focus",29,73,play_focused,37,1,0,0,0,31890
+r3eopt,Movie confirmation on return,29,,details_verified,296,1,7484,0,1,32622
+r3eopt,"Movie details, return to Play focus",30,88,play_focused,44,1,0,0,0,33730
+r3eopt,Movie confirmation on return,30,,details_verified,295,1,7468,0,1,34449
+r3eopt,"Movie details, return to Play focus",31,77,play_focused,40,1,0,0,0,35684
+r3eopt,Movie confirmation on return,31,,details_verified,297,1,7461,0,1,36560
+r3eopt,"Movie details, return to Play focus",32,77,play_focused,41,1,0,0,0,25864
+r3eopt,Movie confirmation on return,32,,details_verified,382,1,7456,0,1,26885
+r3eopt,"Movie details, return to Play focus",33,65,play_focused,38,1,0,0,0,28057
+r3eopt,Movie confirmation on return,33,,details_verified,321,1,7505,0,1,29109
+r3eopt,"Movie details, return to Play focus",34,66,play_focused,42,1,0,0,0,30298
+r3eopt,Movie confirmation on return,34,,details_verified,318,1,7511,0,1,31224
+r3eopt,"Movie details, return to Play focus",35,72,play_focused,44,1,0,0,0,32476
+r3eopt,Movie confirmation on return,35,,details_verified,305,1,7468,0,1,33512
+r3eopt,"Movie details, return to Play focus",36,78,play_focused,48,1,0,0,0,34781
+r3eopt,Movie confirmation on return,36,,details_verified,313,1,7490,0,1,35785
+r3eopt,"Movie details, return to Play focus",37,66,play_focused,39,1,0,0,0,37942
+r3eopt,Movie confirmation on return,37,,details_verified,308,1,7477,0,1,38882
+r3eopt,"Movie details, return to Play focus",38,97,play_focused,49,1,0,0,0,40182
+r3eopt,Movie confirmation on return,38,,details_verified,303,1,7467,0,1,40246
+r3eopt,"Movie details, return to Play focus",39,73,play_focused,38,1,0,0,0,24234
+r3eopt,Movie confirmation on return,39,,details_verified,314,1,7485,0,1,24966
+r3eopt,"Movie details, return to Play focus",40,82,play_focused,43,1,0,0,0,26170
+r3eopt,Movie confirmation on return,40,,details_verified,298,1,7484,0,1,27176
+r3eopt,"Movie details, return to Play focus",41,69,play_focused,44,1,0,0,0,28333
+r3eopt,Movie confirmation on return,41,,details_verified,314,1,7456,0,1,29321
+r3eopt,"Movie details, return to Play focus",42,72,play_focused,42,1,0,0,0,30493
+r3eopt,Movie confirmation on return,42,,details_verified,312,1,7445,0,1,31467
+r3eopt,"Movie details, return to Play focus",43,64,play_focused,39,1,0,0,0,32687
+r3eopt,Movie confirmation on return,43,,details_verified,306,1,7438,0,1,33659
+r3eopt,"Movie details, return to Play focus",44,72,play_focused,41,1,0,0,0,34895
+r3eopt,Movie confirmation on return,44,,details_verified,334,1,7434,0,1,35803
+r3eopt,"Movie details, return to Play focus",45,87,play_focused,42,1,0,0,0,26799
+r3eopt,Movie confirmation on return,45,,details_verified,338,1,7460,0,1,27819
+r3eopt,"Movie details, return to Play focus",46,69,play_focused,40,1,0,0,0,29154
+r3eopt,Movie confirmation on return,46,,details_verified,309,1,7455,0,1,30192
+r3eopt,"Movie details, return to Play focus",47,73,play_focused,41,1,0,0,0,31428
+r3eopt,Movie confirmation on return,47,,details_verified,312,1,7432,0,1,32192
+r3eopt,"Movie details, return to Play focus",48,87,play_focused,46,1,0,0,0,33332
+r3eopt,Movie confirmation on return,48,,details_verified,307,1,7456,0,1,34240
+r3eopt,"Movie details, return to Play focus",49,73,play_focused,46,1,0,0,0,36482
+r3eopt,Movie confirmation on return,49,,details_verified,311,1,7457,0,1,37263
+r3eopt,"Movie details, return to Play focus",50,74,play_focused,38,1,0,0,0,38420
+r3eopt,Movie confirmation on return,50,,details_verified,301,2,7443,0,1,39378
+r3eopt,"Requests, first cached entry",1,228,requests_entry,102,8,0,0,0,33854
+r3eopt,"Requests, full refresh",1,1001,requests_sync_complete,991,22,428457,5,4,41093
+r3eopt,"Requests, first cached entry",2,128,requests_entry,75,3,0,0,0,27287
+r3eopt,"Requests, full refresh",2,953,requests_sync_complete,938,4,132247,0,2,29385
+r3eopt,"Requests, first cached entry",3,110,requests_entry,68,2,0,0,0,30881
+r3eopt,"Requests, full refresh",3,962,requests_sync_complete,953,4,132247,0,1,33057
+r3eopt,Search to matching card,1,404,search_result,393,4,1513,0,0,35313
+r3eopt,Search to matching card,2,431,search_result,410,4,1812,0,0,36527
+r3eopt,Search to matching card,3,476,search_result,375,5,717,0,0,37360
+r3eopt,Search to matching card,4,425,search_result,416,4,1588,0,0,38434
+r3eopt,Search to matching card,5,438,search_result,427,5,1792,1,0,39059
+r3eopt,Search to matching card,6,399,search_result,391,5,1869,0,0,39653
+r3eopt,Search to matching card,7,386,search_result,377,5,1588,1,0,40214
+r3eopt,Search to matching card,8,388,search_result,379,4,1873,0,0,21100
+r3eopt,Search to matching card,9,404,search_result,393,5,1887,0,0,21854
+r3eopt,Search to matching card,10,485,search_result,476,4,1513,0,0,22671
+r3eopt,Search to matching card,11,539,search_result,525,4,1792,0,0,23561
+r3eopt,Search to matching card,12,522,search_result,511,5,2599,0,0,24379
+r3eopt,Search to matching card,13,310,search_result,301,4,1552,0,0,25597
+r3eopt,Search to matching card,14,569,search_result,556,4,1848,0,0,26778
+r3eopt,Search to matching card,15,472,search_result,373,5,717,0,0,29048
+r3eopt,Search to matching card,16,303,search_result,296,4,1552,0,0,30409
+r3eopt,Search to matching card,17,576,search_result,561,4,1797,0,0,31099
+r3eopt,Search to matching card,18,385,search_result,377,5,1869,0,0,31868
+r3eopt,Search final key to matching card,1,499,search_result,490,4,1513,0,0,33456
+r3eopt,Search final key to matching card,2,683,search_result,674,4,1848,0,0,34814
+r3eopt,Search final key to matching card,3,583,search_result,574,5,1869,0,0,35839
+r3eopt,Search final key to matching card,4,499,search_result,489,4,1552,0,0,37202
+r3eopt,Search final key to matching card,5,496,search_result,488,4,1812,0,0,38544
+r3eopt,Search final key to matching card,6,500,search_result,491,5,1887,0,0,20825
+r3eopt,Search final key to matching card,7,586,search_result,575,4,1552,0,0,21919
+r3eopt,Search final key to matching card,8,697,search_result,690,4,1797,0,0,23341
+r3eopt,Search final key to matching card,9,583,search_result,575,5,2586,0,0,24432
+r3eopt,Search final key to matching card,10,482,search_result,475,4,1552,0,0,25618
+r3eopt,Search final key to matching card,11,583,search_result,575,4,1812,0,0,26864
+r3eopt,Search final key to matching card,12,487,search_result,475,5,1887,0,0,27762
+r3eopt,Search final key to matching card,13,583,search_result,574,4,1541,0,0,29060
+r3eopt,Search final key to matching card,14,763,search_result,754,4,1797,0,0,30306
+r3eopt,Search final key to matching card,15,681,search_result,584,5,717,0,0,31156
+r3eopt,Search final key to matching card,16,582,search_result,575,4,1513,0,0,32646
+r3eopt,Search final key to matching card,17,599,search_result,587,4,1812,0,0,34341
+r3eopt,Search final key to matching card,18,603,search_result,591,5,1887,0,0,35431
+r3eopt,Search to matching card,19,487,search_result,471,4,1552,0,0,31931
+r3eopt,Search to matching card,20,402,search_result,384,4,1812,0,0,33081
+r3eopt,Search to matching card,21,399,search_result,382,5,1887,0,0,33867
+r3eopt,Search to matching card,22,396,search_result,384,4,1552,0,0,34732
+r3eopt,Search to matching card,23,416,search_result,408,4,1812,0,0,35817
+r3eopt,Search to matching card,24,403,search_result,394,5,2610,0,0,36683
+r3eopt,Search to matching card,25,486,search_result,477,4,1513,0,0,37452
+r3eopt,Search to matching card,26,490,search_result,481,4,1848,0,0,38570
+r3eopt,Search to matching card,27,387,search_result,378,5,1880,0,0,39067
+r3eopt,Search to matching card,28,472,search_result,462,4,1541,0,0,23536
+r3eopt,Search to matching card,29,504,search_result,494,4,1792,0,0,24622
+r3eopt,Search to matching card,30,314,search_result,306,5,1880,0,0,25520
+r3eopt,Search to matching card,31,419,search_result,411,4,1552,0,0,26737
+r3eopt,Search to matching card,32,390,search_result,382,5,1837,0,0,27967
+r3eopt,Search to matching card,33,469,search_result,372,5,717,0,0,30112
+r3eopt,Search to matching card,34,403,search_result,395,4,1513,0,0,31426
+r3eopt,Search to matching card,35,394,search_result,380,4,1812,0,0,32495
+r3eopt,Search to matching card,36,466,search_result,371,5,717,0,0,33105
+r3eopt,Search final key to matching card,19,618,search_result,606,4,1552,0,0,34773
+r3eopt,Search final key to matching card,20,495,search_result,483,4,1848,0,0,36178
+r3eopt,Search final key to matching card,21,666,search_result,570,5,717,0,0,36965
+r3eopt,Search final key to matching card,22,483,search_result,474,4,1552,0,0,38503
+r3eopt,Search final key to matching card,23,483,search_result,475,4,1812,0,0,20059
+r3eopt,Search final key to matching card,24,679,search_result,669,5,1867,0,0,21037
+r3eopt,Search final key to matching card,25,672,search_result,654,4,1541,0,0,22432
+r3eopt,Search final key to matching card,26,616,search_result,608,4,1812,0,0,24078
+r3eopt,Search final key to matching card,27,588,search_result,568,5,2637,0,0,25072
+r3eopt,Search final key to matching card,28,731,search_result,723,4,1513,0,0,26370
+r3eopt,Search final key to matching card,29,487,search_result,473,4,1797,0,0,27873
+r3eopt,Search final key to matching card,30,481,search_result,473,5,1880,0,0,28754
+r3eopt,Search final key to matching card,31,499,search_result,491,4,1552,0,0,30227
+r3eopt,Search final key to matching card,32,666,search_result,658,4,1797,0,0,31650
+r3eopt,Search final key to matching card,33,495,search_result,486,5,1880,0,0,32596
+r3eopt,Search final key to matching card,34,498,search_result,491,4,1552,0,0,33829
+r3eopt,Search final key to matching card,35,583,search_result,575,4,1797,0,0,35172
+r3eopt,Search final key to matching card,36,488,search_result,472,5,1893,0,0,36069
+r3eopt,Search to matching card,37,443,search_result,426,4,1552,0,0,32641
+r3eopt,Search to matching card,38,415,search_result,401,4,1797,0,0,33775
+r3eopt,Search to matching card,39,401,search_result,382,5,2586,0,0,34704
+r3eopt,Search to matching card,40,386,search_result,376,4,1552,0,0,35890
+r3eopt,Search to matching card,41,486,search_result,478,4,1793,0,0,37055
+r3eopt,Search to matching card,42,533,search_result,525,5,2586,0,0,37872
+r3eopt,Search to matching card,43,317,search_result,308,4,1552,0,0,38438
+r3eopt,Search to matching card,44,603,search_result,590,4,1797,0,0,21948
+r3eopt,Search to matching card,45,587,search_result,576,5,2586,0,0,22669
+r3eopt,Search to matching card,46,486,search_result,476,4,1513,0,0,23839
+r3eopt,Search to matching card,47,387,search_result,377,4,1793,0,0,24529
+r3eopt,Search to matching card,48,389,search_result,375,5,2596,0,0,25410
+r3eopt,Search to matching card,49,403,search_result,391,4,1541,0,0,26548
+r3eopt,Search to matching card,50,398,search_result,389,4,1792,0,0,27697
+r3eopt,Search to matching card,51,388,search_result,378,5,1887,0,0,29987
+r3eopt,Search final key to matching card,37,498,search_result,490,4,1513,0,0,31542
+r3eopt,Search final key to matching card,38,500,search_result,491,4,1812,0,0,33141
+r3eopt,Search final key to matching card,39,483,search_result,474,5,1887,0,0,34087
+r3eopt,Search final key to matching card,40,481,search_result,473,4,1552,0,0,35336
+r3eopt,Search final key to matching card,41,681,search_result,672,4,1812,0,0,36791
+r3eopt,Search final key to matching card,42,499,search_result,491,5,1887,0,0,37801
+r3eopt,Search final key to matching card,43,483,search_result,473,4,1552,0,0,22331
+r3eopt,Search final key to matching card,44,497,search_result,490,4,1812,0,0,23641
+r3eopt,Search final key to matching card,45,583,search_result,470,5,717,0,0,24507
+r3eopt,Search final key to matching card,46,483,search_result,473,4,1552,0,0,25613
+r3eopt,Search final key to matching card,47,479,search_result,470,4,1792,0,0,26939
+r3eopt,Search final key to matching card,48,582,search_result,504,5,717,0,0,27757
+r3eopt,Search final key to matching card,49,1002,search_result,994,4,1513,0,0,30612
+r3eopt,Search final key to matching card,50,733,search_result,724,4,1822,0,0,32051
+r3eopt,Search final key to matching card,51,499,search_result,491,5,1887,0,0,32933
+r3eopt,First Netflix visit,1,434,streaming_title,390,6,934,0,1,53926
+r3eopt,Netflix selectable title on return,1,412,streaming_title,384,4,934,0,1,53632
+r3eopt,Netflix selectable title on return,2,675,streaming_title,396,4,934,0,0,56626
+r3eopt,Netflix selectable title on return,3,401,streaming_title,369,4,934,0,0,59540
+r3eopt,Netflix selectable title on return,4,394,streaming_title,361,4,934,0,1,62454
+r3eopt,Netflix selectable title on return,5,414,streaming_title,380,4,934,0,0,65383
+r3eopt,Netflix filter change,1,100,streaming_title,23,1,0,0,0,66682
+r3eopt,Netflix filter change,2,84,streaming_title,32,1,0,0,0,67579
+r3eopt,Netflix filter change,3,66,streaming_title,23,0,0,0,0,68349
+r3eopt,Netflix filter change,4,60,streaming_title,19,0,0,0,0,68574
+r3eopt,Netflix filter change,5,52,streaming_title,25,0,0,0,0,68927
+r3eopt,Netflix filter change,6,50,streaming_title,23,0,0,0,0,69296
+r3eopt,Netflix filter change,7,46,streaming_title,18,0,0,0,0,69570
+r3eopt,Netflix filter change,8,55,streaming_title,27,0,0,0,0,69875
+r3eopt,Netflix filter change,9,52,streaming_title,26,0,0,0,0,70245
+r3eopt,Netflix filter change,10,49,streaming_title,18,0,0,0,0,70485
+r3eopt,Netflix filter change,11,53,streaming_title,27,0,0,0,0,70806
+r3eopt,Netflix filter change,12,49,streaming_title,25,0,0,0,0,71192
+r3eopt,Netflix filter change,13,45,streaming_title,22,0,0,0,0,71433
+r3eopt,Netflix filter change,14,54,streaming_title,29,0,0,0,0,71819
+r3eopt,Netflix filter change,15,62,streaming_title,25,0,0,0,0,73580
+r3eopt,Netflix filter change,16,46,streaming_title,22,0,0,0,0,73837
+r3eopt,Netflix filter change,17,66,streaming_title,25,0,0,0,0,74174
+r3eopt,Netflix filter change,18,51,streaming_title,26,0,0,0,0,74528
+r3eopt,Netflix filter change,19,52,streaming_title,20,0,0,0,0,74768
+r3eopt,Netflix filter change,20,51,streaming_title,26,0,0,0,0,75106
+r3eopt,Netflix filter change,21,57,streaming_title,30,0,0,0,0,75475
+r3eopt,Netflix filter change,22,64,streaming_title,15,0,0,0,0,53219
+r3eopt,Netflix filter change,23,57,streaming_title,22,0,0,0,0,53555
+r3eopt,Netflix filter change,24,50,streaming_title,19,0,0,0,0,53958
+r3eopt,Netflix filter change,25,45,streaming_title,18,0,0,0,0,54214
+r3eopt,Netflix filter change,26,51,streaming_title,25,0,0,0,0,54551
+r3eopt,Netflix filter change,27,61,streaming_title,22,0,0,0,0,54905
+r3eopt,Netflix filter change,28,47,streaming_title,18,0,0,0,0,55146
+r3eopt,Netflix filter change,29,53,streaming_title,24,0,0,0,0,55467
+r3eopt,Netflix filter change,30,49,streaming_title,25,0,0,0,0,55869
+r3eopt,Netflix filter change,31,42,streaming_title,19,0,0,0,0,56126
+r3eopt,Netflix filter change,32,51,streaming_title,26,0,0,0,0,56446
+r3eopt,Netflix filter change,33,63,streaming_title,21,0,0,0,0,56817
+r3eopt,Netflix filter change,34,46,streaming_title,22,0,0,0,0,57041
+r3eopt,Netflix filter change,35,52,streaming_title,23,0,0,0,0,57379
+r3eopt,Netflix filter change,36,50,streaming_title,24,0,0,0,0,57732
+r3eopt,Netflix filter change,37,47,streaming_title,16,0,0,0,0,57990
+r3eopt,Netflix filter change,38,53,streaming_title,23,0,0,0,0,58294
+r3eopt,Netflix filter change,39,53,streaming_title,24,0,0,0,0,58664
+r3eopt,Netflix filter change,40,50,streaming_title,19,0,0,0,0,58889
+r3eopt,Netflix filter change,41,52,streaming_title,21,0,0,0,0,59210
+r3eopt,Netflix filter change,42,62,streaming_title,23,0,0,0,0,59595
+r3eopt,Netflix filter change,43,45,streaming_title,17,0,0,0,0,59853
+r3eopt,Netflix filter change,44,55,streaming_title,25,0,0,0,0,60190
+r3eopt,Netflix filter change,45,64,streaming_title,23,0,0,0,0,60576
+r3eopt,Netflix filter change,46,44,streaming_title,20,0,0,0,0,60832
+r3eopt,Netflix filter change,47,50,streaming_title,22,0,0,0,0,61185
+r3eopt,Netflix filter change,48,61,streaming_title,24,0,0,0,0,61555
+r3eopt,Netflix filter change,49,47,streaming_title,22,0,0,0,0,61818
+r3eopt,Netflix filter change,50,54,streaming_title,22,0,0,0,0,63672
+r3eopt,Netflix filter change,51,48,streaming_title,24,0,0,0,0,64042
+r3eopt,Netflix filter change,52,47,streaming_title,17,0,0,0,0,64267
+r3eopt,Netflix filter change,53,49,streaming_title,20,0,0,0,0,64604
+r3eopt,Netflix filter change,54,48,streaming_title,22,0,0,0,0,64958
+r3eopt,Netflix selectable title on return,6,796,streaming_title,745,5,934,0,1,67236
+r3eopt,Netflix selectable title on return,7,428,streaming_title,395,4,934,0,1,71301
+r3eopt,Netflix selectable title on return,8,385,streaming_title,343,4,934,0,1,74295
+r3eopt,Netflix selectable title on return,9,418,streaming_title,376,4,934,0,1,76137
+r3eopt,Netflix selectable title on return,10,384,streaming_title,366,4,934,0,0,59502
+r3eopt,"Requests, first cached entry",4,132,requests_entry,78,3,0,0,0,73244
+r3eopt,"Requests, full refresh",4,1121,requests_sync_complete,1109,5,132247,0,2,75213
+r3eopt,"Requests, first cached entry",5,120,requests_entry,74,3,0,0,0,67943
+r3eopt,"Requests, full refresh",5,989,requests_sync_complete,976,4,132247,0,2,69880
+r3eopt,"Requests, first cached entry",6,108,requests_entry,65,2,0,0,0,71375
+r3eopt,"Requests, full refresh",6,936,requests_sync_complete,925,4,132247,0,2,73392
+r3eopt,"Requests, first cached entry",7,100,requests_entry,67,3,0,0,0,74823
+r3eopt,"Requests, full refresh",7,939,requests_sync_complete,926,4,132247,0,1,75352
+r3eopt,"Requests, first cached entry",8,113,requests_entry,67,2,0,0,0,30990
+r3eopt,"Requests, full refresh",8,1010,requests_sync_complete,995,4,132247,0,1,33167
+r3eopt,"Requests, first cached entry",9,107,requests_entry,64,3,0,0,0,34518
+r3eopt,"Requests, full refresh",9,990,requests_sync_complete,977,4,132247,0,2,36519
+r3eopt,"Requests, first cached entry",10,102,requests_entry,60,2,0,0,0,47401
+r3eopt,"Requests, full refresh",10,927,requests_sync_complete,915,4,132247,0,2,49370
+r3fopt,First Collections selectable card,1,1738,first_focused_card,1482,3,2736,0,2,30696
+r3fopt,Collections card on return,1,72,first_focused_card,42,0,0,0,0,32239
+r3fopt,Collections card on return,2,61,first_focused_card,43,0,0,0,0,33141
+r3fopt,Collections card on return,3,62,first_focused_card,40,0,0,0,0,19439
+r3fopt,Collections card on return,4,63,first_focused_card,42,1,0,0,0,23318
+r3fopt,Collections card on return,5,64,first_focused_card,44,0,0,0,0,35336
+r3fopt,Collections card on return,6,63,first_focused_card,34,0,0,0,0,27268
+r3fopt,Collections card on return,7,52,first_focused_card,43,0,0,0,0,28431
+r3fopt,"Movies ↔ TV Shows, warm",1,58,first_focused_card,37,0,0,0,0,26872
+r3fopt,"Movies ↔ TV Shows, warm",2,56,first_focused_card,36,0,0,0,0,27805
+r3fopt,"Movies ↔ TV Shows, warm",3,56,first_focused_card,35,0,0,0,0,28757
+r3fopt,"Movies ↔ TV Shows, warm",4,58,first_focused_card,31,0,0,0,0,29706
+r3fopt,"Movies ↔ TV Shows, warm",5,64,first_focused_card,28,0,0,0,0,30658
+r3fopt,"Movies ↔ TV Shows, warm",6,70,first_focused_card,31,0,0,0,0,33014
+r3fopt,"Movies ↔ TV Shows, warm",7,57,first_focused_card,34,0,0,0,0,33979
+r3fopt,"Movies ↔ TV Shows, warm",8,61,first_focused_card,36,0,0,0,0,34879
+r3fopt,"Movies ↔ TV Shows, warm",9,80,first_focused_card,36,5,0,0,0,36135
+r3fopt,"Movies ↔ TV Shows, warm",10,52,first_focused_card,31,0,0,0,0,24615
+r3fopt,"Movies ↔ TV Shows, warm",11,47,first_focused_card,26,0,0,0,0,25580
+r3fopt,"Movies ↔ TV Shows, warm",12,71,first_focused_card,42,3,0,0,0,26707
+r3fopt,"Movies ↔ TV Shows, warm",13,56,first_focused_card,38,0,0,0,0,34101
+r3fopt,"Movies ↔ TV Shows, warm",14,54,first_focused_card,34,0,0,0,0,35001
+r3fopt,"Movies ↔ TV Shows, warm",15,66,first_focused_card,38,0,0,0,0,35953
+r3fopt,"Movies ↔ TV Shows, warm",16,61,first_focused_card,39,0,0,0,0,36885
+r3fopt,"Movies ↔ TV Shows, warm",17,57,first_focused_card,37,0,0,0,0,37770
+r3fopt,"Movies ↔ TV Shows, warm",18,68,first_focused_card,31,0,0,0,0,38674
+r3fopt,"Movies ↔ TV Shows, warm",19,62,first_focused_card,41,0,0,0,0,21050
+r3fopt,"Movies ↔ TV Shows, warm",20,64,first_focused_card,27,0,0,0,0,21936
+r3fopt,"Movies ↔ TV Shows, warm",21,70,first_focused_card,35,5,0,0,0,23352
+r3fopt,"Movies ↔ TV Shows, warm",22,52,first_focused_card,30,0,0,0,0,29667
+r3fopt,"Movies ↔ TV Shows, warm",23,56,first_focused_card,31,0,0,0,0,30568
+r3fopt,"Movies ↔ TV Shows, warm",24,70,first_focused_card,38,5,0,0,0,31856
+r3fopt,"Movies ↔ TV Shows, warm",25,60,first_focused_card,40,0,0,0,0,39361
+r3fopt,"Movies ↔ TV Shows, warm",26,63,first_focused_card,39,0,0,0,0,40662
+r3fopt,"Movies ↔ TV Shows, warm",27,60,first_focused_card,34,0,0,0,0,23288
+r3fopt,"Movies ↔ TV Shows, warm",28,52,first_focused_card,26,0,0,0,0,24284
+r3fopt,"Movies ↔ TV Shows, warm",29,50,first_focused_card,29,0,0,0,0,26609
+r3fopt,"Movies ↔ TV Shows, warm",30,64,first_focused_card,33,0,0,0,0,27545
+r3fopt,"Movies ↔ TV Shows, warm",31,52,first_focused_card,25,0,0,0,0,28446
+r3fopt,"Movies ↔ TV Shows, warm",32,54,first_focused_card,31,0,0,0,0,29379
+r3fopt,"Movies ↔ TV Shows, warm",33,52,first_focused_card,33,5,0,0,0,30715
+r3fopt,"Movies ↔ TV Shows, warm",34,49,first_focused_card,28,0,0,0,0,37333
+r3fopt,"Movies ↔ TV Shows, warm",35,55,first_focused_card,32,0,0,0,0,38297
+r3fopt,"Movies ↔ TV Shows, warm",36,68,first_focused_card,33,4,0,0,0,39473
+r3fopt,"Movies ↔ TV Shows, warm",37,51,first_focused_card,29,0,0,0,0,27827
+r3fopt,"Movies ↔ TV Shows, warm",38,61,first_focused_card,41,0,0,0,0,28872
+r3fopt,"Movies ↔ TV Shows, warm",39,74,first_focused_card,38,0,0,0,0,29939
+r3fopt,"Movies ↔ TV Shows, warm",40,59,first_focused_card,26,0,0,0,0,30839
+r3fopt,"Movies ↔ TV Shows, warm",41,56,first_focused_card,31,0,0,0,0,31740
+r3fopt,"Movies ↔ TV Shows, warm",42,50,first_focused_card,29,0,0,0,0,32757
+r3fopt,"Movies ↔ TV Shows, warm",43,50,first_focused_card,28,0,0,0,0,33674
+r3fopt,"Movies ↔ TV Shows, warm",44,60,first_focused_card,28,0,0,0,0,34638
+r3fopt,"Movies ↔ TV Shows, warm",45,60,first_focused_card,29,5,0,0,0,35830
+r3fopt,"Movies ↔ TV Shows, warm",46,51,first_focused_card,28,0,0,0,0,24876
+r3fopt,"Movies ↔ TV Shows, warm",47,59,first_focused_card,29,0,0,0,0,25841
+r3fopt,"Movies ↔ TV Shows, warm",48,75,first_focused_card,41,5,0,0,0,27340
+r3fopt,"Movies ↔ TV Shows, warm",49,50,first_focused_card,30,0,0,0,0,34733
+r3fopt,"Movies ↔ TV Shows, warm",50,60,first_focused_card,29,0,0,0,0,35633
+r3fopt,"Movies ↔ TV Shows, warm",51,49,first_focused_card,29,0,0,0,0,36569
+r3fopt,Collections card after expiry,1,1285,first_focused_card,1258,3,2705,0,1,30037
+r3fopt,Collections card on return,8,61,first_focused_card,40,0,0,0,0,24822
+r3fopt,Collections card on return,9,50,first_focused_card,32,0,0,0,0,25755
+r3fopt,Collections card on return,10,51,first_focused_card,33,0,0,0,0,26720
+r3fopt,Collections card on return,11,63,first_focused_card,34,0,0,0,0,29125
+r3fopt,Collections card on return,12,60,first_focused_card,39,1,0,0,0,30047
+r3fopt,Collections card on return,13,58,first_focused_card,39,0,0,0,0,24774
+r3fopt,Collections card on return,14,54,first_focused_card,30,0,0,0,0,34091
+r3fopt,"Movie details, first visit",1,364,play_focused,338,5,5343,0,0,38841
+r3fopt,Movie confirmation on first visit,1,,details_verified,321,1,5343,0,0,38521
+r3fopt,"Movie details, return to Play focus",1,91,play_focused,53,1,0,0,0,20986
+r3fopt,Movie confirmation on return,1,,details_verified,276,1,5349,0,1,21270
+r3fopt,"Movie details, return to Play focus",2,93,play_focused,54,1,0,0,0,22963
+r3fopt,Movie confirmation on return,2,,details_verified,272,1,5352,0,1,23263
+r3fopt,"Movie details, return to Play focus",3,77,play_focused,45,1,0,0,0,25436
+r3fopt,Movie confirmation on return,3,,details_verified,301,1,5350,0,1,25722
+r3fopt,"Movie details, return to Play focus",4,79,play_focused,49,1,0,0,0,27302
+r3fopt,Movie confirmation on return,4,,details_verified,271,1,5406,0,1,27586
+r3fopt,"Movie details, return to Play focus",5,83,play_focused,54,1,0,0,0,29135
+r3fopt,Movie confirmation on return,5,,details_verified,259,1,5299,0,1,29435
+r3fopt,"Movie details, return to Play focus",6,94,play_focused,49,1,0,0,0,32516
+r3fopt,Movie confirmation on return,6,,details_verified,269,1,5343,0,1,32800
+r3fopt,"Movie details, return to Play focus",7,80,play_focused,50,1,0,0,0,34349
+r3fopt,Movie confirmation on return,7,,details_verified,311,1,5400,0,1,34717
+r3fopt,"Movie details, return to Play focus",8,80,play_focused,47,1,0,0,0,25307
+r3fopt,Movie confirmation on return,8,,details_verified,287,1,5398,0,1,25655
+r3fopt,"Movie details, return to Play focus",9,80,play_focused,43,1,0,0,0,27347
+r3fopt,Movie confirmation on return,9,,details_verified,256,1,5352,0,1,27600
+r3fopt,"Movie details, return to Play focus",10,84,play_focused,45,1,0,0,0,29260
+r3fopt,Movie confirmation on return,10,,details_verified,271,1,5322,0,1,29576
+r3fopt,"Movie details, return to Play focus",11,80,play_focused,53,1,0,0,0,31156
+r3fopt,Movie confirmation on return,11,,details_verified,270,1,5431,0,1,31443
+r3fopt,"Movie details, return to Play focus",12,77,play_focused,39,1,0,0,0,33006
+r3fopt,Movie confirmation on return,12,,details_verified,283,1,5339,0,1,33258
+r3fopt,"Movie details, return to Play focus",13,70,play_focused,40,1,0,0,0,34823
+r3fopt,Movie confirmation on return,13,,details_verified,259,1,5329,0,1,35140
+r3fopt,"Movie details, return to Play focus",14,82,play_focused,45,1,0,0,0,36784
+r3fopt,Movie confirmation on return,14,,details_verified,264,1,5400,0,1,37132
+r3fopt,"Movie details, return to Play focus",15,92,play_focused,53,1,0,0,0,38824
+r3fopt,Movie confirmation on return,15,,details_verified,274,1,5400,0,1,38824
+r3fopt,"Movie details, return to Play focus",16,74,play_focused,46,1,0,0,0,24176
+r3fopt,Movie confirmation on return,16,,details_verified,296,1,5350,0,1,24508
+r3fopt,"Movie details, return to Play focus",17,79,play_focused,46,1,0,0,0,26121
+r3fopt,Movie confirmation on return,17,,details_verified,272,1,5350,0,1,26405
+r3fopt,"Movie details, return to Play focus",18,61,play_focused,39,1,0,0,0,28850
+r3fopt,Movie confirmation on return,18,,details_verified,255,1,5383,0,1,29166
+r3fopt,"Movie details, return to Play focus",19,78,play_focused,43,1,0,0,0,30626
+r3fopt,Movie confirmation on return,19,,details_verified,273,1,5400,0,1,30944
+r3fopt,"Movie details, return to Play focus",20,71,play_focused,41,1,0,0,0,32228
+r3fopt,Movie confirmation on return,20,,details_verified,266,1,5343,0,1,32528
+r3fopt,"Movie details, return to Play focus",21,72,play_focused,39,1,0,0,0,25342
+r3fopt,Movie confirmation on return,21,,details_verified,300,1,5361,0,1,26155
+r3fopt,"Movie details, return to Play focus",22,76,play_focused,41,1,0,0,0,27519
+r3fopt,Movie confirmation on return,22,,details_verified,259,1,5431,0,1,27835
+r3fopt,"Movie details, return to Play focus",23,77,play_focused,43,1,0,0,0,29167
+r3fopt,Movie confirmation on return,23,,details_verified,291,1,5412,0,1,29533
+r3fopt,"Movie details, return to Play focus",24,75,play_focused,38,1,0,0,0,30881
+r3fopt,Movie confirmation on return,24,,details_verified,258,1,5401,0,1,31197
+r3fopt,"Movie details, return to Play focus",25,78,play_focused,41,1,0,0,0,32450
+r3fopt,Movie confirmation on return,25,,details_verified,281,1,5367,0,1,32766
+r3fopt,"Movie details, return to Play focus",26,76,play_focused,44,1,0,0,0,34115
+r3fopt,Movie confirmation on return,26,,details_verified,269,1,5350,0,1,34399
+r3fopt,"Movie details, return to Play focus",27,86,play_focused,46,1,0,0,0,35763
+r3fopt,Movie confirmation on return,27,,details_verified,264,1,5426,0,1,36113
+r3fopt,"Movie details, return to Play focus",28,69,play_focused,42,1,0,0,0,37445
+r3fopt,Movie confirmation on return,28,,details_verified,270,1,5387,0,1,37745
+r3fopt,"Movie details, return to Play focus",29,90,play_focused,46,1,0,0,0,21081
+r3fopt,Movie confirmation on return,29,,details_verified,261,1,5352,0,1,21414
+r3fopt,"Movie details, return to Play focus",30,76,play_focused,49,1,0,0,0,23250
+r3fopt,Movie confirmation on return,30,,details_verified,260,2,5349,0,1,24814
+r3fopt,"Movie details, return to Play focus",31,64,play_focused,41,1,0,0,0,26602
+r3fopt,Movie confirmation on return,31,,details_verified,263,1,5354,0,1,26952
+r3fopt,"Movie details, return to Play focus",32,69,play_focused,41,1,0,0,0,28550
+r3fopt,Movie confirmation on return,32,,details_verified,257,1,5400,0,1,28850
+r3fopt,"Movie details, return to Play focus",33,89,play_focused,47,1,0,0,0,30414
+r3fopt,Movie confirmation on return,33,,details_verified,293,1,5358,0,1,30683
+r3fopt,"Movie details, return to Play focus",34,74,play_focused,44,1,0,0,0,39131
+r3fopt,Movie confirmation on return,34,,details_verified,364,1,5382,0,1,39831
+r3fopt,"Movie details, return to Play focus",35,68,play_focused,41,1,0,0,0,22611
+r3fopt,Movie confirmation on return,35,,details_verified,267,1,5381,0,1,22929
+r3fopt,"Movie details, return to Play focus",36,78,play_focused,42,1,0,0,0,24309
+r3fopt,Movie confirmation on return,36,,details_verified,394,1,5343,0,1,24561
+r3fopt,"Movie details, return to Play focus",37,78,play_focused,41,1,0,0,0,25877
+r3fopt,Movie confirmation on return,37,,details_verified,267,1,5381,0,1,26194
+r3fopt,"Movie details, return to Play focus",38,75,play_focused,47,1,0,0,0,27558
+r3fopt,Movie confirmation on return,38,,details_verified,380,1,5343,0,1,27858
+r3fopt,"Movie details, return to Play focus",39,88,play_focused,46,1,0,0,0,29210
+r3fopt,Movie confirmation on return,39,,details_verified,265,1,5398,0,1,29545
+r3fopt,"Movie details, return to Play focus",40,80,play_focused,48,1,0,0,0,30812
+r3fopt,Movie confirmation on return,40,,details_verified,351,1,5392,0,1,31114
+r3fopt,"Movie details, return to Play focus",41,88,play_focused,46,1,0,0,0,32366
+r3fopt,Movie confirmation on return,41,,details_verified,272,1,5343,0,1,32635
+r3fopt,"Movie details, return to Play focus",42,79,play_focused,50,1,0,0,0,33971
+r3fopt,Movie confirmation on return,42,,details_verified,265,1,5381,0,1,34287
+r3fopt,"Movie details, return to Play focus",43,61,play_focused,40,1,0,0,0,35668
+r3fopt,Movie confirmation on return,43,,details_verified,274,1,5350,0,1,35954
+r3fopt,"Movie details, return to Play focus",44,77,play_focused,41,1,0,0,0,37222
+r3fopt,Movie confirmation on return,44,,details_verified,289,1,5343,0,1,37538
+r3fopt,"Movie details, return to Play focus",45,74,play_focused,41,1,0,0,0,38838
+r3fopt,Movie confirmation on return,45,,details_verified,258,1,5359,0,1,39123
+r3fopt,"Movie details, return to Play focus",46,79,play_focused,44,1,0,0,0,30527
+r3fopt,Movie confirmation on return,46,,details_verified,259,1,5350,0,1,30763
+r3fopt,"Movie details, return to Play focus",47,68,play_focused,43,1,0,0,0,32328
+r3fopt,Movie confirmation on return,47,,details_verified,257,1,5343,0,1,32662
+r3fopt,"Movie details, return to Play focus",48,63,play_focused,41,1,0,0,0,34210
+r3fopt,Movie confirmation on return,48,,details_verified,282,1,5448,0,1,34542
+r3fopt,"Movie details, return to Play focus",49,78,play_focused,41,1,0,0,0,36170
+r3fopt,Movie confirmation on return,49,,details_verified,254,1,5333,0,1,36486
+r3fopt,"Movie details, return to Play focus",50,76,play_focused,43,1,0,0,0,38127
+r3fopt,Movie confirmation on return,50,,details_verified,273,1,5402,0,1,38395
+r3fopt,"Requests, first cached entry",1,243,requests_entry,102,8,0,0,0,34673
+r3fopt,"Requests, full refresh",1,1147,requests_sync_complete,1123,27,428457,8,4,42279
+r3fopt,"Requests, first cached entry",2,119,requests_entry,72,3,0,0,0,23934
+r3fopt,"Requests, full refresh",2,921,requests_sync_complete,911,4,132247,0,2,25999
+r3fopt,"Requests, first cached entry",3,111,requests_entry,65,2,0,0,0,27511
+r3fopt,"Requests, full refresh",3,918,requests_sync_complete,907,4,132247,0,2,29543
+r3fopt,Collections card after expiry,2,1511,first_focused_card,1398,3,2705,0,1,31969
+r3fopt,Collections card on return,15,70,first_focused_card,47,0,0,0,0,24099
+r3fopt,Collections card on return,16,51,first_focused_card,33,0,0,0,0,25048
+r3fopt,Collections card on return,17,60,first_focused_card,38,0,0,0,0,25965
+r3fopt,Collections card on return,18,72,first_focused_card,40,0,0,0,0,26834
+r3fopt,Collections card on return,19,51,first_focused_card,33,1,0,0,0,27798
+r3fopt,Collections card on return,20,82,first_focused_card,45,0,0,0,0,24870
+r3fopt,Search to matching card,1,509,search_result,491,4,1540,0,0,36647
+r3fopt,Search to matching card,2,346,search_result,323,4,1848,0,0,37958
+r3fopt,Search to matching card,3,394,search_result,379,5,1893,0,0,21102
+r3fopt,Search to matching card,4,373,search_result,364,4,1541,0,0,21968
+r3fopt,Search to matching card,5,369,search_result,360,4,1812,0,0,22689
+r3fopt,Search to matching card,6,460,search_result,361,5,717,0,0,23427
+r3fopt,Search to matching card,7,406,search_result,395,4,1513,0,0,24772
+r3fopt,Search to matching card,8,485,search_result,475,4,1812,0,0,26002
+r3fopt,Search to matching card,9,452,search_result,355,5,717,0,0,26659
+r3fopt,Search to matching card,10,386,search_result,373,4,1552,0,0,27605
+r3fopt,Search to matching card,11,354,search_result,345,4,1848,0,0,28770
+r3fopt,Search to matching card,12,489,search_result,479,5,2586,0,0,29652
+r3fopt,Search to matching card,13,352,search_result,336,4,1552,0,0,30774
+r3fopt,Search to matching card,14,376,search_result,362,4,1812,0,0,32019
+r3fopt,Search to matching card,15,352,search_result,342,5,1887,0,0,32821
+r3fopt,Search to matching card,16,336,search_result,325,4,1513,0,0,33738
+r3fopt,Search to matching card,17,538,search_result,527,4,1792,0,0,34524
+r3fopt,Search to matching card,18,373,search_result,363,5,2597,0,0,35389
+r3fopt,Search final key to matching card,1,599,search_result,590,4,1552,0,0,38151
+r3fopt,Search final key to matching card,2,747,search_result,737,4,1792,0,0,39145
+r3fopt,Search final key to matching card,3,482,search_result,474,5,1887,0,0,21478
+r3fopt,Search final key to matching card,4,481,search_result,472,4,1513,0,0,22887
+r3fopt,Search final key to matching card,5,584,search_result,572,4,1812,0,0,24229
+r3fopt,Search final key to matching card,6,496,search_result,488,5,1876,0,0,25239
+r3fopt,Search final key to matching card,7,484,search_result,474,4,1552,0,0,25977
+r3fopt,Search final key to matching card,8,495,search_result,486,4,1812,0,0,26842
+r3fopt,Search final key to matching card,9,484,search_result,471,5,1869,0,0,27806
+r3fopt,Search final key to matching card,10,567,search_result,556,4,1586,0,0,29072
+r3fopt,Search final key to matching card,11,479,search_result,469,4,1797,0,0,29938
+r3fopt,Search final key to matching card,12,649,search_result,553,5,717,0,0,30724
+r3fopt,Search final key to matching card,13,482,search_result,473,4,1552,0,0,32166
+r3fopt,Search final key to matching card,14,501,search_result,491,4,1848,0,0,33427
+r3fopt,Search final key to matching card,15,492,search_result,484,5,1887,0,0,34357
+r3fopt,Search final key to matching card,16,648,search_result,641,4,1513,0,0,35288
+r3fopt,Search final key to matching card,17,584,search_result,576,4,1848,0,0,36694
+r3fopt,Search final key to matching card,18,499,search_result,491,5,1887,0,0,37591
+r3fopt,Collections card after expiry,3,1213,first_focused_card,1192,3,2747,0,1,35252
+r3fopt,Collections card on return,21,50,first_focused_card,32,0,0,0,0,27357
+r3fopt,Collections card on return,22,63,first_focused_card,32,0,0,0,0,37177
+r3fopt,Collections card on return,23,52,first_focused_card,32,0,0,0,0,38045
+r3fopt,Collections card on return,24,62,first_focused_card,42,0,0,0,0,38914
+r3fopt,Collections card on return,25,62,first_focused_card,33,1,0,0,0,20151
+r3fopt,Collections card on return,26,60,first_focused_card,40,0,0,0,0,29767
+r3fopt,Search to matching card,19,486,search_result,467,4,1513,0,0,24440
+r3fopt,Search to matching card,20,413,search_result,394,4,1822,0,0,25557
+r3fopt,Search to matching card,21,398,search_result,378,5,1887,0,0,26183
+r3fopt,Search to matching card,22,455,search_result,447,4,1541,0,0,26888
+r3fopt,Search to matching card,23,470,search_result,462,4,1792,0,0,27974
+r3fopt,Search to matching card,24,586,search_result,579,5,2663,0,0,28775
+r3fopt,Search to matching card,25,416,search_result,407,4,1541,0,0,29480
+r3fopt,Search to matching card,26,389,search_result,378,4,1812,0,0,30534
+r3fopt,Search to matching card,27,553,search_result,539,5,2586,0,0,31383
+r3fopt,Search to matching card,28,419,search_result,408,4,1513,0,0,32301
+r3fopt,Search to matching card,29,404,search_result,395,4,1812,0,0,33006
+r3fopt,Search to matching card,30,388,search_result,375,5,1887,0,0,33808
+r3fopt,Search to matching card,31,470,search_result,458,4,1540,0,0,34610
+r3fopt,Search to matching card,32,381,search_result,373,4,1792,0,0,35775
+r3fopt,Search to matching card,33,370,search_result,358,5,1880,0,0,36545
+r3fopt,Search to matching card,34,501,search_result,488,4,1541,0,0,37346
+r3fopt,Search to matching card,35,375,search_result,362,4,1812,0,0,38496
+r3fopt,Search to matching card,36,384,search_result,373,5,1869,0,0,19819
+r3fopt,Search final key to matching card,19,598,search_result,587,4,1552,0,0,21343
+r3fopt,Search final key to matching card,20,564,search_result,555,4,1837,0,0,24253
+r3fopt,Search final key to matching card,21,497,search_result,488,5,1887,0,0,25167
+r3fopt,Search final key to matching card,22,733,search_result,725,4,1513,0,0,26177
+r3fopt,Search final key to matching card,23,500,search_result,491,4,1797,0,0,27520
+r3fopt,Search final key to matching card,24,483,search_result,474,5,1869,0,0,28433
+r3fopt,Search final key to matching card,25,564,search_result,555,4,1552,0,0,29875
+r3fopt,Search final key to matching card,26,499,search_result,491,4,1812,0,0,30861
+r3fopt,Search final key to matching card,27,676,search_result,657,5,2597,0,0,31871
+r3fopt,Search final key to matching card,28,582,search_result,574,4,1552,0,0,33216
+r3fopt,Search final key to matching card,29,498,search_result,489,4,1822,0,0,34591
+r3fopt,Search final key to matching card,30,482,search_result,474,5,1931,0,0,35537
+r3fopt,Search final key to matching card,31,498,search_result,489,4,1513,0,0,36962
+r3fopt,Search final key to matching card,32,565,search_result,558,4,1812,0,0,20494
+r3fopt,Search final key to matching card,33,483,search_result,474,5,1887,0,0,21585
+r3fopt,Search final key to matching card,34,480,search_result,472,4,1552,0,0,22819
+r3fopt,Search final key to matching card,35,498,search_result,489,4,1812,0,0,24241
+r3fopt,Search final key to matching card,36,646,search_result,568,5,717,0,0,25138
+r3fopt,Collections card after expiry,4,1333,first_focused_card,1310,3,2736,0,1,21923
+r3fopt,Collections card on return,27,85,first_focused_card,48,0,0,0,0,19290
+r3fopt,Collections card on return,28,60,first_focused_card,41,0,0,0,0,20303
+r3fopt,Collections card on return,29,62,first_focused_card,33,0,0,0,0,21156
+r3fopt,Collections card on return,30,60,first_focused_card,42,0,0,0,0,22025
+r3fopt,Collections card on return,31,52,first_focused_card,34,1,0,0,0,24238
+r3fopt,Collections card on return,32,56,first_focused_card,33,0,0,0,0,33871
+r3fopt,Search to matching card,37,398,search_result,379,4,1513,0,0,30054
+r3fopt,Search to matching card,38,318,search_result,305,4,1797,0,0,31427
+r3fopt,Search to matching card,39,476,search_result,449,5,2596,0,0,32309
+r3fopt,Search to matching card,40,318,search_result,309,4,1552,0,0,33462
+r3fopt,Search to matching card,41,353,search_result,345,4,1812,0,0,34516
+r3fopt,Search to matching card,42,554,search_result,545,5,2584,0,0,35413
+r3fopt,Search to matching card,43,385,search_result,376,4,1541,0,0,36166
+r3fopt,Search to matching card,44,387,search_result,378,4,1812,0,0,37204
+r3fopt,Search to matching card,45,587,search_result,576,5,2586,0,0,20037
+r3fopt,Search to matching card,46,452,search_result,443,4,1552,0,0,20843
+r3fopt,Search to matching card,47,372,search_result,364,4,1797,0,0,23336
+r3fopt,Search to matching card,48,487,search_result,474,6,1887,1,0,24042
+r3fopt,Search to matching card,49,454,search_result,444,4,1541,0,0,24635
+r3fopt,Search to matching card,50,3842,search_result,3831,4,1812,0,0,26384
+r3fopt,Search to matching card,51,1205,search_result,1176,5,2584,0,0,27233
+r3fopt,Search final key to matching card,37,3603,search_result,3594,4,1540,0,0,29047
+r3fopt,Search final key to matching card,38,2967,search_result,2960,4,1821,0,0,30651
+r3fopt,Search final key to matching card,39,816,search_result,808,5,2584,0,0,31549
+r3fopt,Search final key to matching card,40,1185,search_result,1175,4,1513,0,0,32865
+r3fopt,Search final key to matching card,41,1033,search_result,1025,4,1792,0,0,33828
+r3fopt,Search final key to matching card,42,739,search_result,722,5,1893,0,0,34662
+r3fopt,Search final key to matching card,43,583,search_result,575,4,1513,0,0,35416
+r3fopt,Search final key to matching card,44,566,search_result,556,4,1792,0,0,36186
+r3fopt,Search final key to matching card,45,576,search_result,465,5,717,0,0,36844
+r3fopt,Search final key to matching card,46,666,search_result,658,4,1541,0,0,38285
+r3fopt,Search final key to matching card,47,482,search_result,474,4,1812,0,0,21737
+r3fopt,Search final key to matching card,48,517,search_result,507,5,1887,0,0,22570
+r3fopt,Search final key to matching card,49,616,search_result,603,4,1513,0,0,23868
+r3fopt,Search final key to matching card,50,483,search_result,476,4,1812,0,0,24750
+r3fopt,Search final key to matching card,51,483,search_result,474,5,1920,0,0,27216
+r3fopt,Collections card after expiry,5,1309,first_focused_card,1293,3,2731,0,1,22987
+r3fopt,Collections card on return,33,69,first_focused_card,46,0,0,0,0,19763
+r3fopt,Collections card on return,34,52,first_focused_card,31,0,0,0,0,20695
+r3fopt,Collections card on return,35,62,first_focused_card,31,0,0,0,0,21596
+r3fopt,Collections card on return,36,49,first_focused_card,31,0,0,0,0,22465
+r3fopt,Collections card on return,37,52,first_focused_card,33,1,0,0,0,23366
+r3fopt,Collections card on return,38,61,first_focused_card,39,0,0,0,0,33047
+r3fopt,First Netflix visit,1,419,streaming_title,342,6,934,0,1,53652
+r3fopt,Netflix selectable title on return,1,781,streaming_title,750,5,934,0,1,60907
+r3fopt,Netflix selectable title on return,2,408,streaming_title,382,4,934,0,0,64924
+r3fopt,Netflix selectable title on return,3,407,streaming_title,363,4,934,0,1,67790
+r3fopt,Netflix selectable title on return,4,401,streaming_title,369,4,934,0,1,70784
+r3fopt,Netflix selectable title on return,5,392,streaming_title,361,4,934,0,1,73809
+r3fopt,Netflix filter change,1,66,streaming_title,20,1,0,0,0,75237
+r3fopt,Netflix filter change,2,75,streaming_title,37,1,0,0,0,54002
+r3fopt,Netflix filter change,3,48,streaming_title,24,0,0,0,0,54757
+r3fopt,Netflix filter change,4,47,streaming_title,23,0,0,0,0,54997
+r3fopt,Netflix filter change,5,52,streaming_title,27,0,0,0,0,55351
+r3fopt,Netflix filter change,6,62,streaming_title,26,0,0,0,0,55688
+r3fopt,Netflix filter change,7,49,streaming_title,19,0,0,0,0,55930
+r3fopt,Netflix filter change,8,52,streaming_title,19,0,0,0,0,56251
+r3fopt,Netflix filter change,9,51,streaming_title,25,0,0,0,0,56604
+r3fopt,Netflix filter change,10,48,streaming_title,22,0,0,0,0,56845
+r3fopt,Netflix filter change,11,52,streaming_title,26,0,0,0,0,57166
+r3fopt,Netflix filter change,12,49,streaming_title,21,0,0,0,0,57584
+r3fopt,Netflix filter change,13,50,streaming_title,22,0,0,0,0,59265
+r3fopt,Netflix filter change,14,52,streaming_title,25,0,0,0,0,59570
+r3fopt,Netflix filter change,15,61,streaming_title,24,0,0,0,0,59940
+r3fopt,Netflix filter change,16,46,streaming_title,21,0,0,0,0,60181
+r3fopt,Netflix filter change,17,49,streaming_title,25,0,0,0,0,60517
+r3fopt,Netflix filter change,18,65,streaming_title,24,0,0,0,0,60855
+r3fopt,Netflix filter change,19,49,streaming_title,18,0,0,0,0,61096
+r3fopt,Netflix filter change,20,51,streaming_title,21,0,0,0,0,61418
+r3fopt,Netflix filter change,21,64,streaming_title,26,0,0,0,0,61787
+r3fopt,Netflix filter change,22,47,streaming_title,21,0,0,0,0,62028
+r3fopt,Netflix filter change,23,55,streaming_title,23,0,0,0,0,62365
+r3fopt,Netflix filter change,24,54,streaming_title,22,0,0,0,0,62751
+r3fopt,Netflix filter change,25,49,streaming_title,19,0,0,0,0,62992
+r3fopt,Netflix filter change,26,56,streaming_title,27,0,0,0,0,63329
+r3fopt,Netflix filter change,27,50,streaming_title,25,0,0,0,0,63666
+r3fopt,Netflix filter change,28,46,streaming_title,20,0,0,0,0,63908
+r3fopt,Netflix filter change,29,53,streaming_title,25,0,0,0,0,64229
+r3fopt,Netflix filter change,30,62,streaming_title,22,0,0,0,0,64599
+r3fopt,Netflix filter change,31,47,streaming_title,14,0,0,0,0,64855
+r3fopt,Netflix filter change,32,52,streaming_title,26,0,0,0,0,65160
+r3fopt,Netflix filter change,33,64,streaming_title,20,0,0,0,0,65514
+r3fopt,Netflix filter change,34,46,streaming_title,20,0,0,0,0,65771
+r3fopt,Netflix filter change,35,54,streaming_title,23,0,0,0,0,66092
+r3fopt,Netflix filter change,36,50,streaming_title,24,0,0,0,0,66446
+r3fopt,Netflix filter change,37,48,streaming_title,18,0,0,0,0,66671
+r3fopt,Netflix filter change,38,54,streaming_title,22,0,0,0,0,67007
+r3fopt,Netflix filter change,39,51,streaming_title,25,0,0,0,0,67362
+r3fopt,Netflix filter change,40,46,streaming_title,17,0,0,0,0,67586
+r3fopt,Netflix filter change,41,52,streaming_title,24,0,0,0,0,67924
+r3fopt,Netflix filter change,42,58,streaming_title,25,0,0,0,0,68277
+r3fopt,Netflix filter change,43,48,streaming_title,22,0,0,0,0,68503
+r3fopt,Netflix filter change,44,51,streaming_title,22,0,0,0,0,68823
+r3fopt,Netflix filter change,45,64,streaming_title,24,0,0,0,0,69209
+r3fopt,Netflix filter change,46,47,streaming_title,20,0,0,0,0,69465
+r3fopt,Netflix filter change,47,51,streaming_title,21,0,0,0,0,69803
+r3fopt,Netflix filter change,48,65,streaming_title,25,0,0,0,0,71682
+r3fopt,Netflix filter change,49,47,streaming_title,17,0,0,0,0,71940
+r3fopt,Netflix filter change,50,48,streaming_title,17,0,0,0,0,72261
+r3fopt,Netflix filter change,51,51,streaming_title,28,0,0,0,0,72615
+r3fopt,Netflix filter change,52,45,streaming_title,14,0,0,0,0,72840
+r3fopt,Netflix filter change,53,53,streaming_title,27,0,0,0,0,73160
+r3fopt,Netflix filter change,54,69,streaming_title,35,0,0,0,0,73531
+r3fopt,Netflix selectable title on return,6,792,streaming_title,750,5,934,0,0,75776
+r3fopt,Netflix selectable title on return,7,457,streaming_title,428,4,934,0,0,34048
+r3fopt,Netflix selectable title on return,8,394,streaming_title,366,4,934,0,0,36994
+r3fopt,Netflix selectable title on return,9,395,streaming_title,365,4,934,0,0,39875
+r3fopt,Netflix selectable title on return,10,410,streaming_title,379,4,934,0,0,42869
+r3fopt,Collections card after expiry,6,1518,first_focused_card,1282,3,2731,0,1,35553
+r3fopt,Collections card on return,39,60,first_focused_card,42,0,0,0,0,40088
+r3fopt,Collections card on return,40,52,first_focused_card,31,0,0,0,0,41037
+r3fopt,Collections card on return,41,70,first_focused_card,50,0,0,0,0,29265
+r3fopt,Collections card on return,42,57,first_focused_card,34,0,0,0,0,30214
+r3fopt,Collections card on return,43,52,first_focused_card,34,1,0,0,0,31099
+r3fopt,"Requests, first cached entry",4,134,requests_entry,79,3,0,0,0,51152
+r3fopt,"Requests, full refresh",4,975,requests_sync_complete,959,5,132247,0,2,51712
+r3fopt,"Requests, first cached entry",5,113,requests_entry,65,3,0,0,0,35047
+r3fopt,"Requests, full refresh",5,926,requests_sync_complete,915,4,132247,0,2,36999
+r3fopt,"Requests, first cached entry",6,117,requests_entry,70,2,0,0,0,48038
+r3fopt,"Requests, full refresh",6,925,requests_sync_complete,914,4,132247,0,1,50039
+r3fopt,"Requests, first cached entry",7,106,requests_entry,60,3,0,0,0,51518
+r3fopt,"Requests, full refresh",7,940,requests_sync_complete,927,4,132247,0,2,52047
+r3fopt,"Requests, first cached entry",8,108,requests_entry,62,2,0,0,0,30708
+r3fopt,"Requests, full refresh",8,917,requests_sync_complete,904,4,132247,0,2,32740
+r3fopt,"Requests, first cached entry",9,105,requests_entry,63,3,0,0,0,34219
+r3fopt,"Requests, full refresh",9,942,requests_sync_complete,932,4,132247,0,2,36125
+r3fopt,"Requests, first cached entry",10,102,requests_entry,61,2,0,0,0,37492
+r3fopt,"Requests, full refresh",10,858,requests_sync_complete,847,4,132247,0,2,39476
+r3fopt,Collections card on return,44,639,first_focused_card,360,2,723,0,1,51193
+r3fopt,Collections card on return,45,65,first_focused_card,46,0,0,0,0,33677
+r3fopt,Collections card on return,46,52,first_focused_card,32,0,0,0,0,34674
+r3fopt,Collections card on return,47,64,first_focused_card,33,1,0,0,0,35560
+r3fopt,Collections card on return,48,51,first_focused_card,33,0,0,0,0,37916
+r3fopt,Collections card after expiry,7,1715,first_focused_card,1512,3,2775,0,1,43413
+r3fopt,Collections card on return,49,61,first_focused_card,30,0,0,0,0,53371
+r3fopt,Collections card on return,50,49,first_focused_card,33,0,0,0,0,29848
+r3fopt,Collections card after expiry,8,3287,first_focused_card,3211,4,192659,1,1,46430
+r3fopt,Collections card after expiry,9,1495,first_focused_card,1477,3,2739,0,1,35395
+r3fopt,Collections card after expiry,10,2059,first_focused_card,1876,3,2796,0,1,51405

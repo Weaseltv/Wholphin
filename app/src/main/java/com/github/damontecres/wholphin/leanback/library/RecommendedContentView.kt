@@ -7,9 +7,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.view.OneShotPreDrawListener
+import androidx.core.view.doOnPreDraw
 import androidx.leanback.widget.BaseGridView
 import androidx.leanback.widget.GridLayoutManager
 import androidx.leanback.widget.VerticalGridView
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
@@ -32,6 +35,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
 import com.github.damontecres.wholphin.leanback.widget.card.CardViewPool
 import com.github.damontecres.wholphin.leanback.widget.card.GenreCardView
+import com.github.damontecres.wholphin.leanback.widget.card.PendingPosterRowView
 import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.StudioCardView
 import com.github.damontecres.wholphin.leanback.widget.card.ViewMoreSpec
@@ -44,16 +48,21 @@ import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLa
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.preferences.AppPreferences
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.components.ContextMenuProvider
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
 import com.github.damontecres.wholphin.ui.components.RecommendedState
 import com.github.damontecres.wholphin.ui.components.RecommendedViewModel
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.nav.Destination
+import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.ui.util.ResArgStringProvider
 import com.github.damontecres.wholphin.ui.util.ResStringProvider
 import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.LoadingState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 import java.util.UUID
 import kotlin.math.max
@@ -61,7 +70,7 @@ import kotlin.math.max
 /**
  * A library's Recommended tab (`RecommendedContent` with Home's row list, `HomePageContent`): the focused item's header
  * above rows of cards (Continue watching, Recently released / added, Top unwatched, Suggestions, the streaming services'
- * Top 10). Rows still loading or failed show as focusable placeholder rows; empty rows take no space.
+ * Top 10). Rows still loading or failed keep their slots. Empty rows take no space.
  *
  * - The rows use the library's Home card appearance (WeaselTV: the approved Home presentation).
  * - [splitTitles] (Movies and TV Shows, WeaselTV): split headings ("JUST" over "RELEASED"), and while the first row
@@ -76,6 +85,7 @@ import kotlin.math.max
 class RecommendedContentView(
     context: Context,
     private val fragment: DestinationFragment,
+    private val page: LibraryTabbedPageView,
     private val viewModel: RecommendedViewModel,
     private val errorViewModel: ErrorViewModel,
     private val splitTitles: Boolean,
@@ -87,9 +97,12 @@ class RecommendedContentView(
     override val view: View get() = this
 
     private val neon = AppTheme.isNeon
+    private val fast = PerfFeatures.navigation
+    private val presentation = mutableMapOf<HomeRowViewOptions, HomeRowViewOptions>()
     private var shownKind = -1
     private var rowsView: RowsView? = null
     private var overlay: View? = null
+    private var entryCancelled = false
     private var lastState: RecommendedState? = null
 
     /** The row and card the context menu is for (the old page read its focus position) */
@@ -140,6 +153,11 @@ class RecommendedContentView(
 
     /** Show the ViewModel's state */
     fun bind(state: RecommendedState) {
+        if (!viewModel.currentSession) {
+            rowsView?.cancelFocus()
+            visibility = GONE
+            return
+        }
         lastState = state
         when (val loading = state.loading) {
             is LoadingState.Error -> {
@@ -150,10 +168,11 @@ class RecommendedContentView(
             }
 
             LoadingState.Pending -> {
-                // The few moments before it is known whether last time's rows can be shown: hold focus as the loading
-                // page does, without flashing the loading picture in front of rows that are about to appear
+                // On the fast path the shell focuses the selected tab once. Replacing a
+                // focused loader can make Android restore that tab in the middle of layout.
                 if (shownKind != KIND_PENDING) {
                     shownKind = KIND_PENDING
+                    if (fast) return
                     val holder =
                         View(context).apply {
                             isFocusable = true
@@ -168,7 +187,7 @@ class RecommendedContentView(
             LoadingState.Loading -> {
                 if (shownKind != KIND_LOADING) {
                     shownKind = KIND_LOADING
-                    showOverlay(LoadingPageView(context))
+                    showOverlay(LoadingPageView(context, focusEnabled = !fast))
                 }
             }
 
@@ -183,7 +202,7 @@ class RecommendedContentView(
                         addView(it, LayoutParams(MATCH, MATCH))
                     }
                 rows.visibility = VISIBLE
-                rows.setRows(presentRows(state.rows))
+                rows.setRows(if (fast) state.rows else presentRows(state.rows))
             }
         }
     }
@@ -205,6 +224,7 @@ class RecommendedContentView(
         val old = overlay
         overlay = view
         if (view != null) {
+            rowsView?.cancelFocus()
             addView(view, LayoutParams(MATCH, MATCH))
             rowsView?.visibility = GONE
         }
@@ -212,23 +232,51 @@ class RecommendedContentView(
     }
 
     override fun onShown(firstTime: Boolean) {
-        // OneTimeLaunchedEffect { viewModel.init() }: every time the tab's content appears
-        viewModel.init()
-        // The old tab content started over when selected again: focus on the first row with cards, rows at their start
-        if (!firstTime) rowsView?.startOver()
+        entryCancelled = false
+        viewModel.init(if (fast) fragment.preferences else null)
+        if (fast || !firstTime) rowsView?.resumeFocus()
+    }
+
+    internal fun canReuseFromMenu(): Boolean = fast && rowsView != null && lastState?.let(viewModel::canReuseFromMenu) == true
+
+    internal fun pauseOffStack() = viewModel.pauseOffStack()
+
+    internal fun cancelEntry() {
+        if (!fast) return
+        entryCancelled = true
+        rowsView?.cancelEntry()
+    }
+
+    /** A fresh drawer selection may already have a laid-out row from the same verified session. */
+    internal fun focusEntry(restoring: Boolean): Boolean {
+        if (!fast || !viewModel.currentSession || shownKind == KIND_ERROR) return false
+        entryCancelled = false
+        if (shownKind == KIND_SUCCESS && rowsView?.focusEntry(restoring) == true) return true
+        return page.focusSelectedTab()
     }
 
     override fun onPageShownAgain() {
-        viewModel.init()
+        viewModel.init(if (fast) fragment.preferences else null)
     }
 
     override fun onPageStyleChanged() {
-        lastState?.let { bind(it) }
+        presentation.clear()
+        if (!fast) lastState?.let { bind(it) }
         rowsView?.rebindAll()
     }
 
+    /** Only materialize the approved options for rows that are actually bound. */
+    private fun optionsFor(row: HomeRowLoadingState.Success): HomeRowViewOptions =
+        if (!fast || !neon) {
+            row.viewOptions
+        } else {
+            presentation.getOrPut(row.viewOptions) {
+                ApprovedHomeLayout.applyPresentation(row.viewOptions).copy(cardAppearance = fragment.pageStyle.homeCardAppearance)
+            }
+        }
+
     /** `recommendedRowHeading`: split WeaselTV headings as (title, kicker) */
-    private fun heading(row: HomeRowLoadingState.Success): Pair<String, String?> {
+    private fun heading(row: HomeRowLoadingState): Pair<String, String?> {
         val title = row.title
         return when ((title as? ResStringProvider)?.stringResId) {
             R.string.continue_watching, R.string.next_up -> {
@@ -273,6 +321,10 @@ class RecommendedContentView(
         private var rows: List<HomeRowLoadingState> = emptyList()
         private var position = RowColumn(-1, -1)
         private var firstFocused = false
+        private var firstBound = false
+        private var measuredFocus = false
+        private var pendingFocus: OneShotPreDrawListener? = null
+        private var pendingPlay: Job? = null
         private val rowAdapters = HashMap<Int, CardRowAdapter<BaseItem>>()
 
         /** The rows' cards, shared between rows (every row's [HomeCardPresenter] makes the same card for a view type) */
@@ -322,12 +374,74 @@ class RecommendedContentView(
 
         private fun hasContent(row: HomeRowLoadingState?) = row is HomeRowLoadingState.Success && row.items.isNotEmpty()
 
-        private fun firstContentRow(): Int = rows.indexOfFirst { hasContent(it) }
+        private var firstContent = -1
+
+        // A Recommended library uses the same presentation for every request, including service rows.
+        private val firstRow get() = rows.getOrNull(firstContent) as? HomeRowLoadingState.Success
 
         fun setRows(newRows: List<HomeRowLoadingState>) {
             val old = rows
+            if (fast && newRows === old) {
+                takeFirstFocus()
+                return
+            }
+            if (!firstFocused && position.row < 0) {
+                viewModel.savedPosition(newRows)?.let {
+                    position = it
+                    rowSelections[it.row] = it.column
+                }
+            }
+            val oldFirst = firstContent
+            val oldOptions = firstRow?.viewOptions
+            val visualBefore = if (fast && list.hasFocus()) visualPosition() else null
             rows = newRows
-            if (old.size != newRows.size) {
+            firstContent = newRows.indexOfFirst { hasContent(it) }
+            if (fast) {
+                val optionsChanged = oldOptions != firstRow?.viewOptions
+                val before = position
+                if (old.isNotEmpty() && before.row >= 0) {
+                    position = recommendedPosition(old, newRows, before)
+                    if (position.row >= 0) rowSelections[position.row] = position.column
+                } else if (before.row < 0) {
+                    if (firstContent >= 0) position = RowColumn(firstContent, 0)
+                }
+                val restore = list.hasFocus() && before.row != position.row
+                for (i in 0 until minOf(old.size, newRows.size)) {
+                    val prior = old[i]
+                    val next = newRows[i]
+                    if (prior === next || prior == next) {
+                        if (!next.completed && (optionsChanged || (i < oldFirst) != (i < firstContent))) {
+                            adapter.notifyItemChanged(i)
+                        }
+                        continue
+                    }
+                    if (prior is HomeRowLoadingState.Success && next is HomeRowLoadingState.Success &&
+                        prior.title == next.title && prior.viewOptions == next.viewOptions && hasContent(prior) && hasContent(next)
+                    ) {
+                        if (i != position.row) rowSelections[i]?.let { rowSelections[i] = recommendedColumn(prior, next, it) }
+                        adapter.notifyItemChanged(i, CARDS_CHANGED)
+                    } else {
+                        if (i != position.row) rowSelections.remove(i)
+                        adapter.notifyItemChanged(i)
+                    }
+                }
+                if (old.size < newRows.size) adapter.notifyItemRangeInserted(old.size, newRows.size - old.size)
+                if (old.size > newRows.size) {
+                    adapter.notifyItemRangeRemoved(newRows.size, old.size - newRows.size)
+                    for (i in newRows.size until old.size) rowSelections.remove(i)
+                }
+                if (restore || (pendingFocus != null && before != position)) {
+                    cancelFocus()
+                    firstFocused = false
+                }
+                // A previously hidden row can arrive above an attached, still-focused card.
+                // Recalculate the tab state even when Leanback fires no new focus callback.
+                if (!restore && visualBefore != null) {
+                    visualPosition()?.takeIf { it != visualBefore }?.let(onFocusPosition)
+                }
+            } else if (old.isNotEmpty() && old.size < newRows.size && old == newRows.take(old.size)) {
+                adapter.notifyItemRangeInserted(old.size, newRows.size - old.size)
+            } else if (old.size != newRows.size) {
                 @Suppress("NotifyDataSetChanged")
                 adapter.notifyDataSetChanged()
             } else {
@@ -346,16 +460,72 @@ class RecommendedContentView(
 
         /** `takeFocus`: once, on the remembered row, else on the first row with cards when it arrives */
         private fun takeFirstFocus() {
-            if (firstFocused || rows.isEmpty()) return
-            if (!fragment.isTopScreen || !isShown) return
+            if (entryCancelled || firstFocused || pendingFocus != null || rows.isEmpty()) return
+            if (!fragment.isTopScreen || !isAttachedToWindow || !viewModel.currentSession) return
             val target =
-                if (position.row >= 0) {
+                if (position.row >= 0 && (!fast || hasContent(rows.getOrNull(position.row)))) {
                     position.row.coerceIn(0, rows.lastIndex)
                 } else {
-                    firstContentRow().takeIf { it >= 0 } ?: return
+                    firstContent.takeIf { it >= 0 } ?: return
                 }
-            firstFocused = true
-            focusRow(target)
+            PerfTrace.stage("library_focus_requested")
+            if (fast) {
+                focusAttachedCard(target)
+            } else {
+                firstFocused = true
+                focusRow(target)
+            }
+        }
+
+        fun cancelFocus() {
+            pendingFocus?.removeListener()
+            pendingFocus = null
+        }
+
+        fun cancelEntry() {
+            cancelFocus()
+            pendingPlay?.cancel()
+        }
+
+        fun focusEntry(restoring: Boolean): Boolean {
+            cancelFocus()
+            if (!restoring) focusedItem?.let(viewModel::updateBackdrop)
+            if (isShown && focusCard(position.row)) return true
+            resumeFocus()
+            return false
+        }
+
+        private fun focusCard(index: Int): Boolean {
+            val target = rows.getOrNull(index) as? HomeRowLoadingState.Success ?: return false
+            val column = rowSelections[index]?.takeIf { it >= 0 } ?: 0
+            if (target.items.getOrNull(column) == null && !(target.showViewMore && column == target.items.size)) return false
+            val row = list.findViewHolderForAdapterPosition(index)?.itemView as? CardRowView ?: return false
+            val card = row.strip.findViewHolderForAdapterPosition(column)?.itemView as? BaseCardView ?: return false
+            return card.isAttachedToWindow && card.isShown && card.isLaidOut && card.frame.requestFocus()
+        }
+
+        private fun focusAttachedCard(index: Int) {
+            if (list.selectedPosition != index) list.selectedPosition = index
+            pendingFocus =
+                list.doOnPreDraw {
+                    pendingFocus = null
+                    if (entryCancelled || firstFocused || !isShown || !fragment.isTopScreen ||
+                        !viewModel.currentSession || !hasContent(rows.getOrNull(index))
+                    ) {
+                        return@doOnPreDraw
+                    }
+                    if (!page.permitsEntry(this@RecommendedContentView)) {
+                        entryCancelled = true
+                        return@doOnPreDraw
+                    }
+                    focusCard(index)
+                }
+            list.invalidate()
+        }
+
+        override fun onDetachedFromWindow() {
+            cancelEntry()
+            super.onDetachedFromWindow()
         }
 
         private fun focusRow(index: Int) {
@@ -364,14 +534,9 @@ class RecommendedContentView(
             if (!list.hasFocus()) list.requestFocus()
         }
 
-        /** The tab was selected again: like a new composition, the rows start over and the first one takes focus */
-        fun startOver() {
-            position = RowColumn(-1, -1)
+        fun resumeFocus() {
+            cancelFocus()
             firstFocused = false
-            rowSelections.clear()
-            for (i in 0 until list.childCount) (list.getChildAt(i) as? CardRowView)?.strip?.selectedPosition = 0
-            headerShown = null
-            updateFocusedItem()
             takeFirstFocus()
         }
 
@@ -379,12 +544,32 @@ class RecommendedContentView(
             row: Int,
             column: Int,
         ) {
+            if (row !in rows.indices || !viewModel.currentSession) return
+            if (fast) {
+                pendingPlay?.cancel()
+                cancelFocus()
+                entryCancelled = false
+                firstFocused = true
+            }
+            if (!measuredFocus && fragment.isTopScreen && isShown &&
+                (rows[row] as? HomeRowLoadingState.Success)?.items?.getOrNull(column) != null
+            ) {
+                measuredFocus = true
+                PerfTrace.stage("library_card_focused")
+            }
             position = RowColumn(row, column)
+            viewModel.approaching(row, column, rows)
             rowSelections[row] = column
-            val emptyBefore = rows.subList(0, row).count { it is HomeRowLoadingState.Success && it.items.isEmpty() }
-            onFocusPosition(RowColumn(row - emptyBefore, column))
+            visualPosition()?.let(onFocusPosition)
             updateFocusedItem()
             updateHeaderBudget()
+        }
+
+        private fun visualPosition(): RowColumn? {
+            val row = position.row
+            if (row !in rows.indices) return null
+            val emptyBefore = (0 until row).count { adapter.getItemViewType(it) == TYPE_EMPTY }
+            return RowColumn(row - emptyBefore, position.column)
         }
 
         private fun updateFocusedItem() {
@@ -397,7 +582,6 @@ class RecommendedContentView(
         }
 
         private fun bindHeader(force: Boolean = false) {
-            val firstContent = firstContentRow()
             val split = splitTitles && neon
             val compact = split && position.row <= firstContent
             val key = focusedItem to compact
@@ -462,16 +646,24 @@ class RecommendedContentView(
                     presenter = HomeCardPresenter { rows.getOrNull(rowIndex) as? HomeRowLoadingState.Success },
                     callbacks =
                         CardCallbacks(
-                            onClick = { _, item -> viewModel.navigationManager.navigateTo(item.destination()) },
+                            onClick = {
+                                _,
+                                item,
+                                ->
+                                if (viewModel.currentSession) viewModel.navigationManager.navigateTo(item.destination())
+                            },
                             onLongClick = { index, item ->
+                                if (!viewModel.currentSession) return@CardCallbacks
                                 menuPosition = RowColumn(rowIndex, index)
                                 position = menuPosition
                                 contextMenu.showContextMenu(index, item, findFocus())
                             },
                             onFocus = { index, _ -> onCardFocused(rowIndex, index) },
                             onKey = { _, item, event ->
-                                if (event.action == KeyEvent.ACTION_UP && isPlayKey(event.keyCode) && item?.playable == true) {
-                                    viewModel.navigationManager.navigateTo(Destination.Playback(item))
+                                if (event.action == KeyEvent.ACTION_UP && isPlayKey(event.keyCode) && item?.playable == true &&
+                                    viewModel.currentSession
+                                ) {
+                                    if (fast) play(rowIndex, item) else viewModel.navigationManager.navigateTo(Destination.Playback(item))
                                     true
                                 } else {
                                     false
@@ -481,10 +673,33 @@ class RecommendedContentView(
                 )
             }
 
+        private fun play(
+            index: Int,
+            item: BaseItem,
+        ) {
+            pendingPlay?.cancel()
+            pendingPlay =
+                fragment.viewLifecycleOwner.lifecycleScope.launch {
+                    val target = viewModel.playbackFor(index, item)
+                    if (!fragment.isTopScreen || !isShown || !list.hasFocus() || !viewModel.currentSession ||
+                        position.row != index || focusedItem?.id != item.id
+                    ) {
+                        return@launch
+                    }
+                    if (target != null) {
+                        viewModel.navigationManager.navigateTo(target)
+                    } else {
+                        showToast(context, context.getString(R.string.no_results))
+                    }
+                }
+        }
+
         /** `HomePageCardContent` for a Recommended row: genre and studio cards, else banner cards (with titles if set) */
         private inner class HomeCardPresenter(
             private val row: () -> HomeRowLoadingState.Success?,
         ) : CardPresenter<BaseItem>() {
+            private val keys = hashSetOf<UUID>()
+
             override fun viewType(
                 item: BaseItem?,
                 position: Int,
@@ -508,7 +723,12 @@ class RecommendedContentView(
             override fun key(
                 item: BaseItem?,
                 position: Int,
-            ): Any = position
+            ): Any {
+                if (!fast) return position
+                // CardRowAdapter builds keys once, in order. A repeated service-list ID still needs a unique key.
+                if (position == 0) keys.clear()
+                return if (item != null && keys.add(item.id)) item.id else position
+            }
 
             override fun bind(
                 card: BaseCardView,
@@ -516,7 +736,7 @@ class RecommendedContentView(
                 position: Int,
                 cellWidthPx: Int,
             ) {
-                val options = row()?.viewOptions ?: HomeRowViewOptions()
+                val options = row()?.let(::optionsFor) ?: HomeRowViewOptions()
                 val style = fragment.pageStyle.forHomeRowCard(options, rowAccentFor(item), null)
                 val heightPx = card.context.dp(options.heightDp)
                 when (card) {
@@ -536,7 +756,7 @@ class RecommendedContentView(
                             name = item?.data?.seriesName ?: item?.name,
                             cardHeightDp = options.heightDp.toFloat(),
                             aspectRatio = (if (episode) options.episodeAspectRatio else options.aspectRatio).ratio,
-                            cornerText = item?.ui?.episodeUnplayedCornerText,
+                            cornerText = item?.episodeUnplayedCornerText,
                             played = item?.data?.userData?.played ?: false,
                             favorite = item?.favorite ?: false,
                             playPercent = item?.data?.userData?.playedPercentage ?: 0.0,
@@ -563,8 +783,22 @@ class RecommendedContentView(
 
             override fun getItemViewType(position: Int): Int =
                 when (val row = rows[position]) {
-                    is HomeRowLoadingState.Success -> if (row.items.isNotEmpty()) TYPE_ROW else TYPE_EMPTY
-                    else -> TYPE_PLACEHOLDER
+                    is HomeRowLoadingState.Success -> {
+                        if (row.items.isNotEmpty()) TYPE_ROW else TYPE_EMPTY
+                    }
+
+                    is HomeRowLoadingState.Error -> {
+                        TYPE_PLACEHOLDER
+                    }
+
+                    // No stack of placeholders above the first selectable title. Keep adapter indices stable.
+                    else -> {
+                        when {
+                            !fast -> TYPE_PLACEHOLDER
+                            position < firstContent -> TYPE_EMPTY
+                            else -> TYPE_PENDING
+                        }
+                    }
                 }
 
             override fun onCreateViewHolder(
@@ -575,16 +809,24 @@ class RecommendedContentView(
                     when (viewType) {
                         TYPE_ROW -> CardRowView(parent.context).also { it.strip.setRecycledViewPool(cardPool) }
                         TYPE_PLACEHOLDER -> PlaceholderRowView(parent.context)
+                        TYPE_PENDING -> PendingPosterRowView(parent.context)
                         else -> View(parent.context)
                     }
                 view.layoutParams = RecyclerView.LayoutParams(MATCH, if (viewType == TYPE_EMPTY) 0 else WRAP)
                 val holder = RowHolder(view)
+                if (fast && view is CardRowView) {
+                    // A nested strip can lay out after the parent's first pre-draw. A warm
+                    // snapshot has no later emission to retry the handoff in that case.
+                    view.strip.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        if (holder.bindingAdapterPosition == position.row) takeFirstFocus()
+                    }
+                }
                 view.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
                     val index = holder.bindingAdapterPosition
                     if (index == RecyclerView.NO_POSITION) return@addOnLayoutChangeListener
                     val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
                     val h = bottom - top + (lp?.bottomMargin ?: 0)
-                    val titleH = (v as? CardRowView)?.titleView?.height
+                    val titleH = (v as? CardRowView)?.titleView?.height ?: (v as? PendingPosterRowView)?.titleView?.height
                     var changed = rowHeights.put(index, h) != h
                     if (titleH != null) changed = (titleHeights.put(index, titleH) != titleH) || changed
                     if (changed) post { updateHeaderBudget() }
@@ -598,20 +840,52 @@ class RecommendedContentView(
             override fun onBindViewHolder(
                 holder: RowHolder,
                 position: Int,
+            ) = bindRow(holder, position, cardsOnly = false)
+
+            override fun onBindViewHolder(
+                holder: RowHolder,
+                position: Int,
+                payloads: MutableList<Any>,
+            ) = bindRow(holder, position, cardsOnly = CARDS_CHANGED in payloads)
+
+            private fun bindRow(
+                holder: RowHolder,
+                position: Int,
+                cardsOnly: Boolean,
             ) {
                 val row = rows[position]
                 val view = holder.itemView
-                val gap =
-                    if (neon && row is HomeRowLoadingState.Success) row.viewOptions.rowGapDp else 8
-                (view.layoutParams as RecyclerView.LayoutParams).bottomMargin =
-                    if (row is HomeRowLoadingState.Success && row.items.isEmpty()) 0 else view.context.dp(gap)
+                val margins = view.layoutParams as RecyclerView.LayoutParams
+                if (holder.itemViewType == TYPE_EMPTY) {
+                    margins.bottomMargin = 0
+                    return
+                }
                 val accent = fragment.pageStyle.sectionAccent
+                if (view is PendingPosterRowView) {
+                    val options = firstRow?.let(::optionsFor) ?: HomeRowViewOptions()
+                    val (title, kicker) = if (splitTitles && neon) heading(row) else row.title.getString(context) to null
+                    view.bind(
+                        title,
+                        kicker,
+                        accent,
+                        fragment.pageStyle,
+                        options,
+                        insetStart,
+                        insetEnd,
+                        episode = (row.title as? ResStringProvider)?.stringResId == R.string.next_up,
+                    )
+                    margins.bottomMargin = context.dp(if (neon) options.rowGapDp else 8)
+                    return
+                }
+                val gap = if (neon && row is HomeRowLoadingState.Success) optionsFor(row).rowGapDp else 8
+                margins.bottomMargin = view.context.dp(gap)
                 when (row) {
                     is HomeRowLoadingState.Loading, is HomeRowLoadingState.Pending -> {
                         (view as PlaceholderRowView).bind(
                             row.title.getString(context),
                             context.getString(R.string.loading),
                             accent,
+                            focusableRow = !fast,
                             insetStartPx = insetStart,
                             insetEndPx = insetEnd,
                         )
@@ -623,6 +897,7 @@ class RecommendedContentView(
                             row.localizedMessage,
                             accent,
                             isError = true,
+                            focusableRow = !fast,
                             insetStartPx = insetStart,
                             insetEndPx = insetEnd,
                         )
@@ -630,15 +905,17 @@ class RecommendedContentView(
 
                     is HomeRowLoadingState.Success -> {
                         val rowView = view as? CardRowView ?: return
-                        val (title, kicker) = if (splitTitles && neon) heading(row) else row.title.getString(context) to null
-                        val options = row.viewOptions
-                        rowView.setup(
-                            title = title,
-                            titleAccent = accent,
-                            pageStyle = fragment.pageStyle,
-                            style = CardRowStyle.forHomeRow(options, insetStart, insetEnd),
-                            kicker = kicker,
-                        )
+                        val options = optionsFor(row)
+                        if (!cardsOnly) {
+                            val (title, kicker) = if (splitTitles && neon) heading(row) else row.title.getString(context) to null
+                            rowView.setup(
+                                title = title,
+                                titleAccent = accent,
+                                pageStyle = fragment.pageStyle,
+                                style = CardRowStyle.forHomeRow(options, insetStart, insetEnd),
+                                kicker = kicker,
+                            )
+                        }
                         val adapter = adapterFor(position)
                         rowView.setCards(
                             adapter,
@@ -664,6 +941,14 @@ class RecommendedContentView(
                                 },
                         )
                         rowSelections[position]?.let { if (rowView.strip.selectedPosition != it) rowView.strip.selectedPosition = it }
+                        if (!firstBound) {
+                            firstBound = true
+                            val token = PerfTrace.token()
+                            PerfTrace.stage("library_row_bound", token)
+                            list.doOnPreDraw {
+                                if (isShown && fragment.isTopScreen) PerfTrace.stage("library_layout", token)
+                            }
+                        }
                     }
                 }
             }
@@ -671,7 +956,9 @@ class RecommendedContentView(
             override fun onViewRecycled(holder: RowHolder) {
                 val index = holder.bindingAdapterPosition
                 val view = holder.itemView
-                if (view is CardRowView && index != RecyclerView.NO_POSITION) rowSelections[index] = view.strip.selectedPosition
+                if (view is CardRowView && index != RecyclerView.NO_POSITION && view.strip.selectedPosition >= 0) {
+                    rowSelections[index] = view.strip.selectedPosition
+                }
             }
         }
     }
@@ -681,6 +968,7 @@ class RecommendedContentView(
     ) : RecyclerView.ViewHolder(view)
 
     private companion object {
+        val CARDS_CHANGED = Any()
         const val KIND_ERROR = 0
         const val KIND_PENDING = 1
         const val KIND_LOADING = 2
@@ -689,5 +977,40 @@ class RecommendedContentView(
         const val TYPE_ROW = 0
         const val TYPE_PLACEHOLDER = 1
         const val TYPE_EMPTY = 2
+        const val TYPE_PENDING = 3
     }
+}
+
+/** A refresh can insert a new release before the selected card or remove it altogether. */
+internal fun recommendedColumn(
+    old: HomeRowLoadingState.Success,
+    next: HomeRowLoadingState.Success,
+    column: Int,
+): Int {
+    if (old.showViewMore && column == old.items.size && next.showViewMore) return next.items.size
+    val id = old.items.getOrNull(column)?.id
+    if (id != null) {
+        val updated = next.items.indexOfFirst { it?.id == id }
+        if (updated >= 0) return updated
+    }
+    return column.coerceIn(0, next.items.lastIndex.coerceAtLeast(0))
+}
+
+internal fun recommendedPosition(
+    old: List<HomeRowLoadingState>,
+    rows: List<HomeRowLoadingState>,
+    position: RowColumn,
+): RowColumn {
+    val previous = old.getOrNull(position.row) as? HomeRowLoadingState.Success
+    if (previous != null && rows.getOrNull(position.row) === previous) return position
+    val sameRow = rows.indexOfFirst { it.title == previous?.title }
+    val next = rows.getOrNull(sameRow) as? HomeRowLoadingState.Success
+    if (previous != null && next != null && next.items.isNotEmpty()) {
+        return RowColumn(sameRow, recommendedColumn(previous, next, position.column))
+    }
+    val nearest =
+        rows.indices
+            .filter { (rows[it] as? HomeRowLoadingState.Success)?.items?.isNotEmpty() == true }
+            .minByOrNull { kotlin.math.abs(it - position.row) } ?: return RowColumn(-1, -1)
+    return RowColumn(nearest, 0)
 }

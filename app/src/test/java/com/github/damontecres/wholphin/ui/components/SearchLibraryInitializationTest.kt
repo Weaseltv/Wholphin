@@ -50,6 +50,7 @@ class SearchLibraryInitializationTest {
                 every { nav.state } returns libraries
                 val server = mockk<ServerRepository>(relaxed = true)
                 every { server.currentUser } returns null
+                every { server.sessionEpoch } returns MutableStateFlow(0L)
                 every { server.currentUserDto } returns null
                 val seerr = mockk<SeerrService>()
                 every { seerr.active } returns MutableStateFlow(false)
@@ -71,6 +72,7 @@ class SearchLibraryInitializationTest {
                         keyValueService = mockk(relaxed = true),
                         navDrawerService = nav,
                         searchIndexService = searchIndex,
+                        lookups = mockk(),
                     )
                 store.put("search", model)
                 advanceUntilIdle()

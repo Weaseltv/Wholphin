@@ -81,6 +81,33 @@ class KidWorkerSessionTest {
         }
 
     @Test
+    fun `delayed cleanup skips the same user id on a different server`() =
+        runTest {
+            current.value = currentUser(serverId, userId)
+            val scheduled = latestNextUpWorker()
+            current.value = currentUser(UUID.randomUUID(), userId)
+
+            assertEquals(ListenableWorker.Result.retry(), scheduled.doWork())
+            coVerify(exactly = 0) { serverRepository.restoreSession(any(), any()) }
+            coVerify(exactly = 0) { latestNextUpService.updateRemovedFromNextUp(any(), any()) }
+        }
+
+    @Test
+    fun `leaving and returning to the same member during cleanup invalidates the old pass`() =
+        runTest {
+            current.value = currentUser(serverId, userId)
+            val epoch = MutableStateFlow(1L)
+            every { serverRepository.sessionEpoch } returns epoch
+            coEvery { latestNextUpService.updateRemovedFromNextUp(userId, any()) } coAnswers {
+                val valid = secondArg<() -> Boolean>()
+                assertEquals(true, valid())
+                epoch.value += 2
+                assertEquals(false, valid())
+            }
+            assertEquals(ListenableWorker.Result.retry(), latestNextUpWorker().doWork())
+        }
+
+    @Test
     fun `scheduled user is current - runs, and drops the result if the user changed`() =
         runTest {
             current.value = currentUser(serverId, userId)

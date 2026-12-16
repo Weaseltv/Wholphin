@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.services.tvprovider
 
+import android.app.Application
 import android.content.ContentResolver
 import android.content.Context
 import io.mockk.every
@@ -16,7 +17,7 @@ import org.robolectric.annotation.Config
 
 /** Kid content rules (review round 1): clearing the launcher and a worker's writes never interleave */
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [30])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [30])
 class LauncherRowsTest {
     @Test
     fun `a run started before a clear writes nothing after it`() =

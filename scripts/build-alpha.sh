@@ -3,12 +3,14 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/build-alpha.sh [--abi ABI] [--install ADB_SERIAL] [--guide-capture]
+Usage: scripts/build-alpha.sh [--abi ABI] [--install ADB_SERIAL] [--guide-capture | --optimized]
 
 Build WeaselPlex Alpha for your Shield without tagging or publishing a release.
 Defaults to arm64-v8a. Supported ABIs: arm64-v8a, armeabi-v7a, x86_64.
 --install connects to a network ADB target and replaces the Alpha app.
 No tests, lint, device launch or visual checks are run.
+--optimized enables R8 and disables Android debugging for performance tests.
+The Alpha identity, signing key and settings stay the same.
 --guide-capture builds the user-guide capture build: an Alpha that never blocks
 screen capture (no FLAG_SECURE on PIN profiles). It is only for the guide capture
 Shield (192.168.0.24:5555, over ADB from the ThinkCentre) and refuses a Tailscale address.
@@ -18,6 +20,7 @@ EOF
 alpha_abi=arm64-v8a
 alpha_device=
 guide_capture=false
+optimized=false
 while (($#)); do
     case "$1" in
         --abi|--install)
@@ -29,10 +32,15 @@ while (($#)); do
             shift 2
             ;;
         --guide-capture) guide_capture=true; shift ;;
+        --optimized) optimized=true; shift ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
+if [[ "$guide_capture" == true && "$optimized" == true ]]; then
+    echo "Choose either --guide-capture or --optimized." >&2
+    exit 2
+fi
 case "$alpha_abi" in
     arm64-v8a|armeabi-v7a|x86_64) ;;
     *) echo "Unsupported ABI: $alpha_abi" >&2; exit 2 ;;
@@ -67,7 +75,7 @@ fi
 
 # Keep Gradle's incremental outputs between iterations; don't run clean here.
 ./gradlew :app:assembleWeaselfinAlpha "-PWeaselPlexTargetAbi=$alpha_abi" \
-    "-PWeaselPlexGuideCapture=$guide_capture"
+    "-PWeaselPlexGuideCapture=$guide_capture" "-PWeaselPlexOptimizeTrial=$optimized"
 alpha_dir="$alpha_root/app/build/outputs/apk/weaselfin/alpha"
 alpha_source=$(python3 - "$alpha_dir/output-metadata.json" "$alpha_abi" <<'PY'
 import json
@@ -91,6 +99,9 @@ PY
 )
 if [[ "$guide_capture" == true ]]; then
     alpha_apk="$alpha_dir/WeaselPlex-alpha-guide-capture-$alpha_abi.apk"
+elif [[ "$optimized" == true ]]; then
+    alpha_apk="$alpha_dir/WeaselPlex-alpha-optimized-$alpha_abi.apk"
+    cp -- "$alpha_root/app/build/outputs/mapping/weaselfinAlpha/mapping.txt" "$alpha_apk.mapping.txt"
 else
     alpha_apk="$alpha_dir/WeaselPlex-alpha-$alpha_abi.apk"
 fi
@@ -101,6 +112,7 @@ cp -- "$alpha_source" "$alpha_apk"
     printf 'built_at=%s\n' "$(date -u +%FT%TZ)"
     printf 'abi=%s\n' "$alpha_abi"
     printf 'guide_capture=%s\n' "$guide_capture"
+    printf 'optimized=%s\n' "$optimized"
     printf 'working_tree_status:\n'
     git status --short
 } > "$alpha_apk.build.txt"

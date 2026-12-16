@@ -28,6 +28,9 @@ import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
@@ -81,8 +84,15 @@ class MovieDetailsFragment : DetailPageFragment() {
     )
 
     private var page: MoviePage? = null
+    private val fast = PerfFeatures.navigation
     private var userDto: UserDto? = null
     private var themeStarted = false
+
+    /** This page's navigation timing, for its "play focused" and "details verified" log lines */
+    private var trip: NavTiming.Trip? = null
+
+    /** An adult page builds its views while the server read runs; a kid page's buttons need the movie's accent */
+    private var prebuildPage = false
 
     private val contextActions by lazy {
         ContextMenuActions(
@@ -103,14 +113,25 @@ class MovieDetailsFragment : DetailPageFragment() {
 
     private val isAdmin: Boolean get() = userDto?.policy?.isAdministrator == true
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Creating the view model here starts the server read (or the remembered page) before the view is built
+        prebuildPage = fast && !viewModel.kidPage
+    }
+
     override fun onViewCreated(
         view: View,
         savedInstanceState: Bundle?,
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
+        trip = NavTiming.current()
         viewModel.serverRepository.currentUserDtoFlow.collectWhileStarted { userDto = it }
-        viewModel.state.collectWhileStarted { render(it) }
+        // An adult page's views don't depend on the movie: build them while the server read runs
+        if (prebuildPage && viewModel.state.value.movie == null) {
+            page = MoviePage(requireContext(), kid = false, kidAccent = pageStyle.accentFor(null))
+        }
+        viewModel.state.renderWhileVisible { render(it) }
     }
 
     override fun onDestroyView() {
@@ -120,17 +141,20 @@ class MovieDetailsFragment : DetailPageFragment() {
 
     override fun onPageActive() {
         viewModel.onResume()
-        if (viewModel.state.value.loading is DataLoadingState.Success) startTheme()
+        maybeStartTheme(viewModel.state.value)
     }
 
     override fun onPageInactive() {
+        viewModel.cancelPlay()
         if (themeStarted) {
             themeStarted = false
             viewModel.release()
         }
     }
 
-    private fun startTheme() {
+    /** The theme song waits for the server read: a remembered page ([MovieState.verified] false) plays nothing */
+    private fun maybeStartTheme(state: MovieState) {
+        if (!isPageActive || themeStarted || !state.verified || state.loading !is DataLoadingState.Success) return
         themeStarted = true
         viewModel.maybePlayThemeSong(requireDestination<Destination.MediaItem>().itemId)
     }
@@ -140,11 +164,16 @@ class MovieDetailsFragment : DetailPageFragment() {
     }
 
     override fun onScreenFocus(restoring: Boolean) {
+        if (!viewModel.currentSession) return
         if (!restoring) page?.firstFocus()?.let { if (it.isAttachedToWindow && it.requestFocus()) return }
         super.onScreenFocus(restoring)
     }
 
     private fun render(state: MovieState) {
+        if (!viewModel.currentSession) {
+            showLoading()
+            return
+        }
         when (val s = state.loading) {
             is DataLoadingState.Error -> {
                 showError(s)
@@ -155,20 +184,27 @@ class MovieDetailsFragment : DetailPageFragment() {
             }
 
             is DataLoadingState.Success -> {
-                var created: MoviePage? = null
+                val hidden = content?.visibility == View.GONE
                 val first =
                     showContent {
-                        MoviePage(requireContext(), viewModel.kidPage, pageStyle.accentFor(s.data))
-                            .also {
-                                created = it
-                                page = it
-                            }.content.viewport
+                        (page ?: MoviePage(requireContext(), viewModel.kidPage, pageStyle.accentFor(s.data)).also { page = it })
+                            .content.viewport
                     }
                 val p = page ?: return
                 p.bind(s.data, state, preferences)
-                if (first) {
-                    if (isPageActive) startTheme()
-                    created?.let { c -> c.content.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
+                if (state.verified) NavTiming.mark("details verified", trip, once = true)
+                maybeStartTheme(state)
+                if (first || hidden) {
+                    val token = PerfTrace.token()
+                    PerfTrace.stage("movie_bound", token)
+                    p.content.afterLayout {
+                        if (page !== p || !viewModel.currentSession) return@afterLayout
+                        if (isTopScreen) {
+                            PerfTrace.stage("movie_layout", token)
+                            p.firstFocus()?.let(::requestInitialFocus)
+                        }
+                        if (fast && first) p.content.list.post { if (page === p) p.showRows() }
+                    }
                 }
             }
         }
@@ -183,6 +219,11 @@ class MovieDetailsFragment : DetailPageFragment() {
         val content = DetailPageContent(context, spacingDp = 16f, bottomPaddingDp = 8f)
         private var movie: BaseItem? = null
         private var state: MovieState? = null
+        private var lastStyle: PageStyle? = null
+        private var lastPreferences: UserPreferences? = null
+        private var deferRows = fast
+        private val boundRows = mutableMapOf<String, Any>()
+        private var measuredPlay = false
 
         val header = MovieHeaderView(context, kid).also { if (!kid) showMonitoredTitle(it) }
         private val fitted =
@@ -198,11 +239,15 @@ class MovieDetailsFragment : DetailPageFragment() {
                     context,
                     PlayButtonsActions(
                         playOnClick = { position ->
-                            movie?.let { viewModel.navigateTo(Destination.Playback(it.id, position.inWholeMilliseconds)) }
+                            // The same callback handles both buttons. Only an explicit Restart overrides a new resume point.
+                            val restart = position == Duration.ZERO && (movie?.playbackPosition ?: Duration.ZERO) > Duration.ZERO
+                            viewModel.play(if (restart) 0L else null)
                         },
+                        onButtonFocused = ::onButtonFocused,
                         watchOnClick = { movie?.let { viewModel.setWatched(it.id, !it.played) } },
                         favoriteOnClick = { movie?.let { viewModel.setFavorite(it.id, !it.favorite) } },
-                        moreOnClick = { showMore() },
+                        // The menu's entries act on the movie: open it once the server read confirmed it
+                        moreOnClick = { viewModel.whenVerified { if (page === this && isPageActive) showMore(it) } },
                         trailerOnClick = { TrailerService.onClick(requireContext(), it, viewModel::navigateTo) },
                         onConfirmDelete = {
                             viewModel.state.value.movie
@@ -219,12 +264,13 @@ class MovieDetailsFragment : DetailPageFragment() {
                 KidTitleButtonsView(
                     context,
                     accent = kidAccent,
-                    onPlay = { play -> movie?.let { viewModel.navigateTo(Destination.Playback(it.id, play.positionMs)) } },
+                    onPlay = { viewModel.play() },
+                    onButtonFocused = ::onButtonFocused,
                     onAction = { action ->
                         val m = movie ?: return@KidTitleButtonsView
                         when (action) {
                             KidAction.START_OVER -> {
-                                viewModel.navigateTo(Destination.Playback(m.id, 0L))
+                                viewModel.play(0L)
                             }
 
                             KidAction.WATCHLIST -> {
@@ -246,11 +292,13 @@ class MovieDetailsFragment : DetailPageFragment() {
                 kidButtons?.let { addView(it, android.widget.LinearLayout.LayoutParams(MATCH, WRAP)) }
             }
 
-        private val peopleRow = detailCardRow(context, PEOPLE_ROW)
-        private val chapterRow = detailCardRow(context, CHAPTER_ROW)
-        private val extrasRow = detailCardRow(context, EXTRAS_ROW)
-        private val similarRow = detailCardRow(context, SIMILAR_ROW)
-        private val discoverRow = detailCardRow(context)
+        private fun <T> optionalView(create: () -> T): Lazy<T> = if (fast) lazy(LazyThreadSafetyMode.NONE, create) else lazyOf(create())
+
+        private val peopleRow by optionalView { detailCardRow(context, PEOPLE_ROW) }
+        private val chapterRow by optionalView { detailCardRow(context, CHAPTER_ROW) }
+        private val extrasRow by optionalView { detailCardRow(context, EXTRAS_ROW) }
+        private val similarRow by optionalView { detailCardRow(context, SIMILAR_ROW) }
+        private val discoverRow by optionalView { detailCardRow(context) }
         private val similarBinder = SeasonRowBinder(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
         private val similarAdapter =
             CardRowAdapter(
@@ -265,16 +313,52 @@ class MovieDetailsFragment : DetailPageFragment() {
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 
+        private fun onButtonFocused() {
+            val play = buttons?.playButton ?: kidButtons?.firstFocusView
+            if (!measuredPlay && isTopScreen && play?.isFocused == true && play.isAttachedToWindow && viewModel.currentSession) {
+                measuredPlay = true
+                PerfTrace.stage("play_focused")
+                NavTiming.mark("play focused", trip, once = true)
+            }
+        }
+
         fun bind(
             movie: BaseItem,
             state: MovieState,
             preferences: UserPreferences,
         ) {
+            val old = this.state
+            val accent = pageStyle.accentFor(movie)
+            val styleChanged = !fast || lastStyle != pageStyle || this.movie?.type != movie.type
+            val movieChanged = styleChanged || this.movie !== movie
+            val tracksChanged = old?.chosenStreams != state.chosenStreams
             this.movie = movie
             this.state = state
-            val accent = pageStyle.accentFor(movie)
-            content.viewport.provideNeonAccent(accent)
-            header.bind(movie, state.chosenStreams, preferences) { showOverviewDialog(ItemDetailsDialogInfo(movie), isAdmin) }
+            if (styleChanged) {
+                content.viewport.provideNeonAccent(accent)
+                boundRows.clear()
+            }
+            if (movieChanged || tracksChanged || lastPreferences != preferences) {
+                header.bind(movie, state.chosenStreams, preferences) { showOverviewDialog(ItemDetailsDialogInfo(movie), isAdmin) }
+            }
+            lastStyle = pageStyle
+            lastPreferences = preferences
+            if (movieChanged || tracksChanged || old == null || old.canDelete != state.canDelete || old.trailers != state.trailers) {
+                bindButtons(movie, state)
+            }
+            if (deferRows) {
+                if (old == null) content.list.listAdapter.submit(listOf(DetailRowSpec("header", { headerBlock })))
+            } else if (styleChanged || old == null || old.people !== state.people || old.chapters !== state.chapters ||
+                old.extras !== state.extras || old.similar !== state.similar || old.discovered !== state.discovered
+            ) {
+                bindRows(movie, state, accent)
+            }
+        }
+
+        private fun bindButtons(
+            movie: BaseItem,
+            state: MovieState,
+        ) {
             buttons?.bind(
                 PlayButtonsState(
                     title = movie.title ?: "",
@@ -294,19 +378,52 @@ class MovieDetailsFragment : DetailPageFragment() {
                 val play = KidTitlePage.moviePlay(movie.data)
                 it.bind(play, KidTitlePage.movieActions(play), movie.data.userData?.isFavorite ?: false)
             }
+        }
+
+        /** Submit only the latest optional rows once Play has had its first layout. */
+        fun showRows() {
+            deferRows = false
+            if (!isTopScreen || !viewModel.currentSession) {
+                lastStyle = null
+                return
+            }
+            val movie = movie ?: return
+            val current = state ?: return
+            bindRows(movie, current, pageStyle.accentFor(movie))
+        }
+
+        // DetailListAdapter calls every row's binder on any insertion. These views are owned by this page and
+        // keep their adapters, selected cards and artwork until their own data or the page style changes.
+        private fun row(
+            key: String,
+            data: List<*>,
+            create: (Context) -> View,
+            bind: () -> Unit,
+        ) = DetailRowSpec(key, create) {
+            if (!fast || boundRows[key] != data) {
+                bind()
+                boundRows[key] = data
+            }
+        }
+
+        private fun bindRows(
+            movie: BaseItem,
+            state: MovieState,
+            accent: Int,
+        ) {
             val rows = mutableListOf(DetailRowSpec("header", { headerBlock }))
             // Kids get only More like this (owner 2026-10-23)
             if (!kid) {
                 if (state.people.isNotEmpty()) {
-                    rows += DetailRowSpec("people", { peopleRow }) { bindPeople(state.people, accent) }
+                    rows += row("people", state.people, { peopleRow }) { bindPeople(state.people, accent) }
                 }
                 if (state.chapters.isNotEmpty()) {
                     rows +=
-                        DetailRowSpec("chapters", { chapterRow }) {
+                        row("chapters", state.chapters, { chapterRow }) {
                             chapterRow.showChapters(
                                 state.chapters,
                                 pageStyle,
-                                onClick = { viewModel.navigateTo(Destination.Playback(movie.id, it.position.inWholeMilliseconds)) },
+                                onClick = { viewModel.play(it.position.inWholeMilliseconds) },
                                 onLongClick = {},
                                 titleAccent = accent,
                                 style = detailChapterRowStyle(requireContext()),
@@ -316,7 +433,7 @@ class MovieDetailsFragment : DetailPageFragment() {
                 }
                 if (state.extras.isNotEmpty()) {
                     rows +=
-                        DetailRowSpec("extras", { extrasRow }) {
+                        row("extras", state.extras, { extrasRow }) {
                             extrasRow.showExtras(
                                 state.extras,
                                 pageStyle,
@@ -331,16 +448,19 @@ class MovieDetailsFragment : DetailPageFragment() {
             }
             if (state.similar.isNotEmpty()) {
                 rows +=
-                    DetailRowSpec("similar", { similarRow }) {
+                    row("similar", state.similar, { similarRow }) {
                         similarBinder.update(pageStyle, similarImageHeightDp(movie))
                         similarRow.setup(getString(R.string.more_like_this), accent, pageStyle, detailItemRowStyle(requireContext()))
                         similarRow.setCards(similarAdapter, state.similar)
                     }
             }
             if (!kid && state.discovered.isNotEmpty()) {
-                rows += DetailRowSpec("discover", { discoverRow }) { discoverBinder.bind(discoverRow, pageStyle, accent, state.discovered) }
+                rows +=
+                    row("discover", state.discovered, { discoverRow }) {
+                        discoverBinder.bind(discoverRow, pageStyle, accent, state.discovered)
+                    }
             }
-            content.list.listAdapter.submit(rows)
+            if (!fast || rows.size > 1 || content.list.listAdapter.itemCount != 1) content.list.listAdapter.submit(rows)
         }
 
         private fun bindPeople(
@@ -375,8 +495,7 @@ class MovieDetailsFragment : DetailPageFragment() {
             )
         }
 
-        private fun showMore() {
-            val m = movie ?: return
+        private fun showMore(m: BaseItem) {
             val s = viewModel.state.value
             showContextMenu(
                 ContextMenu.ForBaseItem(

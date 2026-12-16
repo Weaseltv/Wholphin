@@ -104,7 +104,7 @@ class SeriesDetailsFragment : DetailPageFragment() {
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
-        viewModel.state.collectWhileStarted { render(it) }
+        viewModel.state.renderWhileVisible { render(it) }
     }
 
     override fun onDestroyView() {

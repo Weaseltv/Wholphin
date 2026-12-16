@@ -3,6 +3,7 @@ package com.github.damontecres.wholphin.data.model
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.WholphinApplication
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.abbreviateNumber
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.ui.detail.series.SeasonEpisodeIds
@@ -159,30 +160,45 @@ data class BaseItem(
     val countBadge: Int? =
         if (data.type == BaseItemKind.BOX_SET) data.childCount else data.userData?.unplayedItemCount
 
+    // The badge is needed by every banner. Keep it ready without formatting the
+    // header's dates and running time for thousands of offscreen movie and series cards.
     @Transient
-    val ui =
+    val episodeUnplayedCornerText: String? =
+        if (recentlyAdded != null && (type == BaseItemKind.SEASON || type == BaseItemKind.SERIES)) {
+            // Its latest batch, never the unwatched total nor the season number as an episode's
+            recentlyAddedBadge(type, seasonLabel, recentlyAdded.newCount)
+        } else if (type == BaseItemKind.SEASON) {
+            // S4, never the season number as an episode's E4; the "N New" count is Recently Added's alone
+            seasonLabel
+        } else if (type == BaseItemKind.SERIES ||
+            type == BaseItemKind.EPISODE ||
+            type == BaseItemKind.BOX_SET
+        ) {
+            data.indexNumber?.let(::episodeBadge)
+                ?: countBadge
+                    ?.takeIf { it > 0 }
+                    ?.let { abbreviateNumber(it) }
+        } else {
+            null
+        }
+
+    // Poster grids request details for the selected title. A collection's badge is
+    // already available above. Each copy made by the status pass gets its own UI.
+    val ui: BaseItemUi by
+        if ((PerfFeatures.collections && type == BaseItemKind.BOX_SET) ||
+            (PerfFeatures.streaming && (type == BaseItemKind.MOVIE || type == BaseItemKind.SERIES) && recentlyAdded == null)
+        ) {
+            lazy(LazyThreadSafetyMode.PUBLICATION) { buildUi() }
+        } else {
+            lazyOf(buildUi())
+        }
+
+    private fun buildUi() =
         BaseItemUi(
             episodeCornerText =
                 data.indexNumber?.let(::episodeBadge)
                     ?: data.premiereDate?.let(::formatDateTime),
-            episodeUnplayedCornerText =
-                if (recentlyAdded != null && (type == BaseItemKind.SEASON || type == BaseItemKind.SERIES)) {
-                    // Its latest batch, never the unwatched total nor the season number as an episode's
-                    recentlyAddedBadge(type, seasonLabel, recentlyAdded.newCount)
-                } else if (type == BaseItemKind.SEASON) {
-                    // S4, never the season number as an episode's E4; the "N New" count is Recently Added's alone
-                    seasonLabel
-                } else if (type == BaseItemKind.SERIES ||
-                    type == BaseItemKind.EPISODE ||
-                    type == BaseItemKind.BOX_SET
-                ) {
-                    data.indexNumber?.let(::episodeBadge)
-                        ?: countBadge
-                            ?.takeIf { it > 0 }
-                            ?.let { abbreviateNumber(it) }
-                } else {
-                    null
-                },
+            episodeUnplayedCornerText = episodeUnplayedCornerText,
             quickDetailsText =
                 QuickDetailsText(
                     parts = quickDetailParts(),

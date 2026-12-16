@@ -2,13 +2,16 @@ package com.github.damontecres.wholphin.services
 
 import com.github.damontecres.wholphin.data.model.BaseItem
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.Response
+import org.jellyfin.sdk.api.client.extensions.displayPreferencesApi
 import org.jellyfin.sdk.api.client.extensions.itemsApi
+import org.jellyfin.sdk.api.operations.DisplayPreferencesApi
 import org.jellyfin.sdk.api.operations.ItemsApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
@@ -44,12 +47,13 @@ class NextUpSyncTest {
         coEvery { prefs.getDisplayPreferences(any(), any(), any()) } answers {
             document(firstArg(), thirdArg())
         }
-        coEvery { prefs.updateDisplayPreferences(any(), any(), any(), any()) } answers {
+        coEvery { prefs.updateDisplayPreferences(any(), any(), any(), any(), any()) } answers {
+            if (!arg<() -> Boolean>(3).invoke()) return@answers
             val id = firstArg<UUID>()
             val client = thirdArg<String>()
             val current = document(id, client)
             val data = current.customPrefs.toMutableMap()
-            arg<MutableMap<String, String?>.() -> Unit>(3).invoke(data)
+            arg<MutableMap<String, String?>.() -> Unit>(4).invoke(data)
             documents[Triple(server, id, client)] = current.copy(customPrefs = data)
             writes += client
         }
@@ -170,6 +174,41 @@ class NextUpSyncTest {
             seed("Wholphin (Debug)", otherSeries to removedAt)
             assertEquals(setOf(otherSeries), manager.getRemovedFromNextUp(user).keys)
             assertTrue(manager.getRemovedFromNextUp(otherUser).isEmpty())
+        }
+
+    @Test fun `a profile switch during the preference read prevents the background write`() =
+        runTest {
+            val remote = mockk<DisplayPreferencesApi>()
+            every { api.displayPreferencesApi } returns remote
+            var active = true
+            coEvery {
+                remote.getDisplayPreferences(displayPreferencesId = "default", userId = user, client = "Wholphin")
+            } answers {
+                active = false
+                Response(content = document(user, "Wholphin"), status = 200, headers = emptyMap())
+            }
+
+            DisplayPreferencesService(mockk(), api).updateDisplayPreferences(user, client = "Wholphin", stillValid = { active }) {
+                error("The previous profile must not edit this document")
+            }
+            assertFalse(active)
+            coVerify(exactly = 0) {
+                remote.updateDisplayPreferences(displayPreferencesId = any(), userId = any(), client = any(), data = any())
+            }
+        }
+
+    @Test fun `switching profiles after reading the dismissals skips all series requests`() =
+        runTest {
+            seed("Wholphin", series to removedAt)
+            var active = true
+            coEvery { prefs.getDisplayPreferences(user, client = "Wholphin") } answers {
+                active = false
+                document(user, "Wholphin")
+            }
+            service().updateRemovedFromNextUp(user) { active }
+            assertFalse(active)
+            assertFalse("Unexpected shared write", "Wholphin" in writes)
+            // The strict itemsApi mock fails the test on any series request.
         }
 
     @Test fun `background cleanup preserves a newer dismissal saved during its scan`() =

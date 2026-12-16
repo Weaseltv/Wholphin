@@ -15,6 +15,7 @@ import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.widget.ImageViewCompat
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
+import com.github.damontecres.wholphin.data.model.HomeCardAppearance
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
@@ -22,6 +23,7 @@ import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.dpF
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.formatEpisodeNumber
 import org.jellyfin.sdk.model.api.BaseItemKind
 
@@ -66,19 +68,67 @@ enum class ItemImageFallback {
  */
 class ItemImageView(
     context: Context,
+    private val deferParts: Boolean = PerfFeatures.cards,
 ) : FrameLayout(context) {
     val image: CardImageView = CardImageView(context)
-    private val fallback = FallbackView(context)
-    private val overlay = Overlay(context)
+    private var fallback: FallbackView? = null
+    private var overlay: FrameLayout? = null
+    private var topRow: BadgeRow? = null
+    private var favorite: FavoriteView? = null
+    private var progress: CardProgressView? = null
     private var state: ItemImageState? = null
     private var imageError = false
+    private var loadGeneration = 0
 
     init {
         clipChildren = false
         addView(image, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(fallback, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        // Keep the eager hierarchy for paired benchmark runs. Both paths use the same binders.
+        if (!deferParts) {
+            fallbackView()
+            badgeRow()
+            favoriteView()
+            progressView()
+        }
     }
+
+    /** The streaming grid knows that its movie and series cards will have a type badge. */
+    internal fun prepareTypeBadge() {
+        if (state == null) badgeRow().prepareTypeBadge()
+    }
+
+    private fun fallbackView(): FallbackView =
+        fallback ?: FallbackView(context).also {
+            fallback = it
+            // A late image failure must put the fallback below an already visible overlay.
+            addView(it, 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+
+    private fun overlayView(): FrameLayout =
+        overlay ?: FrameLayout(context).also {
+            overlay = it
+            it.clipChildren = false
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+
+    private fun badgeRow(): BadgeRow =
+        topRow ?: BadgeRow(context, deferParts).also {
+            topRow = it
+            overlayView().addView(it, 0, LayoutParams(LayoutParams.MATCH_PARENT, WRAP, Gravity.TOP or Gravity.START))
+        }
+
+    private fun favoriteView(): FavoriteView =
+        favorite ?: FavoriteView(context).also {
+            favorite = it
+            // Keep the heart between the row and the progress bar, regardless of first-use order.
+            overlayView().addView(it, if (topRow == null) 0 else 1, LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END))
+        }
+
+    private fun progressView(): CardProgressView =
+        progress ?: CardProgressView(context).also {
+            progress = it
+            overlayView().addView(it, LayoutParams(LayoutParams.MATCH_PARENT, WRAP, Gravity.BOTTOM or Gravity.START))
+        }
 
     fun bind(
         state: ItemImageState,
@@ -89,32 +139,91 @@ class ItemImageView(
         image.imageScale = state.scale
         image.contentDescription = state.name
         if (urlChanged) {
+            // A recycled card can request the same URL again. Only the current load may show its fallback.
+            val generation = ++loadGeneration
             imageError = false
             if (state.imageUrl.isNullOrBlank()) {
                 image.clear()
             } else {
                 image.load(state.imageUrl, onError = {
-                    if (this.state?.imageUrl == state.imageUrl) {
+                    if (generation == loadGeneration) {
                         imageError = true
                         showImageOrFallback()
                     }
                 })
             }
         }
-        fallback.bind(state)
         showImageOrFallback()
-        overlay.visibility = if (state.showOverlay) View.VISIBLE else View.GONE
-        if (state.showOverlay) overlay.bind(state, style)
+        if (state.showOverlay) bindOverlay(state, style) else overlay?.visibility = View.GONE
     }
 
     private fun showImageOrFallback() {
-        val showImage = !imageError && !state?.imageUrl.isNullOrBlank()
+        // Binding a hidden fallback requests a layout for every poster. On a late error use the current item.
+        val current = state ?: return
+        val showImage = !imageError && !current.imageUrl.isNullOrBlank()
         image.visibility = if (showImage) View.VISIBLE else View.INVISIBLE
-        fallback.visibility = if (showImage) View.GONE else View.VISIBLE
+        if (showImage) {
+            fallback?.visibility = View.GONE
+        } else {
+            val view = fallbackView()
+            view.bind(current)
+            view.visibility = View.VISIBLE
+        }
+    }
+
+    private fun bindOverlay(
+        state: ItemImageState,
+        style: PageStyle,
+    ) {
+        val neon = AppTheme.isNeon
+        val type = state.typeBadge.takeIf { neon && !style.hidePosterTypeBadge }
+        val percent = state.watchedPercent
+        val showWatched = state.watched && (percent == null || percent <= 0.0 || percent >= 100.0)
+        val played = percent?.takeIf { it > 0 && it < 100 }
+        val countText = state.countText ?: if (state.unwatchedCount > 0) state.unwatchedCount.toString() else null
+        val showTop = type != null || state.numberOfVersions > 1 || showWatched || countText != null
+        if (!showTop && !state.favorite && played == null) {
+            overlay?.visibility = View.GONE
+            return
+        }
+        overlayView().visibility = View.VISIBLE
+        if (played != null) {
+            val bar = progressView()
+            bar.visibility = View.VISIBLE
+            bar.bind(played, state.progressAccent)
+        } else {
+            progress?.visibility = View.GONE
+        }
+
+        if (!showTop) topRow?.visibility = View.GONE
+        if (!state.favorite) favorite?.visibility = View.GONE
+        if (!showTop && !state.favorite) return
+
+        // LocalCollectionCardAppearance / LocalPosterCountAppearance only applied on the WeaselTV theme
+        val appearance = style.posterCountAppearance.takeIf { neon }
+        val insetH = context.dp(appearance?.badgeHorizontalInsetDp ?: 4)
+        val insetV = context.dp(appearance?.badgeVerticalInsetDp ?: 4)
+        if (showTop) {
+            val row = badgeRow()
+            row.visibility = View.VISIBLE
+            row.setPaddingRelative(insetH, insetV, insetH, insetV)
+            row.bind(state, type, showWatched, countText, appearance)
+        }
+        if (state.favorite) {
+            val heart = favoriteView()
+            heart.visibility = View.VISIBLE
+            val margins = heart.layoutParams as LayoutParams
+            if (margins.marginEnd != insetH || margins.bottomMargin != insetV) {
+                margins.marginEnd = insetH
+                margins.bottomMargin = insetV
+                heart.requestLayout()
+            }
+        }
     }
 
     /** Cancel the image load (recycling) */
     fun recycle() {
+        loadGeneration++
         image.clear()
         state = null
         imageError = false
@@ -226,54 +335,88 @@ class ItemImageView(
         }
     }
 
-    /** `ItemCardImageOverlay` */
-    private class Overlay(
+    /** Keep the weighted centre spacer and both groups so badge measurement and glow clipping stay unchanged. */
+    private class BadgeRow(
         context: Context,
-    ) : FrameLayout(context) {
-        private val topRow = LinearLayout(context)
+        deferParts: Boolean,
+    ) : LinearLayout(context) {
         private val left = LinearLayout(context)
         private val right = LinearLayout(context)
-        private val typeBadge = NeonBadgeView(context)
-        private val versions = CountBadgeView(context)
-        private val watched = WatchedIconView(context)
-        private val unwatched = CountBadgeView(context)
-        private val favorite = FavoriteView(context)
-        private val progress = CardProgressView(context)
+        private var typeBadge: NeonBadgeView? = null
+        private var versions: CountBadgeView? = null
+        private var watched: WatchedIconView? = null
+        private var unwatched: CountBadgeView? = null
 
         init {
-            clipChildren = false
-            for (group in listOf(topRow, left, right)) {
-                group.orientation = LinearLayout.HORIZONTAL
-                group.gravity = Gravity.CENTER_VERTICAL
-                group.clipChildren = false
-                group.clipToPadding = false
+            configureGroup()
+            left.configureGroup()
+            right.configureGroup()
+            addView(left, LayoutParams(WRAP, WRAP))
+            addView(View(context), LayoutParams(0, 0, 1f))
+            addView(right, LayoutParams(WRAP, WRAP))
+            if (!deferParts) {
+                typeView()
+                versionsView()
+                watchedView()
+                unwatchedView()
             }
-            left.addView(typeBadge, LinearLayout.LayoutParams(WRAP, WRAP))
-            left.addView(versions, LinearLayout.LayoutParams(WRAP, WRAP))
-            right.addView(watched, LinearLayout.LayoutParams(WRAP, WRAP))
-            right.addView(unwatched, LinearLayout.LayoutParams(WRAP, WRAP))
-            topRow.addView(left, LinearLayout.LayoutParams(WRAP, WRAP))
-            topRow.addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
-            topRow.addView(right, LinearLayout.LayoutParams(WRAP, WRAP))
-            addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, WRAP, Gravity.TOP or Gravity.START))
-            addView(favorite, LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END))
-            addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, WRAP, Gravity.BOTTOM or Gravity.START))
         }
+
+        private fun LinearLayout.configureGroup() {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        fun prepareTypeBadge() {
+            typeView()
+        }
+
+        private fun typeView(): NeonBadgeView =
+            typeBadge ?: NeonBadgeView(context).also {
+                typeBadge = it
+                left.addView(it, 0, LayoutParams(WRAP, WRAP))
+            }
+
+        private fun versionsView(): CountBadgeView =
+            versions ?: CountBadgeView(context).also {
+                versions = it
+                left.addView(it, LayoutParams(WRAP, WRAP))
+            }
+
+        private fun watchedView(): WatchedIconView =
+            watched ?: WatchedIconView(context).also {
+                watched = it
+                right.addView(it, 0, LayoutParams(WRAP, WRAP))
+            }
+
+        private fun unwatchedView(): CountBadgeView =
+            unwatched ?: CountBadgeView(context).also {
+                unwatched = it
+                right.addView(it, LayoutParams(WRAP, WRAP))
+            }
 
         fun bind(
             state: ItemImageState,
-            style: PageStyle,
+            type: String?,
+            showWatched: Boolean,
+            countText: String?,
+            countAppearance: HomeCardAppearance?,
         ) {
-            val neon = AppTheme.isNeon
-            // LocalCollectionCardAppearance / LocalPosterCountAppearance only applied on the WeaselTV theme
-            val countAppearance = style.posterCountAppearance.takeIf { neon }
-            val insetH = context.dp(countAppearance?.badgeHorizontalInsetDp ?: 4)
-            val insetV = context.dp(countAppearance?.badgeVerticalInsetDp ?: 4)
-            topRow.setPaddingRelative(insetH, insetV, insetH, insetV)
+            if (type != null) {
+                val badge = typeView()
+                badge.visibility = View.VISIBLE
+                badge.bind(type, state.accent, countAppearance)
+            } else {
+                typeBadge?.visibility = View.GONE
+            }
+            if (showWatched) watchedView().visibility = View.VISIBLE else watched?.visibility = View.GONE
 
-            val showType = neon && state.typeBadge != null && !style.hidePosterTypeBadge
-            typeBadge.visibility = if (showType) View.VISIBLE else View.GONE
-            if (showType) typeBadge.bind(state.typeBadge!!, state.accent, style.posterCountAppearance)
+            val showVersions = state.numberOfVersions > 1
+            if (!showVersions) versions?.visibility = View.GONE
+            if (countText == null) unwatched?.visibility = View.GONE
+            if (!showVersions && countText == null) return
 
             val countSpec =
                 if (countAppearance != null) {
@@ -284,19 +427,17 @@ class ItemImageView(
             val textAlpha = (countAppearance?.badgeTextOpacityPercent ?: 100) / 100f
             val padH = context.dp(countAppearance?.badgeHorizontalPaddingDp ?: 4)
             val padV = context.dp(countAppearance?.badgeVerticalPaddingDp ?: 4)
-            versions.visibility = if (state.numberOfVersions > 1) View.VISIBLE else View.GONE
-            if (state.numberOfVersions > 1) {
+            if (showVersions) {
                 // AppColors.TransparentBlack50 in a 25 % rounded box
-                versions.bind(state.numberOfVersions.toString(), countSpec, textAlpha, 0x80000000.toInt(), 25, padH, padV)
+                val badge = versionsView()
+                badge.visibility = View.VISIBLE
+                badge.bind(state.numberOfVersions.toString(), countSpec, textAlpha, 0x80000000.toInt(), 25, padH, padV)
             }
-            val percent = state.watchedPercent
-            val showWatched = state.watched && (percent == null || percent <= 0.0 || percent >= 100.0)
-            watched.visibility = if (showWatched) View.VISIBLE else View.GONE
-            val countText = state.countText ?: state.unwatchedCount.takeIf { it > 0 }?.toString()
-            unwatched.visibility = if (countText != null) View.VISIBLE else View.GONE
             if (countText != null) {
                 val bgAlpha = (countAppearance?.badgeBackgroundOpacityPercent ?: 50) / 100f
-                unwatched.bind(
+                val badge = unwatchedView()
+                badge.visibility = View.VISIBLE
+                badge.bind(
                     countText,
                     countSpec,
                     textAlpha,
@@ -309,17 +450,6 @@ class ItemImageView(
             val gap = context.dp(4)
             left.spaceChildren(gap)
             right.spaceChildren(gap)
-
-            favorite.visibility = if (state.favorite) View.VISIBLE else View.GONE
-            (favorite.layoutParams as LayoutParams).apply {
-                marginEnd = insetH
-                bottomMargin = insetV
-            }
-            favorite.requestLayout()
-
-            val showProgress = percent != null && percent > 0 && percent < 100
-            progress.visibility = if (showProgress) View.VISIBLE else View.GONE
-            if (showProgress) progress.bind(percent!!, state.progressAccent)
         }
     }
 

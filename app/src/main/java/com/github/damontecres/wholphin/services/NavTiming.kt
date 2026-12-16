@@ -1,8 +1,10 @@
 package com.github.damontecres.wholphin.services
 
+import android.view.View
 import coil3.decode.DataSource
 import com.github.damontecres.wholphin.ui.nav.Destination
 import timber.log.Timber
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -20,7 +22,14 @@ object NavTiming {
     class Trip internal constructor(
         internal val label: String,
         internal val startNanos: Long,
+        internal val trace: Long? = PerfTrace.token(),
     ) {
+        // Accessed only by the UI thread. Never keep the previous screen alive for timing.
+        internal var root: WeakReference<View>? = null
+        internal val pending = hashSetOf<Int>()
+        internal var counting = false
+        internal var sealed = false
+        internal var complete = false
         internal val once: MutableSet<String> = ConcurrentHashMap.newKeySet()
         internal val memory = AtomicInteger()
         internal val disk = AtomicInteger()
@@ -45,13 +54,69 @@ object NavTiming {
     /** The page change in progress, to pass back to [mark] later */
     fun current(): Trip? = trip
 
+    private var lastAction: Long? = null
+
+    fun remoteAction() {
+        lastAction = nanoTime()
+    }
+
+    fun destinationFrame(
+        view: View,
+        of: Trip?,
+    ) {
+        if (of == null || trip !== of) return
+        of.root = WeakReference(view)
+        mark("destination frame", of, once = true)
+    }
+
+    /** Follow the cards actually drawn in the first populated frame, excluding a page still fading out. */
+    fun posterDrawn(
+        view: View,
+        ready: Boolean,
+    ) {
+        val page = trip ?: return
+        if (page.complete) return
+        val id = System.identityHashCode(view)
+        if (page.sealed && (!ready || id !in page.pending)) return
+        val root = page.root?.get() ?: return
+        var parent: View? = view
+        while (parent != null && parent !== root) parent = parent.parent as? View
+        if (parent == null) return
+        if (!page.counting) {
+            page.counting = true
+            view.postOnAnimation {
+                page.sealed = true
+                finishPosters(page)
+            }
+        }
+        if (ready) {
+            page.pending.remove(id)
+            mark("first poster drawn", of = page, once = true)
+            finishPosters(page)
+        } else {
+            page.pending.add(id)
+        }
+    }
+
+    private fun finishPosters(page: Trip) {
+        if (page.sealed && page.pending.isEmpty()) {
+            page.complete = true
+            mark("first frame posters ready", of = page, once = true)
+        }
+    }
+
     /** The app went to [destination]: the page before it is summed up and timing starts again */
     fun navigated(destination: Destination?) {
         val now = nanoTime()
         trip?.let { summarize(it, now) }
         val label = label(destination)
-        trip = Trip(label, now)
-        Timber.i("Nav timing: open %s", label)
+        val start = lastAction?.takeIf { now - it in 0L..350_000_000L } ?: now
+        if (!PerfFeatures.benchmark && lastAction != null && start != now) {
+            PerfTrace.begin("navigate", (now - start) / 1_000_000)
+        }
+        lastAction = null
+        trip = Trip(label, start)
+        Timber.i("Nav timing: open %s (input to navigation %d ms)", label, (now - start) / 1_000_000)
     }
 
     /**
@@ -67,6 +132,7 @@ object NavTiming {
         val current = trip ?: return
         if (of !== current) return
         if (once && !current.once.add(event)) return
+        if (PerfTrace.token() != null) PerfTrace.stage(event.lowercase().replace(' ', '_'), current.trace)
         Timber.i("Nav timing: %s %s +%d ms", current.label, event, (nanoTime() - current.startNanos) / 1_000_000)
     }
 

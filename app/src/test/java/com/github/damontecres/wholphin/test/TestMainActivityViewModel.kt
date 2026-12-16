@@ -16,11 +16,12 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.update
 import com.github.damontecres.wholphin.services.AppUpgradeHandler
 import com.github.damontecres.wholphin.services.BackdropService
-import com.github.damontecres.wholphin.services.DeviceProfileService
 import com.github.damontecres.wholphin.services.IntentResult
 import com.github.damontecres.wholphin.services.IntentService
 import com.github.damontecres.wholphin.services.IntentTarget
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.SavedHome
 import com.github.damontecres.wholphin.services.SetupDestination
 import com.github.damontecres.wholphin.services.SetupNavigationManager
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -36,11 +37,13 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.model.UUID
 import org.junit.After
@@ -59,7 +62,7 @@ class TestMainActivityViewModel {
     private val serverRepository: ServerRepository = mockk()
     private val setupNavigationManager: SetupNavigationManager = mockk(relaxed = true)
     private val navigationManager: NavigationManager = mockk(relaxed = true)
-    private val deviceProfileService: DeviceProfileService = mockk()
+    private val savedHome: SavedHome = mockk(relaxed = true)
     private val backdropService: BackdropService = mockk(relaxed = true)
     private val appUpgradeHandler: AppUpgradeHandler = mockk()
     private val intentService: IntentService = mockk()
@@ -74,7 +77,7 @@ class TestMainActivityViewModel {
             serverRepository,
             setupNavigationManager,
             navigationManager,
-            deviceProfileService,
+            savedHome,
             backdropService,
             appUpgradeHandler,
             intentService,
@@ -460,6 +463,53 @@ class TestMainActivityViewModel {
         return args
     }
 
+    private fun pendingAutoRestore(): CompletableDeferred<CurrentUser?> {
+        assumeKidProfiles()
+        setupPreferences {
+            signInAutomatically = true
+            currentServerId = serverId.toServerString()
+            currentUserId = userId.toServerString()
+        }
+        every { serverRepository.current } returns MutableStateFlow(null)
+        val verified = CompletableDeferred<CurrentUser?>()
+        coEvery { kidSessionGate.restoreGated(serverId, userId) } coAnswers { verified.await() }
+        return verified
+    }
+
+    @Test
+    fun `Only serializers can start while a cold automatic restore awaits the gate`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(PerfFeatures.home)
+            val verified = pendingAutoRestore()
+            viewModel.appStart(null)
+            runCurrent()
+            verify(exactly = 1) { savedHome.prepareSerializers() }
+            verify(exactly = 0) { savedHome.prepare(any(), any(), any()) }
+            verify(exactly = 0) { setupNavigationManager.navigateTo(any()) }
+
+            verified.complete(currentUser)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { kidSessionGate.restoreGated(serverId, userId) }
+            verify(exactly = 1) { savedHome.prepare(any(), serverRepository, currentUser.user) }
+            assertTrue(capturedDestinations().last() is SetupDestination.AppContent)
+        }
+
+    @Test
+    fun `Cancelling automatic restore while the profile is pending cannot prepare a saved page`() =
+        runTest(testDispatcher) {
+            val verified = pendingAutoRestore()
+            val startup = viewModel.appStart(null)
+            runCurrent()
+            coVerify(exactly = 1) { kidSessionGate.restoreGated(serverId, userId) }
+            startup.cancel()
+            verified.complete(currentUser)
+            advanceUntilIdle()
+
+            assertTrue(startup.isCancelled)
+            verify(exactly = 0) { savedHome.prepare(any(), any(), any()) }
+            verify(exactly = 0) { setupNavigationManager.navigateTo(match { it is SetupDestination.AppContent }) }
+        }
+
     @Test
     fun `Chooser lock - cold start with more than one profile shows the chooser without restoring`() =
         runTest(testDispatcher) {
@@ -472,6 +522,8 @@ class TestMainActivityViewModel {
 
             coVerify(exactly = 0) { kidSessionGate.restoreGated(any(), any()) }
             coVerify(exactly = 0) { serverRepository.restoreSession(any(), any()) }
+            verify(exactly = 0) { savedHome.prepareSerializers() }
+            verify(exactly = 0) { savedHome.prepare(any(), any(), any()) }
             val last = capturedDestinations().last()
             assertTrue("destination is ${last::class}", last is SetupDestination.UserList)
         }
@@ -599,6 +651,7 @@ class TestMainActivityViewModel {
             advanceUntilIdle()
 
             coVerify(exactly = 0) { serverRepository.restoreSession(any(), any()) }
+            verify(exactly = 0) { savedHome.prepare(any(), any(), any()) }
             val last = capturedDestinations().last()
             assertTrue("destination is ${last::class}", last is SetupDestination.UserList)
         }

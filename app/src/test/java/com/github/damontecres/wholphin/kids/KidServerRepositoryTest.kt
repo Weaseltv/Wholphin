@@ -159,6 +159,29 @@ class KidServerRepositoryTest {
     }
 
     @Test
+    fun `Public metadata survives a restart only for the same compatible server within five minutes`() {
+        val saved = mockk<SharedPreferences>()
+        every { saved.getLong("publicInfo.checkedAt", 0L) } returns 10_000L
+        every { saved.getString("publicInfo.server", null) } returns server.id.toString()
+        every { saved.getString("publicInfo.url", null) } returns server.url
+        every { saved.getString("publicInfo.version", null) } returns server.version
+
+        fun fresh(
+            candidate: JellyfinServer = server,
+            now: Long = 10_001L,
+        ) = ServerRepository.canReuseServerInfo(candidate, saved, now)
+        assertTrue(fresh())
+        assertFalse(fresh(now = 9_999L))
+        assertFalse(fresh(now = 310_000L))
+        assertFalse(fresh(server.copy(id = UUID.randomUUID())))
+        assertFalse(fresh(server.copy(url = "https://another.example")))
+        assertFalse(fresh(server.copy(version = null)))
+        assertFalse(fresh(server.copy(version = "10.11.12")))
+        every { saved.getString("publicInfo.version", null) } returns "1.0.0"
+        assertFalse(fresh(server.copy(version = "1.0.0")))
+    }
+
+    @Test
     fun `kid switch persists policy and protection before publishing, the ceiling once completed`() =
         runTest {
             val kid = row(3)

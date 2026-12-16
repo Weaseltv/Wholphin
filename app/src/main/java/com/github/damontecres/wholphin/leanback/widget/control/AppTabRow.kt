@@ -53,6 +53,7 @@ class AppTabRow
             }
         private val tabs = mutableListOf<View>()
         private var bleedApplied = false
+        private var scrollAfterLayout = false
 
         /** Called with the index of the clicked tab */
         var onTabClick: ((Int) -> Unit)? = null
@@ -74,7 +75,11 @@ class AppTabRow
                 val changed = field != value
                 field = value
                 updateTabs()
-                if (changed) scrollToSelected(animate = isLaidOut)
+                if (changed) {
+                    val tab = tabs.getOrNull(value)
+                    scrollAfterLayout = tab != null && (!isLaidOut || !tab.isLaidOut)
+                    if (!scrollAfterLayout) scrollToSelected(animate = true)
+                }
             }
 
         init {
@@ -130,8 +135,13 @@ class AppTabRow
                     },
                 )
             }
-            selectedIndex = selected
-            updateTabs()
+            if (selectedIndex == selected) {
+                // Replacing the children invalidated their positions even when the index is unchanged.
+                updateTabs()
+                scrollAfterLayout = selected in tabs.indices
+            } else {
+                selectedIndex = selected
+            }
         }
 
         /** The view of tab [index] */
@@ -148,12 +158,24 @@ class AppTabRow
             }
         }
 
+        override fun onLayout(
+            changed: Boolean,
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+        ) {
+            super.onLayout(changed, left, top, right, bottom)
+            // Search often keeps these tabs GONE for the entire visit. A posted retry would
+            // keep running on the UI thread without a layout. Apply only the latest selection.
+            if (scrollAfterLayout) {
+                scrollAfterLayout = false
+                scrollToSelected(animate = false)
+            }
+        }
+
         private fun scrollToSelected(animate: Boolean) {
             val tab = tabs.getOrNull(selectedIndex) ?: return
-            if (!isLaidOut) {
-                post { scrollToSelected(animate = false) }
-                return
-            }
             val target =
                 if (keyed) {
                     val rect = Rect()

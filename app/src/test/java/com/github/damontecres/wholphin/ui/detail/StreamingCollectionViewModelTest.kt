@@ -7,43 +7,61 @@ import androidx.lifecycle.ViewModelStore
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.LibraryDisplayInfoDao
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.LibraryDisplayInfo
+import com.github.damontecres.wholphin.data.model.PolicyState
+import com.github.damontecres.wholphin.services.FavoriteWatchManager
 import com.github.damontecres.wholphin.services.KeyValueService
+import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.StreamingQuickList
+import com.github.damontecres.wholphin.services.StreamingQuickListService
 import com.github.damontecres.wholphin.ui.AspectRatio
 import com.github.damontecres.wholphin.ui.components.ViewOptionImageType
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.detail.collection.CollectionViewModel
+import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.successQueryResult
 import com.github.damontecres.wholphin.ui.successResponse
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
+import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.api.operations.UserLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.SortOrder
+import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -56,11 +74,16 @@ class StreamingCollectionViewModelTest {
     private val api = mockk<ApiClient>()
     private val userApi = mockk<UserLibraryApi>()
     private val repository = mockk<ServerRepository>()
+    private val epoch = MutableStateFlow(1L)
     private val displayInfo = mockk<LibraryDisplayInfoDao>()
     private val saved = MutableStateFlow<LibraryDisplayInfo?>(null)
     private val requests = mutableListOf<GetItemsRequest>()
+    private val favoriteWatchManager = mockk<FavoriteWatchManager>(relaxed = true)
+    private val quickLists = mockk<StreamingQuickListService>(relaxed = true)
+    private val nav = mockk<NavigationManager>(relaxed = true)
     private val store = ViewModelStore()
     private var collectionTag = StreamingCollections.TAG
+    private var currentSnapshot = true
     private var movieId = UUID.randomUUID()
     private val collectionId = UUID.randomUUID()
     private val user =
@@ -72,6 +95,9 @@ class StreamingCollectionViewModelTest {
         WholphinDispatchers.configure(dispatcher)
         every { api.userLibraryApi } returns userApi
         every { repository.currentUser } returns user
+        every { repository.sessionEpoch } returns epoch
+        every { nav.backStack } returns mutableListOf()
+        every { displayInfo.getItem(any<JellyfinUser>(), any<UUID>()) } answers { saved.value }
         every { repository.currentUserFlow } returns MutableStateFlow(user)
         every { displayInfo.getItemAsFlow(any(), any()) } returns saved
         every { displayInfo.saveItem(any()) } answers {
@@ -104,18 +130,18 @@ class StreamingCollectionViewModelTest {
             context = mockk(relaxed = true),
             api = api,
             serverRepository = repository,
-            navigationManager = mockk(relaxed = true),
+            navigationManager = nav,
             preferencesService = mockk(relaxed = true),
             themeSongPlayer = mockk(relaxed = true),
             mediaManagementService = mockk(relaxed = true),
-            favoriteWatchManager = mockk(relaxed = true),
+            favoriteWatchManager = favoriteWatchManager,
             backdropService = mockk(relaxed = true),
             keyValueService = KeyValueService(dataStore),
             libraryDisplayInfoDao = displayInfo,
             imageUrlService = mockk(relaxed = true),
             serverReportService = mockk(relaxed = true),
             filterOptionCache = mockk(relaxed = true),
-            quickListService = mockk(relaxed = true),
+            quickListService = quickLists,
             justWatchRowService =
                 mockk {
                     coEvery { serviceLists(any(), any(), any()) } returns StreamingCollections.justWatch("Netflix")
@@ -123,6 +149,240 @@ class StreamingCollectionViewModelTest {
             itemId = collectionId,
         ).also { store.put("collection", it) }
     }
+
+    private fun selectService(): BaseItemDto {
+        val service =
+            BaseItemDto(id = collectionId, name = "Netflix", type = BaseItemKind.BOX_SET, tags = listOf(collectionTag), childCount = 99)
+        every { repository.currentUser } returns user.copy(policyState = PolicyState.ADULT)
+        every { nav.backStack } returns mutableListOf(Destination.MediaItem(BaseItem(service, false)))
+        every { quickLists.canFilterLocally(any()) } returns true
+        every { quickLists.newest(user.id, collectionId, null) } returns
+            flowOf(
+                StreamingQuickListService.Progress(
+                    listOf(BaseItem(BaseItemDto(id = movieId, name = "Test movie", type = BaseItemKind.MOVIE))),
+                    complete = true,
+                    memberTotal = 1,
+                ),
+            )
+        return service
+    }
+
+    @Test
+    fun `clicked service checks lightweight parent before publishing titles`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            val release = CompletableDeferred<Unit>()
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } coAnswers {
+                requests.add(secondArg())
+                release.await()
+                successQueryResult(listOf(service))
+            }
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            assertNull(
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+            val request = requests.single()
+            assertEquals(user.id, request.userId)
+            assertEquals(listOf(collectionId), request.ids)
+            assertEquals(listOf(StreamingCollections.TAG), request.tags)
+            assertEquals(true, request.recursive)
+            assertEquals(listOf(BaseItemKind.BOX_SET), request.includeItemTypes)
+            assertTrue(ItemFields.TAGS in request.fields.orEmpty())
+            assertTrue(ItemFields.GENRES in request.fields.orEmpty())
+            assertTrue(ItemFields.TAGLINES in request.fields.orEmpty())
+            assertFalse(ItemFields.CHILD_COUNT in request.fields.orEmpty())
+            release.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(
+                movieId,
+                vm.state.value.items
+                    .single()
+                    ?.id,
+            )
+            assertEquals(
+                1,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+        }
+
+    @Test
+    fun `an empty targeted reply falls back to the same viewers tagged listing before publication`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            val release = CompletableDeferred<Unit>()
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                requests.add(request)
+                if (request.ids != null) {
+                    successQueryResult()
+                } else {
+                    release.await()
+                    successQueryResult(listOf(service.copy(id = UUID.randomUUID()), service))
+                }
+            }
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            assertEquals(2, requests.size)
+            assertEquals(user.id, requests.first().userId)
+            assertEquals(listOf(collectionId), requests.first().ids)
+            assertEquals(requests.first().copy(ids = null), requests.last())
+            release.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(
+                movieId,
+                vm.state.value.items
+                    .single()
+                    ?.id,
+            )
+            assertEquals(
+                1,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+        }
+
+    @Test
+    fun `a denied targeted header never widens the request or publishes the local list`() =
+        runTest(dispatcher) {
+            selectService()
+            coEvery { GetItemsRequestHandler.execute(api, any()) } coAnswers {
+                requests.add(secondArg())
+                throw InvalidStatusException(403)
+            }
+            val vm = create()
+            advanceUntilIdle()
+            assertEquals(listOf(collectionId), requests.single().ids)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+        }
+
+    @Test
+    fun `an untagged row cannot confirm the clicked service`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            coEvery { GetItemsRequestHandler.execute(api, any()) } returns successQueryResult(listOf(service.copy(tags = emptyList())))
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+        }
+
+    @Test
+    fun `switch to Top 10 before confirmation waits and counts all verified members`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            val release = CompletableDeferred<Unit>()
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } coAnswers {
+                release.await()
+                successQueryResult(listOf(service))
+            }
+            val title = BaseItem(BaseItemDto(id = movieId, name = "Top movie", type = BaseItemKind.MOVIE))
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), StreamingQuickList.TOP_10, any()) } returns
+                StreamingQuickListService.Progress(listOf(title), complete = true, memberTotal = 19)
+            val vm = create()
+            advanceUntilIdle()
+            vm.changeQuickList(StreamingQuickList.TOP_10)
+            advanceUntilIdle()
+            assertNull(
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            release.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(StreamingQuickList.TOP_10, vm.state.value.quickList)
+            assertEquals(
+                19,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+            assertEquals(
+                movieId,
+                vm.state.value.items
+                    .single()
+                    ?.id,
+            )
+        }
+
+    @Test
+    fun `profile switch during confirmation discards the tile and waiting list`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            val release = CompletableDeferred<Unit>()
+            coEvery { GetItemsRequestHandler.execute(api, any()) } coAnswers {
+                release.await()
+                successQueryResult(listOf(service))
+            }
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.isStreaming)
+            epoch.value++
+            release.complete(Unit)
+            advanceUntilIdle()
+            assertNull(vm.state.value.collection)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            assertNull(vm.state.value.quickListLoading)
+        }
+
+    @Test
+    fun `a removed service tag switches to the ordinary collection and closes the unused check`() =
+        runTest(dispatcher) {
+            selectService()
+            var closed = false
+            every { quickLists.opening(user.id, collectionId) } returns AutoCloseable { closed = true }
+            collectionTag = "Ordinary"
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } returns
+                successQueryResult()
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(closed)
+            assertFalse(vm.state.value.isStreaming)
+            assertNull(vm.state.value.quickList)
+            assertNull(vm.state.value.quickListLoading)
+            assertTrue(requests.any { it.parentId == collectionId })
+        }
+
+    @Test
+    fun `a missing service never publishes its saved members`() =
+        runTest(dispatcher) {
+            selectService()
+            coEvery { GetItemsRequestHandler.execute(api, any()) } returns successQueryResult()
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+        }
 
     @Test
     fun `Streaming opens as posters and sends member scoped Movie Series queries`() =
@@ -170,5 +430,480 @@ class StreamingCollectionViewModelTest {
             assertTrue(requests.size > before)
             assertEquals(listOf(BaseItemKind.SERIES), requests.last().includeItemTypes)
             assertEquals(listOf(ItemSortBy.DATE_CREATED), requests.last().sortBy)
+        }
+
+    private fun title(
+        name: String,
+        type: BaseItemKind,
+    ) = BaseItem(BaseItemDto(id = UUID.randomUUID(), name = name, type = type))
+
+    /** Newest first: a movie, a show, an older movie */
+    private val members by lazy {
+        listOf(
+            title("New movie", BaseItemKind.MOVIE),
+            title("New show", BaseItemKind.SERIES),
+            title("Older movie", BaseItemKind.MOVIE),
+        )
+    }
+
+    private val movies = GetItemsFilter(includeItemTypes = listOf(BaseItemKind.MOVIE))
+    private val shows = GetItemsFilter(includeItemTypes = listOf(BaseItemKind.SERIES))
+
+    private fun ids(vm: CollectionViewModel) =
+        vm.state.value.items
+            .map { it?.id }
+
+    /** Status re-checks sent so far (requests by title id) */
+    private fun statusChecks() = requests.count { !it.ids.isNullOrEmpty() && it.tags.isNullOrEmpty() }
+
+    /** An adult opens the clicked service; the service answers with its complete, counted list of [members] */
+    private fun TestScope.openService(activateBeforeAnswer: Boolean = false): CollectionViewModel {
+        val service = selectService()
+        coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } returns
+            successQueryResult(listOf(service))
+        every { quickLists.newest(user.id, collectionId, null) } returns
+            flowOf(
+                StreamingQuickListService.Progress(members, complete = true, memberTotal = members.size, reusable = { currentSnapshot }),
+            )
+        val vm = create()
+        if (activateBeforeAnswer) vm.pageActive()
+        advanceUntilIdle()
+        assertEquals(members.map { it.id }, ids(vm))
+        assertEquals(
+            members.size,
+            vm.state.value.collection
+                ?.data
+                ?.childCount,
+        )
+        return vm
+    }
+
+    @Test
+    fun `type buttons show the verified titles in the same state change and repeat no request`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            assertSame(members, vm.state.value.items)
+            assertEquals(1, statusChecks())
+
+            vm.changeFilter(movies)
+            // No collector pass in between: the filter and its titles changed together
+            assertEquals(movies, vm.state.value.itemFilter)
+            assertEquals(listOf(members[0].id, members[2].id), ids(vm))
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            assertNull(vm.state.value.quickListLoading)
+            assertEquals(
+                members.size,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+            val shown = vm.state.value.items
+            advanceUntilIdle()
+            // The collector leaves this exact selection in place
+            assertSame(shown, vm.state.value.items)
+
+            vm.changeFilter(shows)
+            assertEquals(listOf(members[1].id), ids(vm))
+            advanceUntilIdle()
+            vm.changeFilter(GetItemsFilter())
+            assertSame(members, vm.state.value.items)
+            advanceUntilIdle()
+            assertSame(members, vm.state.value.items)
+
+            verify(exactly = 1) { quickLists.newest(any(), any(), any()) }
+            assertEquals(1, statusChecks())
+        }
+
+    @Test
+    fun `verified rankings switch in place and Top 10 fills after narrowing without another service call`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            val top = List(10) { title("Movie $it", BaseItemKind.MOVIE) } + List(12) { title("Show $it", BaseItemKind.SERIES) }
+            val orders =
+                mapOf(
+                    StreamingQuickList.TOP_10 to top,
+                    StreamingQuickList.POPULAR to members.reversed(),
+                    StreamingQuickList.TRENDING to members.drop(1),
+                )
+            orders.forEach { (list, order) ->
+                coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, GetItemsFilter()) } returns
+                    StreamingQuickListService.Progress(order, complete = true, memberTotal = 25, reusable = { true })
+                vm.changeQuickList(list)
+                advanceUntilIdle()
+            }
+            val checks = statusChecks()
+            for ((list, order) in orders) {
+                vm.changeQuickList(list)
+                val expected = if (list == StreamingQuickList.TOP_10) order.take(10) else order
+                assertEquals(expected.map { it.id }, ids(vm))
+                assertEquals(LoadingState.Success, vm.state.value.loadingState)
+                assertNull(vm.state.value.quickListLoading)
+                advanceUntilIdle()
+                vm.changeFilter(shows)
+                assertEquals(order.filter { it.type == BaseItemKind.SERIES }.take(10).map { it.id }, ids(vm))
+                assertEquals(
+                    25,
+                    vm.state.value.collection
+                        ?.data
+                        ?.childCount,
+                )
+                assertNull(vm.state.value.quickListLoading)
+                advanceUntilIdle()
+                vm.changeFilter(GetItemsFilter())
+                advanceUntilIdle()
+            }
+            // Only the newly revealed shows needed a status check.
+            assertEquals(checks + 1, statusChecks())
+            coVerify(exactly = 3) { quickLists.rankedProgress(any(), any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `expired type choices keep the current cards and signal the pending ranked reply`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            val list = StreamingQuickList.TRENDING
+            var fresh = true
+            val answer = StreamingQuickListService.Progress(members, complete = true, memberTotal = members.size, reusable = { fresh })
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } returns answer
+            vm.changeQuickList(list)
+            advanceUntilIdle()
+            fresh = false
+            val next = CompletableDeferred<Unit>()
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } coAnswers {
+                next.await()
+                answer
+            }
+            vm.changeFilter(shows)
+            advanceUntilIdle()
+            assertEquals(list, vm.state.value.quickListLoading)
+            assertEquals(members.map { it.id }, ids(vm))
+            next.complete(Unit)
+            advanceUntilIdle()
+            assertNull(vm.state.value.quickListLoading)
+            assertEquals(listOf(members[1].id), ids(vm))
+        }
+
+    @Test
+    fun `Top 10 with an advanced filter looks ahead only until ten matches are available`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            val list = StreamingQuickList.TOP_10
+            val all = List(47) { title("Order $it", BaseItemKind.MOVIE) }
+            val allowed = all.drop(16)
+            val chunks = mutableListOf<Int>()
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } returns
+                StreamingQuickListService.Progress(all, complete = true, memberTotal = all.size, reusable = { true })
+            vm.changeQuickList(list)
+            advanceUntilIdle()
+            val favorites = GetItemsFilter(favorite = true)
+            every { quickLists.canFilterLocally(favorites) } returns false
+            coEvery { GetItemsRequestHandler.execute(api, match { it.isFavorite == true }) } coAnswers {
+                val ids = secondArg<GetItemsRequest>().ids.orEmpty()
+                chunks.add(ids.size)
+                successQueryResult(allowed.filter { it.id in ids }.reversed().map { it.data })
+            }
+            vm.changeFilter(favorites)
+            advanceUntilIdle()
+            assertEquals(listOf(20, 20), chunks)
+            assertEquals(allowed.take(10).map { it.id }, ids(vm))
+            assertEquals(
+                47,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+        }
+
+    @Test
+    fun `an expired ranking waits for its replacement and a denial drops every button answer`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            var fresh = true
+            val list = StreamingQuickList.POPULAR
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } returns
+                StreamingQuickListService.Progress(members.reversed(), complete = true, memberTotal = members.size, reusable = { fresh })
+            vm.changeQuickList(list)
+            advanceUntilIdle()
+            fresh = false
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } throws InvalidStatusException(403)
+            vm.changeFilter(movies)
+            assertEquals(members.reversed().map { it.id }, ids(vm))
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+            assertNull(vm.state.value.quickListLoading)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            vm.changeQuickList(StreamingQuickList.NEW)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            coVerify(exactly = 2) { quickLists.rankedProgress(any(), any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `going back to NEW from a ranked list shows the verified titles at once`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            coEvery { quickLists.rankedProgress(user.id, collectionId, any(), StreamingQuickList.TOP_10, any()) } returns
+                StreamingQuickListService.Progress(listOf(members[2]), complete = true, memberTotal = members.size)
+            vm.changeQuickList(StreamingQuickList.TOP_10)
+            advanceUntilIdle()
+            assertEquals(listOf(members[2].id), ids(vm))
+            // Pressing the selected list again goes back to NEW
+            vm.changeQuickList(StreamingQuickList.TOP_10)
+            assertEquals(StreamingQuickList.NEW, vm.state.value.quickList)
+            assertSame(members, vm.state.value.items)
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            advanceUntilIdle()
+            assertSame(members, vm.state.value.items)
+        }
+
+    @Test
+    fun `a kid session's type buttons wait for the service's own narrowed list`() =
+        runTest(dispatcher) {
+            val kid = user.copy(policyState = PolicyState.KID)
+            every { repository.currentUser } returns kid
+            every { repository.currentUserFlow } returns MutableStateFlow(kid)
+            every { quickLists.canFilterLocally(any()) } returns true
+            // A kid's list comes uncounted, its titles already checked against the rules
+            every { quickLists.newest(kid.id, collectionId, null) } returns
+                flowOf(StreamingQuickListService.Progress(members, complete = true, takenAt = System.currentTimeMillis()))
+            val narrowed = listOf(members[0])
+            every { quickLists.newest(kid.id, collectionId, listOf(BaseItemKind.MOVIE)) } returns
+                flowOf(StreamingQuickListService.Progress(narrowed, complete = true, takenAt = System.currentTimeMillis()))
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.isStreaming)
+            assertSame(members, vm.state.value.items)
+
+            vm.changeFilter(movies)
+            assertSame(members, vm.state.value.items)
+            advanceUntilIdle()
+            assertSame(narrowed, vm.state.value.items)
+            verify { quickLists.newest(kid.id, collectionId, listOf(BaseItemKind.MOVIE)) }
+        }
+
+    @Test
+    fun `after a failed or denied answer no type button shows the kept list`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            currentSnapshot = false
+            every { quickLists.newest(user.id, collectionId, null) } returns flow { throw InvalidStatusException(403) }
+            vm.changeFilter(movies)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            vm.changeFilter(shows)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+        }
+
+    @Test
+    fun `after a profile switch a type button never narrows the old session's list`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            epoch.value++
+            vm.changeFilter(movies)
+            assertSame(members, vm.state.value.items)
+            advanceUntilIdle()
+            assertSame(members, vm.state.value.items)
+        }
+
+    @Test
+    fun `a fast first list survives activation and the first filter does not repeat the status check`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            assertEquals(1, statusChecks())
+            vm.pageActive()
+            advanceUntilIdle()
+            vm.changeFilter(movies)
+            assertEquals(listOf(members[0].id, members[2].id), ids(vm))
+            advanceUntilIdle()
+            assertEquals(1, statusChecks())
+            verify(exactly = 1) { quickLists.newest(any(), any(), any()) }
+        }
+
+    @Test
+    fun `activation before the list arrives still checks visible titles once and keeps the first choice local`() =
+        runTest(dispatcher) {
+            val vm = openService(activateBeforeAnswer = true)
+            assertEquals(1, statusChecks())
+            vm.changeFilter(shows)
+            assertEquals(listOf(members[1].id), ids(vm))
+            advanceUntilIdle()
+            assertEquals(1, statusChecks())
+            verify(exactly = 1) { quickLists.newest(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a page first loaded behind another title rechecks status and drops the hidden selection`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            vm.pageInactive()
+            vm.pageActive()
+            advanceUntilIdle()
+            assertEquals(2, statusChecks())
+            vm.changeFilter(movies)
+            assertSame(members, vm.state.value.items)
+            advanceUntilIdle()
+            verify(exactly = 2) { quickLists.newest(any(), any(), any()) }
+            assertEquals(listOf(members[0].id, members[2].id), ids(vm))
+        }
+
+    @Test
+    fun `back on the page the next type button asks the service, the one after answers at once`() =
+        runTest(dispatcher) {
+            val vm = openService(activateBeforeAnswer = true)
+            vm.pageActive()
+            advanceUntilIdle()
+            assertEquals(2, statusChecks())
+            vm.changeFilter(movies)
+            // Titles may have been marked elsewhere meanwhile: no answer from the kept list
+            assertSame(members, vm.state.value.items)
+            advanceUntilIdle()
+            assertEquals(listOf(members[0].id, members[2].id), ids(vm))
+            vm.changeFilter(shows)
+            assertEquals(listOf(members[1].id), ids(vm))
+        }
+
+    @Test
+    fun `a re-checked status stays on the type buttons' lists`() =
+        runTest(dispatcher) {
+            val first = members[0]
+            val watched =
+                UserItemDataDto(playbackPositionTicks = 0L, playCount = 1, isFavorite = false, played = true, key = "k", itemId = first.id)
+            coEvery { GetItemsRequestHandler.execute(api, match { !it.ids.isNullOrEmpty() }) } answers {
+                requests.add(secondArg())
+                successQueryResult(listOf(first.data.copy(userData = watched)))
+            }
+            every { quickLists.statusRechecked(any(), any(), any(), any()) } answers { secondArg() }
+            val vm = openService()
+            assertEquals(
+                true,
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData
+                    ?.played,
+            )
+            verify { quickLists.statusRechecked(user.id, mapOf(first.id to watched), any(), epoch.value) }
+
+            vm.changeFilter(movies)
+            assertEquals(
+                true,
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData
+                    ?.played,
+            )
+            advanceUntilIdle()
+            assertEquals(listOf(first.id, members[2].id), ids(vm))
+            assertEquals(
+                true,
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData
+                    ?.played,
+            )
+            assertEquals(1, statusChecks())
+        }
+
+    @Test
+    fun `a late check cannot replace a local favorite on the card or the next type selection`() =
+        runTest(dispatcher) {
+            val first = members[0]
+            val other = members[2]
+            val stale =
+                UserItemDataDto(playbackPositionTicks = 0L, playCount = 0, isFavorite = false, played = false, key = "a", itemId = first.id)
+            val favorite = stale.copy(isFavorite = true)
+            val watched = stale.copy(itemId = other.id, key = "b", played = true, playCount = 1)
+            val release = CompletableDeferred<Unit>()
+            var revision = 7L
+            every { quickLists.statusRevision() } answers { revision }
+            every { quickLists.statusRechecked(any(), any(), any(), any()) } answers { secondArg() }
+            coEvery { favoriteWatchManager.setFavorite(first.id, true) } returns favorite
+            coEvery { GetItemsRequestHandler.execute(api, match { !it.ids.isNullOrEmpty() && it.tags.isNullOrEmpty() }) } coAnswers {
+                requests.add(secondArg())
+                release.await()
+                successQueryResult(listOf(first.data.copy(userData = stale), other.data.copy(userData = watched)))
+            }
+            val vm = openService()
+            assertEquals(1, statusChecks())
+            vm.setFavorite(first.id, true, null)
+            advanceUntilIdle()
+            revision++
+            assertEquals(
+                favorite,
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData,
+            )
+
+            release.complete(Unit)
+            advanceUntilIdle()
+            verify(exactly = 1) { quickLists.statusRechecked(user.id, mapOf(other.id to watched), 7L, epoch.value) }
+            assertEquals(
+                favorite,
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData,
+            )
+            assertEquals(
+                watched,
+                vm.state.value.items[2]
+                    ?.data
+                    ?.userData,
+            )
+            // Leave the mock list reusable to expose any stale write to the page's own overlay.
+            vm.changeFilter(movies)
+            assertEquals(
+                listOf(favorite, watched),
+                vm.state.value.items
+                    .map { it?.data?.userData },
+            )
+            advanceUntilIdle()
+            assertEquals(1, statusChecks())
+            verify(exactly = 1) { quickLists.newest(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a status rejected by the service never reaches the page or the next type selection`() =
+        runTest(dispatcher) {
+            val first = members[0]
+            val stale =
+                UserItemDataDto(playbackPositionTicks = 0L, playCount = 0, isFavorite = false, played = false, key = "a", itemId = first.id)
+            coEvery { GetItemsRequestHandler.execute(api, match { !it.ids.isNullOrEmpty() && it.tags.isNullOrEmpty() }) } answers {
+                requests.add(secondArg())
+                successQueryResult(listOf(first.data.copy(userData = stale)))
+            }
+            every { quickLists.statusRechecked(any(), any(), any(), any()) } returns emptyMap()
+            val vm = openService()
+            verify { quickLists.statusRechecked(user.id, mapOf(first.id to stale), any(), epoch.value) }
+            assertNull(
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData,
+            )
+            vm.changeFilter(movies)
+            assertNull(
+                vm.state.value.items[0]
+                    ?.data
+                    ?.userData,
+            )
+            advanceUntilIdle()
+            assertEquals(1, statusChecks())
         }
 }

@@ -19,6 +19,7 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.IntentResult
 import com.github.damontecres.wholphin.services.IntentService
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.SetupDestination
 import com.github.damontecres.wholphin.services.SetupNavigationManager
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -36,6 +37,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.flowOf
@@ -322,6 +324,36 @@ class AbandonedPublicationTest {
             repository.finishEntry()
             assertEquals(teen.id, repository.currentUser?.id)
             assertEquals(ProfileCeiling.Rating(17), store.sessionCeiling())
+        }
+
+    @Test
+    fun `a cold repository can skip Main but a pending journal still blocks restore`() =
+        runTest(dispatcher) {
+            // Main queues work on the test scheduler, so an undispatched call can only finish inline if it skips Main.
+            val check = launch(start = CoroutineStart.UNDISPATCHED) { repository.withdrawUnentered() }
+            assertEquals(PerfFeatures.home, check.isCompleted)
+            check.join()
+
+            protect(ProfileCeiling.Unlimited)
+            store.beginSwitch(protect = true)
+            assertNull(gate().restoreGated(serverId, kid.id))
+            assertEquals(ProfileCeiling.Unknown, store.sessionCeiling())
+            assertEquals(0L, repository.sessionEpoch.value)
+        }
+
+    @Test
+    fun `chooser teardown leaves a held publication to withdraw before the next gate`() =
+        runTest(dispatcher) {
+            protect(ProfileCeiling.Rating(10))
+            val owner = Any()
+            val adult = publishUnentered(parent, owner)
+            repository.endSessionForChooser()
+            assertNull(repository.current.value)
+            assertEquals(ProfileCeiling.Unknown, store.sessionCeiling())
+
+            assertEquals(GateDecision.Allow, gate().evaluate(kid))
+            assertEquals(ProfileCeiling.Rating(10), store.sessionCeiling())
+            assertFalse(repository.markEntered(owner, adult))
         }
 
     @Test

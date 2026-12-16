@@ -37,11 +37,8 @@ import com.github.damontecres.wholphin.leanback.theme.compositeOver
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
-import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.ui.launchIO
-import com.github.damontecres.wholphin.ui.theme.LoadingArtworkPreload
-import com.github.damontecres.wholphin.ui.theme.LoadingArtworkRotation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlin.math.ln
@@ -323,52 +320,15 @@ internal fun Context.circularProgress(sizeDp: Float): View =
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply { gravity = Gravity.CENTER_HORIZONTAL }
     }
 
-/**
- * Fills the space with a loading indicator and takes focus (`LoadingPage`): the rotating loading artwork on the WeaselTV
- * theme (the mascot when the flavor has none), a 48dp spinner elsewhere.
- */
+/** Never expose the previous profile while choosing or unlocking an account. */
 internal class SetupLoadingView(
     context: Context,
 ) : FrameLayout(context) {
-    private val trip = NavTiming.current()
-
     init {
         isFocusable = true
         isFocusableInTouchMode = true
-        if (AppTheme.isNeon) {
-            val kids = LoadingArtworkRotation.lastProfileWasKids(context)
-            val artworks =
-                LoadingArtworkRotation.resourceNames(kids).mapNotNull { name ->
-                    context.resources.getIdentifier(name, "drawable", context.packageName).takeIf { it != 0 }
-                }
-            val artwork = LoadingArtworkRotation.next(context, artworks, kids)
-            LoadingArtworkRotation.peek(context, artworks, kids)?.let { LoadingArtworkPreload.request(context.resources, it) }
-            if (artwork != null) {
-                setBackgroundColor(0xFF000000.toInt())
-                addView(
-                    ImageView(context).apply {
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                        setImageResource(artwork)
-                    },
-                    frame(),
-                )
-            } else {
-                val mascot = context.resources.getIdentifier("weaselplex_mascot", "drawable", context.packageName)
-                if (mascot != 0) {
-                    addView(
-                        ImageView(context).apply { setImageResource(mascot) },
-                        frame(context.dp(96), context.dp(96), Gravity.CENTER),
-                    )
-                }
-            }
-        } else {
-            addView(RingSpinner(context, AppTheme.palette.border, 0, 4f), frame(context.dp(48), context.dp(48), Gravity.CENTER))
-        }
-    }
-
-    override fun onDetachedFromWindow() {
-        NavTiming.mark("content after loading page", of = trip)
-        super.onDetachedFromWindow()
+        setBackgroundColor(0xff090b10.toInt())
+        addView(RingSpinner(context, AppTheme.palette.border, 0, 4f), frame(context.dp(32), context.dp(32), Gravity.CENTER))
     }
 }
 

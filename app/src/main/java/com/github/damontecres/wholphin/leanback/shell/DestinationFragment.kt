@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
@@ -79,6 +80,12 @@ abstract class DestinationFragment : Fragment() {
     /** Re-bind visible cards when [pageStyle] changed (default: nothing) */
     open fun onPageStyleChanged(style: PageStyle) {}
 
+    /** Opt in only while this exact library is still ready for a fresh drawer entry. */
+    internal open fun canReuseFromMenu(): Boolean = false
+
+    /** The view stays attached outside the stack. Stop its work until the next menu entry. */
+    internal open fun onKeptFromMenu() {}
+
     /** The view that had focus when this screen was hidden, restored by [onScreenFocus] */
     internal var lastFocused: View? = null
 
@@ -96,13 +103,20 @@ abstract class DestinationFragment : Fragment() {
      * True while this screen is the visible top page (set by the shell). A screen whose content arrives after
      * [onScreenFocus] (data loading) checks it before taking focus for that content.
      */
+    internal val topScreen = MutableStateFlow(false)
     var isTopScreen: Boolean
         get() = topScreen.value
         internal set(value) {
             topScreen.value = value
         }
 
-    internal val topScreen = MutableStateFlow(false)
+    /** Suspend presentation only. StateFlow replays the latest page when Back reveals it. */
+    fun <T> Flow<T>.renderWhileVisible(block: suspend (T) -> Unit): Job =
+        launchWhileStarted {
+            topScreen.collectLatest { visible ->
+                if (visible) this@renderWhileVisible.collect { block(it) }
+            }
+        }
 
     /**
      * Content that arrived after [onScreenFocus] (eg the first row once data loaded) takes focus on [view] when this is

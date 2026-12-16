@@ -11,6 +11,7 @@ import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
+import com.github.damontecres.wholphin.util.WholphinDispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFields
@@ -44,7 +46,7 @@ class SuggestionService
         private val api: ApiClient,
         private val serverRepository: ServerRepository,
         private val cache: SuggestionsCache,
-        private val workManager: WorkManager,
+        private val workManagerProvider: dagger.Lazy<WorkManager>,
     ) {
         @OptIn(ExperimentalCoroutinesApi::class)
         fun getSuggestionsFlow(
@@ -62,7 +64,9 @@ class SuggestionService
                             parentId,
                             itemKind,
                         )
-                        enqueueSuggestionsWork(user, parentId, itemKind, workName)
+                        // A cache hit needs no WorkManager. Its first lookup may open the work database.
+                        val workManager = withContext(WholphinDispatchers.IO) { workManagerProvider.get() }
+                        enqueueSuggestionsWork(workManager, user, parentId, itemKind, workName)
                         workManager
                             .getWorkInfosForUniqueWorkFlow(workName)
                             .map { workInfos ->
@@ -103,6 +107,7 @@ class SuggestionService
         }
 
         private fun enqueueSuggestionsWork(
+            workManager: WorkManager,
             user: JellyfinUser,
             parentId: UUID,
             itemKind: BaseItemKind,
