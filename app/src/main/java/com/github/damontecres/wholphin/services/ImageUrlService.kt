@@ -28,6 +28,11 @@ class ImageUrlService
     constructor(
         private val api: ApiClient,
     ) {
+        // Exact tagged URLs only. Parent/series artwork can differ from the item’s own primary.
+        private val previews = android.util.LruCache<String, String>(512)
+
+        fun previewHash(url: String): String? = previews.get(url)
+
         fun getItemImageUrl(
             itemId: UUID,
             itemType: BaseItemKind,
@@ -159,7 +164,17 @@ class ImageUrlService
                     seriesLogoTag = item.data.parentLogoImageTag.takeIf { item.data.parentLogoItemId == item.data.seriesId },
                     parentThumbTag = item.data.parentThumbImageTag,
                     parentBackdropTag = item.data.parentBackdropImageTags?.firstOrNull(),
-                )
+                )?.also { url ->
+                    if (imageType != ImageType.LOGO && item.data.imageBlurHashes != null) {
+                        val tag = url.substringAfter("tag=", "").substringBefore('&')
+                        if (tag.isNotEmpty()) {
+                            item.data.imageBlurHashes
+                                ?.values
+                                ?.firstNotNullOfOrNull { it[tag] }
+                                ?.let { previews.put(url, it) }
+                        }
+                    }
+                }
             } else {
                 null
             }

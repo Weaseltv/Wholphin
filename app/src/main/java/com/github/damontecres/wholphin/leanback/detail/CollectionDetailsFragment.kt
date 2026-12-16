@@ -2,12 +2,14 @@ package com.github.damontecres.wholphin.leanback.detail
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
@@ -37,11 +39,14 @@ import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.isPlayKeyUp
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
+import com.github.damontecres.wholphin.leanback.widget.observeGlobalFocusWhileAttached
 import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLayout
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.detailViewport
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailRowHeight
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.AspectRatio
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
@@ -107,7 +112,10 @@ class CollectionDetailsFragment : DetailPageFragment() {
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
-        viewModel.state.collectWhileStarted { render(it) }
+        // A restored stack may create this view under a movie or playback. Its first
+        // visible frame is a return, and the title above it may have changed status.
+        if (isHidden || !isTopScreen) viewModel.pageInactive()
+        viewModel.state.renderWhileVisible { render(it) }
     }
 
     override fun onDestroyView() {
@@ -122,7 +130,17 @@ class CollectionDetailsFragment : DetailPageFragment() {
 
     // Coming back to a streaming page (eg after watching a title): its cards' watched status may have changed
     override fun onPageActive() {
-        viewModel.recheckStatus()
+        viewModel.pageActive()
+    }
+
+    override fun onPageInactive() {
+        viewModel.pageInactive()
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        // A second navigation can cover the page before its first onResume.
+        if (hidden && !isPageActive && view != null) viewModel.pageInactive()
+        super.onHiddenChanged(hidden)
     }
 
     override fun onScreenFocus(restoring: Boolean) {
@@ -140,11 +158,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
             }
 
             // Keep tagged collection controls during reloads so D-pad focus stays on the chosen filter / sort
-            loading == LoadingState.Success || state.isStreaming -> {
-                if (state.collection == null) {
-                    showLoading()
-                    return
-                }
+            state.collection != null -> {
                 var created: CollectionPage? = null
                 val first =
                     showContent {
@@ -201,6 +215,9 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 clipToPadding = false
             }
         private var state: CollectionState? = null
+
+        /** What [collectionHeader] was last bound with */
+        private var boundHeader: List<Any?>? = null
 
         /** Focus is in the items: the focused item's header shows instead of the collection's */
         private var itemsContentHasFocus = false
@@ -280,13 +297,24 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 clipChildren = false
                 clipToPadding = false
             }
-        private val streamingLoading = LoadingPageView(context, focusEnabled = false)
+        private val pendingGrid = LoadingPageView(context, focusEnabled = false)
         private val grid = CardGridView(context)
+        private var boundStyle: PageStyle? = null
+        private var boundTheme = AppTheme.theme
         private val rows = DetailPageList(context, spacingDp = 0f)
         private val rowViews = mutableMapOf<BaseItemKind, View>()
         private val rowAdapters = mutableMapOf<BaseItemKind, CardRowAdapter<BaseItem>>()
+
+        /** Poster cards made while a streaming page waits for its titles, so the first titles bind without making cards */
+        private val spareCards = ArrayDeque<GridCardView>()
+        private var spareWanted = 0
+        private var warming = false
+        private var gridBound = false
+        private var released = false
         private val gridPresenter =
-            cardPresenter<BaseItem, GridCardView>(::GridCardView) { card, item, _, cellWidthPx ->
+            cardPresenter<BaseItem, GridCardView>(
+                { ctx -> spareCards.removeFirstOrNull() ?: GridCardView(ctx) },
+            ) { card, item, _, cellWidthPx ->
                 val options = state?.viewOptions?.cardViewOptions
                 if (options != null) {
                     card.bind(
@@ -319,16 +347,40 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     marginEnd = -context.neonGutterEndPx()
                 },
             )
-            contentBox.addView(streamingLoading, FrameLayout.LayoutParams(MATCH, MATCH))
+            contentBox.addView(pendingGrid, FrameLayout.LayoutParams(MATCH, MATCH))
             column.addView(contentBox, LinearLayout.LayoutParams(MATCH, 0, 1f))
             viewport.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
-            viewport.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener)
+            viewport.observeGlobalFocusWhileAttached(focusListener)
             // Size the header for the grid's first row up front, so it doesn't shrink once items load
             viewport.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) reportGridRow() }
         }
 
         fun release() {
-            viewport.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
+            released = true
+            spareCards.clear()
+        }
+
+        /**
+         * While a streaming page shows its pending grid, make poster cards for about three rows when the main thread
+         * is idle (two at a time, between the spinner's frames), so the first titles do not make them in their frame.
+         */
+        private fun warmCards(state: CollectionState) {
+            if (!PerfFeatures.streaming || warming || gridBound || released) return
+            if (!state.isStreaming || state.viewOptions.separateTypes) return
+            spareWanted = state.viewOptions.cardViewOptions.columns * 3
+            if (spareCards.size >= spareWanted) return
+            warming = true
+            Looper.myQueue().addIdleHandler {
+                repeat(2) {
+                    if (!gridBound && !released && spareCards.size < spareWanted) {
+                        val card = GridCardView(viewport.context)
+                        if (PerfFeatures.cards && AppTheme.isNeon && !pageStyle.hidePosterTypeBadge) card.image.prepareTypeBadge()
+                        spareCards.addLast(card)
+                    }
+                }
+                warming = !gridBound && !released && spareCards.size < spareWanted
+                warming
+            }
         }
 
         fun afterLayout(block: () -> Unit) {
@@ -468,40 +520,69 @@ class CollectionDetailsFragment : DetailPageFragment() {
             if (focusedItem == null) focusedItem = collection
             val ctx = requireContext()
             val streaming = state.isStreaming
-            collectionHeader.bind(collection, streaming, state.logoImageUrl, preferences, pageStyle.sectionAccent) {
-                showOverviewDialog(ItemDetailsDialogInfo(collection), isAdmin)
+            // A type button or a new list leaves the header as it is: binding it again laid the whole page out
+            val header = listOf(collection, streaming, state.logoImageUrl, pageStyle, preferences)
+            if (header != boundHeader) {
+                boundHeader = header
+                collectionHeader.bind(collection, streaming, state.logoImageUrl, preferences, pageStyle.sectionAccent) {
+                    showOverviewDialog(ItemDetailsDialogInfo(collection), isAdmin)
+                }
+                val top = if (streaming) 27f else HeaderDimens.detailTopPadding()
+                val bottom = if (streaming) 12f else HeaderDimens.BOTTOM_PADDING
+                collectionHeader.setPadding(0, ctx.dp(top), 0, ctx.dp(bottom))
+                if (!AppTheme.isNeon) collectionHeader.fixHeaderHeight(if (streaming) 150f else HeaderDimens.HEIGHT, top, bottom)
             }
-            val top = if (streaming) 27f else HeaderDimens.detailTopPadding()
-            val bottom = if (streaming) 12f else HeaderDimens.BOTTOM_PADDING
-            collectionHeader.setPadding(0, ctx.dp(top), 0, ctx.dp(bottom))
-            if (!AppTheme.isNeon) collectionHeader.fixHeaderHeight(if (streaming) 150f else HeaderDimens.HEIGHT, top, bottom)
             buttons.bind(state, viewModel.canDelete(collection, preferences.appPreferences), pageStyle.sectionAccent)
             if (!itemsContentHasFocus) setBackdrop(collection) else bindItemHeader()
 
             // Items
-            if (streaming && state.loadingState != LoadingState.Success) {
-                streamingLoading.visibility = View.VISIBLE
+            if (state.loadingState != LoadingState.Success) {
+                pendingGrid.visibility = View.VISIBLE
                 grid.visibility = View.GONE
                 rows.visibility = View.GONE
+                warmCards(state)
             } else if (state.viewOptions.separateTypes) {
-                streamingLoading.visibility = View.GONE
+                pendingGrid.visibility = View.GONE
                 grid.visibility = View.GONE
                 rows.visibility = View.VISIBLE
                 bindRows(state)
             } else {
-                streamingLoading.visibility = View.GONE
+                pendingGrid.visibility = View.GONE
                 rows.visibility = View.GONE
                 grid.visibility = View.VISIBLE
-                bindGrid(state)
+                val sameGrid =
+                    PerfFeatures.streaming && streaming && state.quickList != null &&
+                        old?.loadingState == LoadingState.Success && old.viewOptions == state.viewOptions &&
+                        old.quickList == state.quickList && old.sortAndDirection == state.sortAndDirection &&
+                        boundStyle == pageStyle && boundTheme == AppTheme.theme
+                if (!sameGrid || old?.items !== state.items) {
+                    boundStyle = pageStyle
+                    boundTheme = AppTheme.theme
+                    bindGrid(state, retainPrefix = sameGrid)
+                    if (streaming && state.items.isNotEmpty() &&
+                        (old?.loadingState != LoadingState.Success || old.items !== state.items)
+                    ) {
+                        PerfTrace.streamingToken(state.items.size)?.let { trace ->
+                            PerfTrace.stage("streaming_grid_bound", trace)
+                            traceFirstTitle(state.items, trace)
+                        }
+                    }
+                }
             }
             if (old?.viewOptions != state.viewOptions) reportGridRow()
         }
 
-        private fun bindGrid(state: CollectionState) {
+        private fun bindGrid(
+            state: CollectionState,
+            retainPrefix: Boolean,
+        ) {
+            gridBound = true
             val options = state.viewOptions.cardViewOptions
             grid.setCards(
                 items = state.items,
                 presenter = gridPresenter,
+                retainPrefix = retainPrefix,
+                rebindTop = retainPrefix && buttons.hasFocus(),
                 callbacks =
                     CardGridCallbacks(
                         onClick = { _, item -> viewModel.navigateTo(item.destination()) },
@@ -525,6 +606,28 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 pageStyle = pageStyle,
             )
             watchPager("items", state.items) { grid.refresh() }
+        }
+
+        private fun traceFirstTitle(
+            items: List<BaseItem?>,
+            trace: Long,
+        ) {
+            grid.grid.doOnPreDraw {
+                if (released || !isTopScreen || !it.isShown || this.state?.items !== items || PerfTrace.token() != trace) {
+                    return@doOnPreDraw
+                }
+                val ready =
+                    grid.grid.hasSelectableCard { position ->
+                        if (PerfFeatures.benchmark && position != 0) null else items.getOrNull(position)?.headerTitle
+                    }
+                if (ready) {
+                    PerfTrace.stage("streaming_title", trace)
+                } else {
+                    // Neon measures with the page transparent. Observe the next natural draw of this
+                    // list without invalidating the grid or adding a frame to a visible result.
+                    traceFirstTitle(items, trace)
+                }
+            }
         }
 
         /** `CollectionRows`: one row per type (episodes and videos wide, playlists square), from the Home row look */
@@ -698,7 +801,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 aspectRatio = if (episode) viewOptions.episodeAspectRatio.ratio else viewOptions.aspectRatio.ratio,
                 imageType = if (episode) viewOptions.episodeImageType.imageType else viewOptions.imageType.imageType,
                 imageScale = CardImageScale.from(if (episode) viewOptions.episodeContentScale else viewOptions.contentScale),
-                cornerText = item?.ui?.episodeUnplayedCornerText,
+                cornerText = item?.episodeUnplayedCornerText,
                 played = item?.data?.userData?.played ?: false,
                 favorite = item?.favorite ?: false,
                 playPercent = item?.data?.userData?.playedPercentage ?: 0.0,

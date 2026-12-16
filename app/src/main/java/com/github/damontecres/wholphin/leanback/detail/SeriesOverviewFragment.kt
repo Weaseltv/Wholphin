@@ -33,6 +33,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.isPlayKeyUp
 import com.github.damontecres.wholphin.leanback.widget.control.AppTabRow
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
+import com.github.damontecres.wholphin.leanback.widget.observeGlobalFocusWhileAttached
 import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLayout
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.OverviewTextView
@@ -139,7 +140,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
         super.onViewCreated(view, savedInstanceState)
         page = null
         viewModel.serverRepository.currentUserDtoFlow.collectWhileStarted { userDto = it }
-        viewModel.state.collectWhileStarted { render(it) }
+        viewModel.state.renderWhileVisible { render(it) }
         viewModel.position.collectWhileStarted { render(viewModel.state.value) }
         // The focused episode's chosen tracks and (adults) cast, whenever the episode or the list changes
         // (identity comparisons: comparing pagers by content would read, and so load, every page)
@@ -473,7 +474,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
         init {
             strip.adapter = adapter
-            content.viewport.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener)
+            content.viewport.observeGlobalFocusWhileAttached(focusListener)
             val tabParams = tabs.layoutParams as LinearLayout.LayoutParams
             // The tabs sit below the clock on the WeaselTV theme and run to the page's edge; the first tab lines up with
             // the title and buttons. Other themes leave room for the clock.
@@ -488,7 +489,6 @@ class SeriesOverviewFragment : DetailPageFragment() {
         }
 
         fun release() {
-            content.viewport.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
             dimAnimator?.cancel()
         }
 
@@ -668,6 +668,11 @@ class SeriesOverviewFragment : DetailPageFragment() {
                         if (epPosition < 0) epPosition = pos.episodeRowIndex
                         val target = pos.episodeRowIndex.coerceIn(0, (eps.episodes.size - 1).coerceAtLeast(0))
                         adapter.setItems(eps.episodes)
+                        if (!newList) {
+                            strip.doOnPreDraw {
+                                if (isTopScreen && !content.viewport.hasFocus()) requestInitialFocus(strip)
+                            }
+                        }
                         // Select the page's episode with the new list, so the page's first focus (which can come before
                         // the strip has scrolled) aims at it rather than at the first episode, then make sure the strip
                         // really shows it once laid out. If focus is already in the strip (the page's first focus), the

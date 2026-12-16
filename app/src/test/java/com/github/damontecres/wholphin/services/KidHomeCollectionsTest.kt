@@ -23,11 +23,13 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.slot
 import io.mockk.unmockkObject
 import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,11 +48,13 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.time.LocalDateTime
 import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -565,10 +569,20 @@ class KidHomeCollectionsTest {
             signIn(adult)
             val nextUpAsked = CompletableDeferred<Unit>()
             var nextUpCancelled = false
+            var resumeCancelled = false
+            val resumeRemovals = slot<Deferred<Map<UUID, LocalDateTime>>>()
+            val nextUpRemovals = slot<Deferred<Map<UUID, LocalDateTime>>>()
             val latestNextUp =
                 mockk<LatestNextUpService> {
-                    coEvery { getResume(any(), any(), any(), any()) } coAnswers { awaitCancellation() }
-                    coEvery { getNextUp(any(), any(), any(), any(), any(), any()) } coAnswers {
+                    coEvery { getRemovedFromNextUp(adult.id) } returns emptyMap()
+                    coEvery { getResume(adult.id, 10, true, any(), capture(resumeRemovals)) } coAnswers {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            resumeCancelled = true
+                        }
+                    }
+                    coEvery { getNextUp(adult.id, 10, any(), false, any(), any(), capture(nextUpRemovals)) } coAnswers {
                         nextUpAsked.complete(Unit)
                         try {
                             awaitCancellation()
@@ -588,13 +602,17 @@ class KidHomeCollectionsTest {
             runCurrent()
             // Next Up is out while Resume still is
             assertTrue(nextUpAsked.isCompleted)
+            assertFalse(resumeCancelled)
+            assertSame(resumeRemovals.captured, nextUpRemovals.captured)
+            coVerify(exactly = 1) { latestNextUp.getRemovedFromNextUp(adult.id) }
             fetch.cancel()
             runCurrent()
+            assertTrue(resumeCancelled)
             assertTrue(nextUpCancelled)
 
             // A failure of either still fails the row, as before
-            coEvery { latestNextUp.getResume(any(), any(), any(), any()) } throws IllegalStateException("resume")
-            coEvery { latestNextUp.getNextUp(any(), any(), any(), any(), any(), any()) } returns emptyList()
+            coEvery { latestNextUp.getResume(adult.id, 10, true, any(), any()) } throws IllegalStateException("resume")
+            coEvery { latestNextUp.getNextUp(adult.id, 10, any(), false, any(), any(), any()) } returns emptyList()
             val failure =
                 runCatching {
                     service.fetchDataForRow(
@@ -608,6 +626,7 @@ class KidHomeCollectionsTest {
                     )
                 }
             assertTrue(failure.exceptionOrNull() is IllegalStateException)
+            assertEquals("resume", failure.exceptionOrNull()?.message)
         }
 
     @Test

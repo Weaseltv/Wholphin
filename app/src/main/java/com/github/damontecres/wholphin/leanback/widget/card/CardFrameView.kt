@@ -12,6 +12,8 @@ import android.widget.LinearLayout
 import com.github.damontecres.wholphin.leanback.theme.CardFocusLook
 import com.github.damontecres.wholphin.leanback.theme.CardFocusMotion
 import com.github.damontecres.wholphin.leanback.theme.CardFocusPainter
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
 
 /**
  * The focusable surface of every card (the tv-material3 `Card`): it takes focus, clicks and long clicks (OK held),
@@ -39,6 +41,7 @@ open class CardFrameView(
     private val painter = CardFocusPainter()
     private val focusListeners = ArrayList<(Boolean) -> Unit>(2)
     private var wasPressed = false
+    private var scaleAnimated = false
 
     private val shapeOutline =
         object : ViewOutlineProvider() {
@@ -70,15 +73,20 @@ open class CardFrameView(
 
     /** Apply a focus look (shape, container colour, scale, border, glow); re-applies the current focus state at once */
     fun setLook(look: CardFocusLook) {
-        val shapeChanged = look.circle != this.look.circle || look.cornerRadiusPx != this.look.cornerRadiusPx
+        val reuse = PerfFeatures.cards
+        val previous = this.look
         this.look = look
-        content.setBackgroundColor(look.containerColor)
-        if (shapeChanged) content.invalidateOutline()
-        animate().cancel()
+        if (!reuse || content.background == null || previous.containerColor != look.containerColor) {
+            content.setBackgroundColor(look.containerColor)
+        }
+        if (look.circle != previous.circle || look.cornerRadiusPx != previous.cornerRadiusPx) content.invalidateOutline()
+        // Even an identical look must stop a recycled card's motion, including before its first animation frame.
+        if (!reuse || scaleAnimated) animate().cancel()
+        scaleAnimated = false
         val scale = targetScale()
-        scaleX = scale
-        scaleY = scale
-        invalidate()
+        if (!reuse || scaleX != scale) scaleX = scale
+        if (!reuse || scaleY != scale) scaleY = scale
+        if (!reuse || previous != look) invalidate()
     }
 
     /** Called with true/false when the card gains/loses focus (after the frame updated its own state) */
@@ -94,6 +102,7 @@ open class CardFrameView(
         }
 
     private fun animateScale(durationMs: Long) {
+        scaleAnimated = true
         val scale = targetScale()
         animate()
             .scaleX(scale)
@@ -109,6 +118,14 @@ open class CardFrameView(
         previouslyFocusedRect: Rect?,
     ) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (gainFocus) {
+            val trip = NavTiming.current()
+            postOnAnimation {
+                if (isFocused && isShown && isLaidOut && !contentDescription.isNullOrBlank()) {
+                    NavTiming.mark("first focused card", of = trip, once = true)
+                }
+            }
+        }
         translationZ = if (gainFocus) 1f else 0f
         animateScale(if (gainFocus) CardFocusMotion.FOCUS_MS else CardFocusMotion.UNFOCUS_MS)
         invalidate()

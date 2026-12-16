@@ -45,10 +45,12 @@ class SuggestionServiceTest {
     private val mockServerRepository = mockk<ServerRepository>()
     private val mockCache = mockk<SuggestionsCache>()
     private val mockWorkManager = mockk<WorkManager>()
+    private val workManagerProvider = mockk<dagger.Lazy<WorkManager>>()
 
     @Before
     fun setUp() {
         WholphinDispatchers.configure(testDispatcher)
+        every { workManagerProvider.get() } returns mockWorkManager
     }
 
     @After
@@ -62,7 +64,7 @@ class SuggestionServiceTest {
             api = mockApi,
             serverRepository = mockServerRepository,
             cache = mockCache,
-            workManager = mockWorkManager,
+            workManagerProvider = workManagerProvider,
         )
 
     private fun mockQueryResult(items: List<BaseItemDto>): Response<BaseItemDtoQueryResult> {
@@ -105,6 +107,7 @@ class SuggestionServiceTest {
             val result = service.getSuggestionsFlow(UUID.randomUUID(), BaseItemKind.MOVIE).first()
 
             assertEquals(SuggestionsResource.Empty, result)
+            verify(exactly = 0) { workManagerProvider.get() }
         }
 
     @Test
@@ -229,6 +232,7 @@ class SuggestionServiceTest {
             val result = service.getSuggestionsFlow(parentId, BaseItemKind.MOVIE).first()
 
             assertEquals(SuggestionsResource.Empty, result)
+            verify(exactly = 0) { workManagerProvider.get() }
             verify(exactly = 0) { mockWorkManager.getWorkInfosForUniqueWorkFlow(any()) }
             verify(exactly = 0) {
                 mockWorkManager.enqueueUniqueWork(

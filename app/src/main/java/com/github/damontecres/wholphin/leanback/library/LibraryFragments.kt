@@ -82,7 +82,7 @@ abstract class LibraryFragment : DestinationFragment() {
 
     /** Collect while the page's current views live (cancelled when they are rebuilt or destroyed) */
     protected fun <T> Flow<T>.collectInView(block: suspend (T) -> Unit) {
-        viewJobs += collectWhileStarted(block)
+        viewJobs += renderWhileVisible(block)
     }
 
     final override fun onCreateView(
@@ -200,6 +200,7 @@ class CollectionFolderFragment : LibraryFragment() {
                     collectionFilter = spec.filter,
                     useSeriesForPrimary = spec.useSeriesForPrimary,
                     defaultViewOptions = spec.defaultViewOptions,
+                    manageMedia = preferences.appPreferences.interfacePreferences.enableMediaManagement,
                 )
             }
         },
@@ -283,13 +284,39 @@ class CollectionFolderFragment : LibraryFragment() {
         content?.pageStyle = style
     }
 
+    internal override fun canReuseFromMenu(): Boolean {
+        val folder = destination as? Destination.MediaItem ?: return false
+        if (folder.collectionType != CollectionType.BOXSETS || spec.kind != FolderKind.GENERIC) return false
+        val current = viewModel.menuState() ?: return false
+        return viewModel.state.value === current && content?.prepareMenuEntry(current) == true && viewModel.state.value === current
+    }
+
+    private var keptFromMenu = false
+
+    internal override fun onKeptFromMenu() {
+        keptFromMenu = true
+    }
+
     override fun onPageVisible() {
+        if (keptFromMenu) {
+            keptFromMenu = false
+            viewModel.refreshOnDrawerReturn()
+        }
         if (shownBefore) content?.onPageShown()
         shownBefore = true
         viewModel.onResumePage()
     }
 
+    override fun onScreenFocus(restoring: Boolean) {
+        if (content?.focusCollectionEntry(restoring, focusToRestore ?: lastFocused) == true) {
+            focusToRestore = null
+        } else {
+            super.onScreenFocus(restoring)
+        }
+    }
+
     override fun onPageHidden() {
+        content?.cancelCollectionFocus()
         viewModel.release()
     }
 
@@ -360,6 +387,20 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
 
     override fun onBackPressed(): Boolean = page?.onBackPressed() ?: false
 
+    internal override fun canReuseFromMenu(): Boolean = (page?.selectedContent as? RecommendedContentView)?.canReuseFromMenu() == true
+
+    internal override fun onKeptFromMenu() {
+        (page?.selectedContent as? RecommendedContentView)?.pauseOffStack()
+    }
+
+    override fun onScreenFocus(restoring: Boolean) {
+        if (page?.focusRecommended(restoring, focusToRestore ?: lastFocused) == true) {
+            focusToRestore = null
+        } else {
+            super.onScreenFocus(restoring)
+        }
+    }
+
     private var shownBefore = false
 
     override fun onPageVisible() {
@@ -370,6 +411,7 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
     }
 
     override fun onPageHidden() {
+        if (isHidden) (page?.selectedContent as? RecommendedContentView)?.cancelEntry()
         foldersByTab.values.forEach { it.release() }
     }
 
@@ -384,6 +426,7 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
             RecommendedContentView(
                 context = requireContext(),
                 fragment = this,
+                page = checkNotNull(page),
                 viewModel = viewModel,
                 errorViewModel = errorViewModel,
                 splitTitles = true,
@@ -412,6 +455,7 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                     collectionFilter = filter,
                     useSeriesForPrimary = true,
                     defaultViewOptions = ViewOptionsPoster,
+                    manageMedia = preferences.appPreferences.interfacePreferences.enableMediaManagement,
                 )
             }
         foldersByTab[index] = viewModel

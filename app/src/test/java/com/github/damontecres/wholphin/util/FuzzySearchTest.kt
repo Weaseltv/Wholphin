@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
+import java.util.concurrent.CancellationException
 
 class FuzzySearchTest {
     private fun movie(name: String) = FuzzySearch.Entry(UUID.randomUUID(), name, BaseItemKind.MOVIE, null)
@@ -68,6 +69,21 @@ class FuzzySearchTest {
         assertArrayEquals(intArrayOf(0, 3, 6), movie("Law & Order").wordStarts)
         assertArrayEquals(intArrayOf(0, 1, 2, 3), movie("M*A*S*H").wordStarts)
         assertArrayEquals(intArrayOf(), movie("!!!").wordStarts)
+    }
+
+    @Test
+    fun `saved ASCII titles keep the Unicode key and word offsets including adjacent ampersands`() {
+        val cases =
+            listOf("", "&", "& & &", "A&B", "A && B", "M*A*S*H", "WALL-E (2008)", "1 2 3 4 5") +
+                (0..127).map { "One&Two${it.toChar()}THREE 4" }
+        for (name in cases) {
+            // A combining accent forces the full Unicode path, where it is stripped before splitting.
+            val reference = movie(name + '\u0301')
+            val entry = movie(name)
+            assertEquals(FuzzySearch.searchKey(name), entry.key)
+            assertEquals(reference.key, entry.key)
+            assertArrayEquals(reference.wordStarts, entry.wordStarts)
+        }
     }
 
     @Test
@@ -158,6 +174,22 @@ class FuzzySearchTest {
         assertTrue(typos.matches.isEmpty())
         assertEquals(10, typos.typos.count { it.type == BaseItemKind.MOVIE })
         assertEquals(10, typos.typos.count { it.type == BaseItemKind.SERIES })
+    }
+
+    @Test
+    fun `cancellable ranking keeps the same ordering across word sizes, typo limits and punctuation`() {
+        val many = library + (1..100).flatMap { listOf(movie("Interstellar $it"), series("Interstellar $it")) }
+        for (query in listOf("a", "M.A.S.H.", "flash", "interstelar", "moblxnd", "brxaking bxd", "godfater", "thrnes", "Amélie")) {
+            assertEquals(query, FuzzySearch.rank(many, query), FuzzySearch.rank(many, query) {})
+        }
+    }
+
+    @Test(expected = CancellationException::class)
+    fun `ranking checks cancellation within the catalogue scan`() {
+        var checks = 0
+        FuzzySearch.rank(List(500) { mashMovie }, "correction") {
+            if (++checks == 2) throw CancellationException()
+        }
     }
 
     @Test

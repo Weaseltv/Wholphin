@@ -9,21 +9,26 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.github.damontecres.wholphin.BuildConfig
+import com.github.damontecres.wholphin.data.CurrentUser
 import com.github.damontecres.wholphin.data.ServerRepository
-import com.github.damontecres.wholphin.ui.collectLatestIn
+import com.github.damontecres.wholphin.data.isSameIdentity
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import timber.log.Timber
@@ -31,6 +36,7 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
 @HiltWorker
@@ -51,12 +57,15 @@ class LatestNextUpWorker
                 inputData.getString(PARAM_USER_ID)?.toUUIDOrNull() ?: return Result.failure()
 
             if (BuildConfig.KID_PROFILES_ENABLED) {
+                val epoch = serverRepository.sessionEpoch.value
                 WorkerSession.check(serverRepository, serverId, userId)?.let { return it }
+
+                fun current() = serverRepository.sessionEpoch.value == epoch && WorkerSession.isCurrent(serverRepository, serverId, userId)
                 return try {
-                    latestNextUpService.updateRemovedFromNextUp(userId) {
-                        WorkerSession.isCurrent(serverRepository, serverId, userId)
-                    }
-                    WorkerSession.check(serverRepository, serverId, userId) ?: Result.success()
+                    latestNextUpService.updateRemovedFromNextUp(userId, ::current)
+                    WorkerSession.check(serverRepository, serverId, userId) ?: if (current()) Result.success() else Result.retry()
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error during updateRemovedFromNextUp")
                     Result.retry()
@@ -96,7 +105,7 @@ class LatestNextUpSchedulerService
     constructor(
         @param:ActivityContext private val context: Context,
         private val serverRepository: ServerRepository,
-        private val workManager: WorkManager,
+        private val workManagerProvider: dagger.Lazy<WorkManager>,
     ) {
         private val activity =
             (context as? AppCompatActivity)
@@ -108,22 +117,44 @@ class LatestNextUpSchedulerService
         internal var dispatcher: CoroutineDispatcher = WholphinDispatchers.IO
 
         init {
-            serverRepository.current.collectLatestIn(activity.lifecycleScope) { user ->
-                Timber.v("New user %s", user?.user?.id)
-                if (user == null) {
-                    workManager.cancelUniqueWork(LatestNextUpWorker.WORK_NAME)
-                } else {
-                    activity.lifecycleScope.launch(dispatcher + ExceptionHandler()) {
-                        scheduleWork(user.user.id, user.server.id)
+            activity.lifecycleScope.launch(WholphinDispatchers.Main + ExceptionHandler()) {
+                serverRepository.current
+                    .distinctUntilChanged { before, after -> before.isSameIdentity(after) }
+                    .collect { user ->
+                        try {
+                            syncWork(user)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            Timber.e(ex, "Could not schedule Next Up cleanup")
+                        }
                     }
-                }
             }
         }
 
-        private suspend fun scheduleWork(
+        private suspend fun syncWork(user: CurrentUser?) {
+            val (manager, request) =
+                withContext(dispatcher) {
+                    workManagerProvider.get() to user?.let { buildRequest(it.user.id, it.server.id) }
+                }
+
+            // Session changes commit on Main. Recheck after preparation and submit without suspending.
+            if (!user.isSameIdentity(serverRepository.current.value)) return
+            if (request == null) {
+                manager.cancelUniqueWork(LatestNextUpWorker.WORK_NAME)
+            } else {
+                manager.enqueueUniquePeriodicWork(
+                    uniqueWorkName = LatestNextUpWorker.WORK_NAME,
+                    existingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.REPLACE,
+                    request = request,
+                )
+            }
+        }
+
+        private fun buildRequest(
             userId: UUID,
             serverId: UUID,
-        ) {
+        ): PeriodicWorkRequest {
             val constraints =
                 Constraints
                     .Builder()
@@ -142,12 +173,10 @@ class LatestNextUpSchedulerService
                             LatestNextUpWorker.PARAM_SERVER_ID to serverId.toString(),
                         ),
                     )
-            Timber.i("Scheduling periodic LatestNextUpWorker")
-
-            workManager.enqueueUniquePeriodicWork(
-                uniqueWorkName = LatestNextUpWorker.WORK_NAME,
-                existingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.REPLACE,
-                request = periodicWorkRequestBuilder.build(),
-            )
+            // Home applies dismissals. Only the scan that expires them needs to wait.
+            if (BuildConfig.KID_PROFILES_ENABLED) {
+                periodicWorkRequestBuilder.setInitialDelay(15.seconds.toJavaDuration())
+            }
+            return periodicWorkRequestBuilder.build()
         }
     }

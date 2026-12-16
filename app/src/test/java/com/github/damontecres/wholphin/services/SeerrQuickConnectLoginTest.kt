@@ -6,9 +6,9 @@ import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnectException
 import com.github.damontecres.wholphin.api.seerr.UsersApi
 import com.github.damontecres.wholphin.api.seerr.model.User
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
@@ -32,7 +32,7 @@ class SeerrQuickConnectLoginTest {
         val usersApi = mockk<UsersApi>()
         coEvery { usersApi.authMeGet() } returns seerrUser
         return mockk<SeerrApiClient>(relaxed = true).also {
-            every { it.quickConnectInitiate() } returns SeerrQuickConnect(code, secret)
+            coEvery { it.quickConnectInitiate() } returns SeerrQuickConnect(code, secret)
             every { it.usersApi } returns usersApi
         }
     }
@@ -70,7 +70,7 @@ class SeerrQuickConnectLoginTest {
 
             Assert.assertTrue(ex.message!!.isNotBlank())
             // The secret must never be presented once approval failed.
-            verify(exactly = 0) { client.quickConnectAuthenticate(any()) }
+            coVerify(exactly = 0) { client.quickConnectAuthenticate(any()) }
         }
 
     /**
@@ -81,7 +81,7 @@ class SeerrQuickConnectLoginTest {
     fun `surfaces a clear error when quick connect is disabled server side`() =
         runTest {
             val client = mockk<SeerrApiClient>(relaxed = true)
-            every { client.quickConnectInitiate() } throws
+            coEvery { client.quickConnectInitiate() } throws
                 SeerrQuickConnectException("Quick Connect is not enabled on the media server.")
 
             val ex =
@@ -95,7 +95,7 @@ class SeerrQuickConnectLoginTest {
                 "Quick Connect is not enabled on the media server.",
                 ex.message,
             )
-            verify(exactly = 0) { client.quickConnectAuthenticate(any()) }
+            coVerify(exactly = 0) { client.quickConnectAuthenticate(any()) }
         }
 
     /**

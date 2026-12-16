@@ -98,17 +98,24 @@ class StreamingWordmarkView(
         scaleType = ScaleType.FIT_CENTER
     }
 
+    /** The wordmark file and tint last loaded */
+    private var bound: Pair<String, Int>? = null
+
     fun bind(
         name: String?,
         fallbackAccent: Int,
     ) {
         val wordmark = providerWordmark(name)
         if (wordmark == null) {
+            bound = null
             visibility = View.GONE
             return
         }
         visibility = View.VISIBLE
         val providerColor = streamingProviderAccent(name) ?: fallbackAccent
+        // The same service again (its count arrived, a type button): already loaded and tinted
+        if (bound == wordmark to providerColor) return
+        bound = wordmark to providerColor
         colorFilter =
             when (wordmark) {
                 "peacock.svg" -> {
@@ -179,6 +186,14 @@ class CollectionHeaderView(
             genres.compact = value
         }
 
+    /** What each part was last bound with: a part whose content is unchanged isn't set (and laid out) again */
+    private var boundLayout: Boolean? = null
+    private var boundTitle: List<Any?>? = null
+    private var boundQuick: List<Any?>? = null
+    private var boundGenres: List<String>? = null
+    private var boundTagline: List<Any?>? = null
+    private var boundOverview: List<Any?>? = null
+
     fun bind(
         collection: BaseItem,
         streaming: Boolean,
@@ -189,31 +204,69 @@ class CollectionHeaderView(
     ) {
         val dto = collection.data
         val showWordmark = streaming && neon
+        var changed = false
         if (showWordmark) {
             wordmarkBox.visibility = View.VISIBLE
             wordmark.bind(collection.name, accent)
-            // 96dp from the end (the box is half the width, its content inset)
-            wordmarkBox.setPaddingRelative(0, 0, context.dp(96), 0)
         } else {
             wordmarkBox.visibility = View.GONE
         }
-        titleColumn.fraction = if (showWordmark) .46f else .75f
-        info.fraction = if (showWordmark) .46f else .60f
-        title.bind(collection.name, logoImageUrl, preferences.appPreferences.interfacePreferences.showLogos)
+        if (boundLayout != showWordmark) {
+            boundLayout = showWordmark
+            changed = true
+            // 96dp from the end (the box is half the width, its content inset)
+            if (showWordmark) wordmarkBox.setPaddingRelative(0, 0, context.dp(96), 0)
+            titleColumn.fraction = if (showWordmark) .46f else .75f
+            info.fraction = if (showWordmark) .46f else .60f
+        }
+        val showLogos = preferences.appPreferences.interfacePreferences.showLogos
+        listOf(collection.name, logoImageUrl, showLogos).let {
+            if (it != boundTitle) {
+                boundTitle = it
+                changed = true
+                title.bind(collection.name, logoImageUrl, showLogos)
+            }
+        }
+        // The member count arrives after the rest of the header: only this line changes then
         val quick = if (streaming) collection.ui.quickDetailsText.copy(officialRating = null) else collection.ui.quickDetailsText
-        quickDetails.bind(quick, collection.timeRemainingOrRuntime, enabledToggles = enabledDisplayToggles(preferences.appPreferences))
+        val toggles = enabledDisplayToggles(preferences.appPreferences)
+        listOf(quick, collection.timeRemainingOrRuntime, toggles).let {
+            if (it != boundQuick) {
+                boundQuick = it
+                changed = true
+                quickDetails.bind(quick, collection.timeRemainingOrRuntime, enabledToggles = toggles)
+            }
+        }
         val genreList = dto.genres.orEmpty()
-        genres.visibility = if (genreList.isNotEmpty()) View.VISIBLE else View.GONE
-        genres.setGenres(genreList)
+        if (genreList != boundGenres) {
+            boundGenres = genreList
+            changed = true
+            genres.visibility = if (genreList.isNotEmpty()) View.VISIBLE else View.GONE
+            genres.setGenres(genreList)
+        }
         val taglineText = dto.taglines?.firstOrNull()
-        tagline.visibility = if (taglineText != null) View.VISIBLE else View.GONE
-        tagline.text = taglineText
+        listOf(taglineText).let {
+            if (it != boundTagline) {
+                boundTagline = it
+                changed = true
+                tagline.visibility = if (taglineText != null) View.VISIBLE else View.GONE
+                tagline.text = taglineText
+            }
+        }
         val text = dto.overview
-        overview.visibility = if (text != null) View.VISIBLE else View.GONE
-        overview.maxLines = if (streaming) 2 else 3
-        overview.setText(if (streaming) text?.replace(" in WeaselPlex", "", ignoreCase = true) else text)
+        val shownText = if (streaming) text?.replace(" in WeaselPlex", "", ignoreCase = true) else text
+        val lines = if (streaming) 2 else 3
+        listOf(shownText, lines).let {
+            if (it != boundOverview) {
+                boundOverview = it
+                changed = true
+                overview.visibility = if (text != null) View.VISIBLE else View.GONE
+                overview.maxLines = lines
+                overview.setText(shownText)
+            }
+        }
         overview.onClick = overviewOnClick
-        requestLayout()
+        if (changed) requestLayout()
     }
 }
 
@@ -251,6 +304,7 @@ internal class QuickListButtonHolder(
 ) {
     private val spinner = CircularProgressView(context)
     private var selected = false
+    private var styled = false
 
     val button: AppButton =
         AppButton(context).apply {
@@ -262,12 +316,17 @@ internal class QuickListButtonHolder(
             setOnClickListener { onClick() }
         }
 
+    /** [restyle]: the accent the buttons take changed, so the look is built again even when [selected] is unchanged */
     fun bind(
         selected: Boolean,
         loading: Boolean,
+        restyle: Boolean = false,
     ) {
-        this.selected = selected
         spinner.visibility = if (loading) View.VISIBLE else View.GONE
+        // Rebuilding the look on every page update (a type button, a list arriving) redrew each of these buttons
+        if (styled && !restyle && selected == this.selected) return
+        styled = true
+        this.selected = selected
         button.setSurfaceStyle { scope ->
             val accent = scope.accentOrDefault
             val chipOn = NeonColors.chipOn(accent)
@@ -387,6 +446,12 @@ internal class CollectionButtonsView(
             dividerDrawable = SpaceDrawable(context.dp(16))
         }
 
+    /** What the buttons were last bound with: an unchanged one isn't set (and laid out) again */
+    private var boundAccent: Int? = null
+    private var boundFavorite: Boolean? = null
+    private var boundSort: SortAndDirection? = null
+    private var boundFilter: GetItemsFilter? = null
+
     fun bind(
         state: CollectionState,
         canDelete: Boolean,
@@ -395,32 +460,46 @@ internal class CollectionButtonsView(
         this.state = state
         // Streaming collections use the service's colour for focus borders and glow
         val serviceColor = if (state.isStreaming) streamingProviderAccent(state.collection?.name) else null
-        provideNeonAccent(serviceColor ?: sectionAccent)
+        val accent = serviceColor ?: sectionAccent
+        val restyle = accent != boundAccent
+        if (restyle) {
+            boundAccent = accent
+            provideNeonAccent(accent)
+        }
         val ranked = state.justWatch != null
-        quickLists.forEach { holder ->
+        quickLists.forEachIndexed { index, holder ->
             // Only services the server keeps JustWatch lists for; any others stay on their newest-first grid
             val show = state.isStreaming && ranked
             holder.button.visibility = if (show) View.VISIBLE else View.GONE
-            holder.bind(selected = state.quickList == holderList(holder), loading = state.quickListLoading == holderList(holder))
+            val list = StreamingQuickList.entries[index]
+            holder.bind(selected = state.quickList == list, loading = state.quickListLoading == list, restyle = restyle)
         }
         val local = !state.isStreaming
         val favorite = state.collection?.favorite == true
-        DetailButtons.updateFa(
-            favoriteButton,
-            context.getString(if (favorite) R.string.remove_favorite else R.string.add_favorite),
-            R.string.fa_heart,
-            if (favorite) FAVORITE_RED else null,
-        )
+        if (favorite != boundFavorite) {
+            boundFavorite = favorite
+            DetailButtons.updateFa(
+                favoriteButton,
+                context.getString(if (favorite) R.string.remove_favorite else R.string.add_favorite),
+                R.string.fa_heart,
+                if (favorite) FAVORITE_RED else null,
+            )
+        }
         favoriteButton.visibility = if (local) View.VISIBLE else View.GONE
         if (!(local && canDelete) && deleteButton.hasFocus()) favoriteButton.requestFocus()
         deleteButton.visibility = if (local && canDelete) View.VISIBLE else View.GONE
         viewOptionsButton.visibility = if (local) View.VISIBLE else View.GONE
         moreButton.visibility = if (local) View.VISIBLE else View.GONE
-        sortButton.bind(state.sortAndDirection)
-        filterButton.bind(state.itemFilter)
+        if (state.sortAndDirection != boundSort) {
+            boundSort = state.sortAndDirection
+            sortButton.bind(state.sortAndDirection)
+        }
+        // A type button changes the filter too: the filter menu must start from it
+        if (state.itemFilter != boundFilter) {
+            boundFilter = state.itemFilter
+            filterButton.bind(state.itemFilter)
+        }
     }
-
-    private fun holderList(holder: QuickListButtonHolder): StreamingQuickList = StreamingQuickList.entries[quickLists.indexOf(holder)]
 }
 
 /**

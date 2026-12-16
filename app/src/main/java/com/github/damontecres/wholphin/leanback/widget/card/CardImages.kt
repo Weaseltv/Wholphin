@@ -1,7 +1,11 @@
 package com.github.damontecres.wholphin.leanback.widget.card
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -12,11 +16,16 @@ import coil3.request.crossfade
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.preferences.PrefContentScale
 import com.github.damontecres.wholphin.services.ImageUrlService
+import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.ui.logCoilError
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.ImageType
 import coil3.load as coilLoad
 
@@ -155,6 +164,52 @@ open class CardImageView(
         private set
 
     private val fillMatrix = Matrix()
+    private var preview: Bitmap? = null
+    private var previewJob: Job? = null
+    private val bounds = Rect()
+    private val previewPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    private fun startPreview() {
+        val requested = url ?: return
+        if (drawable != null || preview != null || previewJob?.isActive == true) return
+        val hash = CardImages.imageUrlService(context).previewHash(requested) ?: return
+        preview = PosterPreview.cached(hash)
+        if (preview == null) {
+            previewJob =
+                CoroutineScope(Dispatchers.Main.immediate).launch {
+                    val decoded = PosterPreview.decode(hash)
+                    if (requested == url && drawable == null) {
+                        preview = decoded
+                        invalidate()
+                    }
+                }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startPreview()
+    }
+
+    override fun onDetachedFromWindow() {
+        previewJob?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (url != null && drawable == null) {
+            val bitmap = preview
+            if (bitmap == null) {
+                canvas.drawColor(0x16ffffff)
+            } else {
+                bounds.set(0, 0, width, height)
+                canvas.drawBitmap(bitmap, null, bounds, previewPaint)
+            }
+        } else {
+            super.onDraw(canvas)
+        }
+        if (url != null) NavTiming.posterDrawn(this, drawable != null)
+    }
 
     init {
         imageScale = CardImageScale.FIT
@@ -169,6 +224,8 @@ open class CardImageView(
         crossfade: Boolean = false,
         onError: (() -> Unit)? = null,
     ) {
+        previewJob?.cancel()
+        preview = null
         this.url = url
         if (url.isNullOrBlank()) {
             clear()
@@ -183,10 +240,14 @@ open class CardImageView(
                 },
             )
         }
+        if (isAttachedToWindow) startPreview()
+        invalidate()
     }
 
     /** Cancel any load and show nothing (call when a card is recycled) */
     fun clear() {
+        previewJob?.cancel()
+        preview = null
         dispose()
         url = null
         setImageDrawable(null)
@@ -196,6 +257,10 @@ open class CardImageView(
     private var swappingAtFixedSize = false
 
     override fun setImageDrawable(drawable: Drawable?) {
+        if (drawable != null) {
+            previewJob?.cancel()
+            preview = null
+        }
         swappingAtFixedSize = hasFixedSize()
         try {
             super.setImageDrawable(drawable)

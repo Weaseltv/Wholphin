@@ -25,6 +25,7 @@ import androidx.preference.PreferenceScreen
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.dp
+import com.github.damontecres.wholphin.leanback.widget.observeGlobalFocusWhileAttached
 import kotlinx.coroutines.CoroutineScope
 import java.lang.ref.WeakReference
 
@@ -259,7 +260,7 @@ abstract class SettingsPageFragment :
                 if (savedInstanceState == null) animatePanelIn()
             }
             childFragmentManager.addOnBackStackChangedListener(layersChanged)
-            view.viewTreeObserver.addOnGlobalFocusChangeListener(focusChanged)
+            view.observeGlobalFocusWhileAttached(focusChanged)
             onLayersChanged()
         } else if (childFragmentManager.findFragmentById(R.id.lb_settings_panel) == null) {
             childFragmentManager
@@ -273,7 +274,6 @@ abstract class SettingsPageFragment :
 
     override fun onDestroyView() {
         childFragmentManager.removeOnBackStackChangedListener(layersChanged)
-        view?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusChanged)
         heading = null
         columns = null
         levelLayer = null

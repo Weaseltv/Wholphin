@@ -370,6 +370,15 @@ class RowTitleView(
     }
 }
 
+/** Reserve the same scale, glow and border space before and after a row has cards. */
+internal fun Context.cardRowClearancePx(
+    content: Int,
+    appearance: HomeCardAppearance,
+): Int {
+    val scale = (appearance.focusScalePercent - 100).coerceAtLeast(0) / 200f
+    return max(content * scale + dpF((appearance.glowSpreadDp + appearance.borderWidthDp).toFloat()), dpF(8f)).roundToInt()
+}
+
 /**
  * The horizontal strip of cards (`FocusSafeLazyRow` on a Leanback `HorizontalGridView`): items aligned at the top,
  * focus enters at the last focused card, LEFT leaves the first card (so the side menu is reachable), RIGHT stops at the
@@ -496,12 +505,7 @@ class CardStripView(
         super.onMeasure(widthSpec, heightSpec)
         if (!AppTheme.isNeon) return
         val content = (measuredHeight - paddingTop - paddingBottom).coerceAtLeast(0)
-        val a = focusAppearance
-        val clearance =
-            max(
-                content * ((a.focusScalePercent - 100).coerceAtLeast(0) / 200f) + context.dpF((a.glowSpreadDp + a.borderWidthDp).toFloat()),
-                context.dpF(8f),
-            ).roundToInt()
+        val clearance = context.cardRowClearancePx(content, focusAppearance)
         val top = max(baseTop, clearance)
         val bottom = max(baseBottom, clearance)
         val end = if (scrollMode == RowScrollMode.KEEP_VISIBLE) max(baseEnd, clearance) else baseEnd

@@ -128,23 +128,35 @@ sealed interface RequestHandler<T> {
         api: ApiClient,
         request: T,
     ): Response<BaseItemDtoQueryResult>
-
-    /**
-     * Count the total number of possible results for the request.
-     *
-     * [request] should be efficient and use `limit = 0` and `enableTotalRecordCount = true`
-     */
-    suspend fun countMatching(
-        api: ApiClient,
-        request: T,
-    ): Int {
-        val result by execute(api, request)
-        return result.totalRecordCount
-    }
 }
 
 @Serializable
 object GetItemsRequestHandler : RequestHandler<GetItemsRequest> {
+    /** A zero limit can return the entire result set. Keep the same filter and ask for just one row and its total. */
+    suspend fun countBeforeLetter(
+        api: ApiClient,
+        request: GetItemsRequest,
+        letter: Char,
+    ): Int {
+        if (letter == '#') return 0
+        val response =
+            execute(
+                api,
+                request.copy(
+                    nameLessThan = letter.uppercaseChar().toString(),
+                    startIndex = 0,
+                    limit = 1,
+                    fields = null,
+                    enableImages = false,
+                    enableImageTypes = null,
+                    enableTotalRecordCount = true,
+                    enableUserData = false,
+                ),
+            )
+        // Like the pager, use the server offset. The single sample may itself be hidden locally.
+        return response.content.totalRecordCount + (KidContentGuard.removedBy(response.headers) ?: 0)
+    }
+
     override fun prepare(
         request: GetItemsRequest,
         startIndex: Int,

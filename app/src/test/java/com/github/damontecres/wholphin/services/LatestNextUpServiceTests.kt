@@ -11,7 +11,9 @@ import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.UseSerializers
@@ -64,6 +66,22 @@ class LatestNextUpServiceTests {
     fun tearDown() {
         WholphinDispatchers.reset()
     }
+
+    @Test
+    fun `Next Up starts before shared dismissals finish and filters before returning`() =
+        runTest {
+            val requested = CompletableDeferred<Unit>()
+            val removals = CompletableDeferred<Map<UUID, LocalDateTime>>()
+            coEvery { mockTvShowsApi.getNextUp(any() as GetNextUpRequest) } coAnswers {
+                requested.complete(Unit)
+                mockResponse
+            }
+            val result = async { latestNextUpService.getNextUp(userId, 20, false, false, 0, removals = removals) }
+            requested.await()
+            Assert.assertFalse(result.isCompleted)
+            removals.complete(mapOf(seriesId2 to LocalDateTime.now()))
+            Assert.assertEquals(listOf(seriesId1, seriesId3), result.await().map { it.data.seriesId })
+        }
 
     @Test
     fun `Test nothing is filtered out`() =

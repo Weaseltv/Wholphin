@@ -1,11 +1,15 @@
 package com.github.damontecres.wholphin.leanback.shell
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import com.github.damontecres.wholphin.R
@@ -13,8 +17,11 @@ import com.github.damontecres.wholphin.data.model.SeerrItemType
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.BackdropResult
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.nav.Destination
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.UserPolicy
 import timber.log.Timber
 import java.util.UUID
 
@@ -58,7 +65,8 @@ internal class PageContainer(
 /**
  * Turns the app's back stack ([com.github.damontecres.wholphin.services.NavigationManager.backStack]) into pages: one
  * [DestinationFragment] per entry, created by [ScreenFactory], kept alive (hidden) while later pages are on top and
- * removed (ViewModels cleared) when its entry goes, the lifetime Navigation3 gave each composable.
+ * removed when its entry goes. A single verified library may stay hidden for the next drawer switch. It is
+ * outside the logical stack, cannot take focus, and is discarded before activity state is saved.
  *
  * Going forward the new page fades in over 150 ms while the one under it stays whole; going back (the new stack is a
  * strict prefix of the old one, Navigation3's rule) the page on top fades out over 150 ms and the one under it shows at
@@ -68,10 +76,21 @@ internal class NavHost(
     private val fm: FragmentManager,
     private val container: PageContainer,
     private val callbacks: Callbacks,
+    private val createScreen: (Destination, UserPreferences) -> DestinationFragment? = ScreenFactory::create,
 ) {
+    data class MenuSession(
+        val epoch: Long,
+        val row: Int,
+        val policy: UserPolicy,
+        val preferences: UserPreferences,
+    )
+
     /** What the host needs from the shell */
     interface Callbacks {
         val preferences: UserPreferences?
+
+        /** Null outside a verified adult library on the current member's menu. */
+        fun menuSession(destination: Destination): MenuSession?
 
         /** The page style of [destination] under [stack] (ApplicationContent's CompositionLocals) */
         fun pageStyle(
@@ -112,9 +131,36 @@ internal class NavHost(
         val destination: Destination,
         val key: String,
         val fragment: DestinationFragment,
-    )
+        val session: MenuSession? = null,
+    ) {
+        var originalFocusability: Int? = null
+    }
 
     private val entries = ArrayList<Entry>()
+    private val keepLibrary by lazy {
+        PerfFeatures.navigation && container.context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == false
+    }
+    private var library: Entry? = null
+    private var hiddenAt = 0L
+    private val expireLibrary = Runnable { discardLibrary() }
+
+    private fun reusable(entry: Entry): Boolean =
+        entry.session != null && entry.session == callbacks.menuSession(entry.destination) &&
+            callbacks.mayOpen(entry.destination) && entry.fragment.isAdded &&
+            entry.fragment.view?.isAttachedToWindow == true && entry.fragment.canReuseFromMenu()
+
+    private fun takeLibrary(): Entry? {
+        val held = library ?: return null
+        library = null
+        container.removeCallbacks(expireLibrary)
+        return held
+    }
+
+    fun discardLibrary() {
+        val held = takeLibrary() ?: return
+        NavHostState.unregister(held.key)
+        if (!fm.isDestroyed) fm.beginTransaction().remove(held.fragment).commitNowAllowingStateLoss()
+    }
 
     /** Pages are only built while the signed-in app content shows */
     var active = false
@@ -187,6 +233,8 @@ internal class NavHost(
     /** Remove every page now, without animation */
     fun clearAll() {
         pendingFocus = null
+        takeLibrary()?.let { NavHostState.unregister(it.key) }
+        entries.forEach { NavHostState.unregister(it.key) }
         if (fm.isDestroyed) {
             entries.clear()
             return
@@ -197,7 +245,6 @@ internal class NavHost(
             pageFragments.forEach { tx.remove(it) }
             tx.commitNowAllowingStateLoss()
         }
-        entries.forEach { NavHostState.unregister(it.key) }
         entries.clear()
     }
 
@@ -250,13 +297,57 @@ internal class NavHost(
         val focusInOldTop = oldTop?.fragment?.view?.hasFocus() == true
         val added = mutableListOf<Entry>()
         val tx = fm.beginTransaction().setReorderingAllowed(true)
+        pendingFocus = null
+        removed.forEach { it.fragment.isTopScreen = false }
+
+        // [Home, Movies] -> [Home, TV] replaces a page rather than pushing it. Reuse the real
+        // attached Leanback rows on the reverse switch. A session, preference or style change
+        // always takes the regular creation path. Never reuse a page nested below another library.
+        val sameHome = common == 1 && stack.first() is Destination.Home
+        val outgoing = removed.singleOrNull()?.takeIf { sameHome && reusable(it) }
+        val previous = library
+        val reopening =
+            previous?.takeIf {
+                sameHome && stack.size == 2 && stack.last() == it.destination &&
+                    SystemClock.elapsedRealtime() - hiddenAt in 0 until KEEP_LIBRARY_MS &&
+                    it.fragment.isHidden && reusable(it) &&
+                    it.fragment.pageStyle == callbacks.pageStyle(stack, it.destination)
+            }
+        if (previous != null && (
+                reopening != null || outgoing != null || common == 0 || stack.last().fullScreen ||
+                    previous.destination == stack.last() || previous.session != callbacks.menuSession(previous.destination)
+            )
+        ) {
+            takeLibrary()
+            if (reopening == null) {
+                tx.remove(previous.fragment)
+                NavHostState.unregister(previous.key)
+            }
+        }
         if (pop) {
             tx.setCustomAnimations(0, R.animator.lb_shell_page_exit)
-            removed.forEach { tx.remove(it.fragment) }
+        } else if (oldTop != null && reopening == null) {
+            tx.setCustomAnimations(R.animator.lb_shell_page_enter, R.animator.lb_shell_page_hold)
+        }
+        if (outgoing != null) {
+            outgoing.fragment.focusToRestore = null
+            outgoing.fragment.backdropToRestore = null
+            outgoing.fragment.onKeptFromMenu()
+            (outgoing.fragment.view as? ViewGroup)?.let { page ->
+                outgoing.originalFocusability = page.descendantFocusability
+                page.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            }
+            tx.hide(outgoing.fragment)
+            library = outgoing
+            hiddenAt = SystemClock.elapsedRealtime()
+            container.postDelayed(expireLibrary, KEEP_LIBRARY_MS)
+        }
+        val discarded = if (outgoing == null) removed else emptyList()
+        if (pop) {
+            discarded.forEach { tx.remove(it.fragment) }
             tx.show(entries[common - 1].fragment)
         } else {
-            if (oldTop != null) tx.setCustomAnimations(R.animator.lb_shell_page_enter, R.animator.lb_shell_page_hold)
-            removed.forEach { tx.remove(it.fragment) }
+            discarded.forEach { tx.remove(it.fragment) }
             if (removed.isEmpty() && oldTop != null) {
                 // What to restore when this page is shown again: taken now, because when the page above is removed
                 // later, Android moves focus into this page by itself and that would overwrite lastFocused
@@ -265,8 +356,15 @@ internal class NavHost(
                 tx.hide(oldTop.fragment)
             }
             for (i in common until stack.size) {
-                val entry = create(stack, i)
-                tx.add(container.id, entry.fragment, entry.key)
+                val entry = reopening ?: create(stack, i)
+                if (entry === reopening) {
+                    val page = entry.fragment.requireView()
+                    if (page is ViewGroup) entry.originalFocusability?.let { page.descendantFocusability = it }
+                    callbacks.layoutPage(entry.fragment, page)
+                    tx.show(entry.fragment)
+                } else {
+                    tx.add(container.id, entry.fragment, entry.key)
+                }
                 if (i < stack.lastIndex) tx.hide(entry.fragment)
                 added += entry
             }
@@ -275,7 +373,14 @@ internal class NavHost(
         entries.addAll(added)
         entries.forEachIndexed { i, e -> e.fragment.isTopScreen = i == entries.lastIndex }
         tx.commitNowAllowingStateLoss()
-        removed.forEach { NavHostState.unregister(it.key) }
+        // A retained view may still have the exit animator's terminal alpha after Back.
+        reopening?.fragment?.view?.alpha = 1f
+        val trip = NavTiming.current()
+        entries.lastOrNull()?.fragment?.view?.doOnPreDraw {
+            NavTiming.destinationFrame(it, trip)
+        }
+        discarded.forEach { NavHostState.unregister(it.key) }
+        if (reopening != null) NavTiming.mark("library reused", trip, once = true)
         refreshStyles()
 
         val newTop = entries.last()
@@ -310,14 +415,20 @@ internal class NavHost(
             when {
                 !allowed -> BlankScreenFragment()
                 preferences == null -> UnsupportedScreenFragment()
-                else -> ScreenFactory.create(destination, preferences) ?: UnsupportedScreenFragment()
+                else -> createScreen(destination, preferences) ?: UnsupportedScreenFragment()
             }
         fragment.destinationOrNull = destination
         fragment.arguments = (fragment.arguments ?: Bundle()).apply { putString(DestinationFragment.ARG_DESTINATION_KEY, key) }
         NavHostState.register(key, destination)
         fragment.pageStyle = callbacks.pageStyle(stack, destination)
         if (!allowed) container.post { callbacks.onBlocked(destination) }
-        return Entry(destination, key, fragment)
+        val scope =
+            if (index == 1 && allowed && destination is Destination.MediaItem && keepLibrary) {
+                callbacks.menuSession(destination)
+            } else {
+                null
+            }
+        return Entry(destination, key, fragment, scope)
     }
 
     /** Recompute every page's style (side menu items or Home settings changed) */
@@ -380,6 +491,7 @@ internal class NavHost(
 
     companion object {
         const val TAG_PREFIX = "lb_page:"
+        private const val KEEP_LIBRARY_MS = 30_000L
 
         fun isDescendant(
             view: View,

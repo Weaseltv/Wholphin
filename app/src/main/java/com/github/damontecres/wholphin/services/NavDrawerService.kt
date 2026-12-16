@@ -21,10 +21,15 @@ import com.github.damontecres.wholphin.util.supportedCollectionTypes
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.userApi
@@ -62,7 +67,9 @@ class NavDrawerService
             combine(
                 serverRepository.currentUserFlow,
                 serverRepository.currentUserDtoFlow,
-                seerrServerRepository.active,
+                // A failed connection after sign-out is still inactive. Do not restart an
+                // unrelated library read when Requests visibility has not changed.
+                seerrServerRepository.active.distinctUntilChanged(),
                 refreshRequests,
             ) { user, userDto, discoverActive, _ ->
                 Triple(user, userDto, discoverActive)
@@ -98,6 +105,7 @@ class NavDrawerService
          * Playlists library. Otherwise the nav drawer only changes when the user does.
          */
         fun refresh() {
+            synchronized(this) { libraryRead = null }
             refreshRequests.update { it + 1 }
         }
 
@@ -105,6 +113,39 @@ class NavDrawerService
          * Get all the libraries the user has access to
          */
         suspend fun getAllUserLibraries(userId: UUID): List<Library> {
+            val key = LibraryKey(userId, serverRepository.sessionEpoch.value, refreshRequests.value)
+            val pending =
+                synchronized(this) {
+                    val old = libraryRead
+                    if (old != null && old.key == key && !old.task.isCancelled &&
+                        (!old.task.isCompleted || System.nanoTime() - old.started < 10_000_000_000L)
+                    ) {
+                        old.task
+                    } else {
+                        coroutineScope
+                            .async(WholphinDispatchers.IO, start = CoroutineStart.LAZY) {
+                                fetchLibraries(userId)
+                            }.also { libraryRead = LibraryRead(key, System.nanoTime(), it) }
+                    }
+                }
+            return pending.await()
+        }
+
+        private data class LibraryKey(
+            val user: UUID,
+            val epoch: Long,
+            val revision: Int,
+        )
+
+        private data class LibraryRead(
+            val key: LibraryKey,
+            val started: Long,
+            val task: Deferred<List<Library>>,
+        )
+
+        private var libraryRead: LibraryRead? = null
+
+        private suspend fun fetchLibraries(userId: UUID): List<Library> {
             val userViews =
                 api.userViewsApi
                     .getUserViews(userId = userId)

@@ -1,8 +1,10 @@
 package com.github.damontecres.wholphin.ui.main
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
@@ -21,21 +23,27 @@ import com.github.damontecres.wholphin.services.KidHomeContent
 import com.github.damontecres.wholphin.services.LatestNextUpService
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavDrawerService
+import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.NetworkAvailability
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.RecentlyAddedShows
 import com.github.damontecres.wholphin.services.SavedHome
+import com.github.damontecres.wholphin.services.SearchIndexService
+import com.github.damontecres.wholphin.services.SearchProfile
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamingCollections
 import com.github.damontecres.wholphin.services.StreamingOrderService
 import com.github.damontecres.wholphin.services.StreamingQuickListService
-import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.services.isNetworkFailure
+import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.main.settings.Library
+import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.ui.util.EmptyStringProvider
 import com.github.damontecres.wholphin.util.ExceptionHandler
@@ -50,6 +58,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -71,9 +81,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserDto
+import org.jellyfin.sdk.model.api.UserPolicy
 import timber.log.Timber
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
@@ -89,7 +101,7 @@ class HomeViewModel
         private val favoriteWatchManager: FavoriteWatchManager,
         private val datePlayedService: DatePlayedService,
         private val backdropService: BackdropService,
-        private val userPreferencesService: UserPreferencesService,
+        private val preferences: DataStore<AppPreferences>,
         private val mediaManagementService: MediaManagementService,
         private val latestNextUpService: LatestNextUpService,
         private val streamingOrderService: StreamingOrderService,
@@ -97,6 +109,7 @@ class HomeViewModel
         private val networkAvailability: NetworkAvailability,
         private val savedHome: SavedHome,
         private val recentlyAddedShows: RecentlyAddedShows,
+        private val searchIndex: Provider<SearchIndexService>,
     ) : ViewModel() {
         private val _state = MutableStateFlow(HomeState.EMPTY)
 
@@ -116,8 +129,6 @@ class HomeViewModel
                 .stateIn(viewModelScope, SharingStarted.Eagerly, HomeState.EMPTY)
 
         init {
-            datePlayedService.invalidateAll()
-//            init()
             // Each time Home's rows change, load what Recently Added TV Shows' new cards are missing
             viewModelScope.launch {
                 _state.collect { recentlyAddedShows.request(viewModelScope, serverRepository.currentUser?.id, it.homeRows) }
@@ -136,18 +147,55 @@ class HomeViewModel
         private var loadingSettings: HomePageResolvedSettings? = null
 
         private var settingsWatch: Job? = null
+        private var returnRefresh: Job? = null
 
         /**
          * Entering Home.
          *
          * @param reload false when it is only being returned to: an adult's Home that finished loading moments ago,
-         * with nothing changed since, is then left as it is ([shownIsFresh]). True after something Home itself did
+         * with nothing changed since, is then left as it is ([unchangedLoad]). True after something Home itself did
          */
         fun init(reload: Boolean = false) {
+            cancelReturnRefresh()
             watchSettings()
             // Entering Home: the kids Home refreshes its rows in place (the collection list throttled)
             homeSettingsService.refreshKidHome()
             requestLoad(always = reload)
+        }
+
+        /**
+         * Back often leads straight to a different title. Only a successful, unchanged adult Home
+         * whose age alone calls for a refresh can give that next click priority. Keep the normal
+         * session and settings watcher running. No in-flight row or member check is cancelled.
+         */
+        internal fun onReturn(
+            prefs: HomePagePreferences,
+            now: Long = System.nanoTime(),
+        ) {
+            cancelReturnRefresh()
+            val settings = homeSettingsService.currentSettings.value
+            val last = unchangedLoad(state.value.generation, settings, prefs)
+            val dto = serverRepository.currentUserDto
+            if (!PerfFeatures.home || running != null || last == null || settings.owner?.kid != false ||
+                !homeSettingsService.isCurrent(settings) || dto == null || dto.id != settings.owner.userId ||
+                !SavedHome.permitsSnapshot(dto.policy) || dto.policy != last.policy ||
+                now - last.finishedNanos < FRESH_FOR.inWholeNanoseconds
+            ) {
+                init()
+                return
+            }
+            PerfTrace.stage("home_return_wait")
+            returnRefresh =
+                viewModelScope.launch {
+                    delay(1_200L)
+                    returnRefresh = null
+                    if (loaded === last && running == null && homeSettingsService.isCurrent(settings)) init(reload = true)
+                }
+        }
+
+        internal fun cancelReturnRefresh() {
+            returnRefresh?.cancel()
+            returnRefresh = null
         }
 
         private fun requestLoad(always: Boolean = true) {
@@ -163,6 +211,7 @@ class HomeViewModel
             val generation: Long,
             val settings: HomePageResolvedSettings,
             val prefs: HomePagePreferences,
+            val policy: UserPolicy?,
             /** [HomeFreshness.mark] when the load began */
             val changes: Long,
             val finishedNanos: Long,
@@ -171,18 +220,15 @@ class HomeViewModel
         @Volatile
         private var loaded: Loaded? = null
 
-        /**
-         * Whether what Home shows is the result of a load of exactly this ([generation], [settings], [prefs]) that
-         * finished within [FRESH_FOR], with nothing done since it began that Home might have to show.
-         */
-        private fun shownIsFresh(
+        /** Nothing affecting the rows has changed since this successful load began. */
+        private fun unchangedLoad(
             generation: Long,
             settings: HomePageResolvedSettings,
             prefs: HomePagePreferences,
-        ): Boolean {
-            val last = loaded ?: return false
+        ): Loaded? {
+            val last = loaded ?: return null
             val shown = state.value
-            return shown.loadingState == LoadingState.Success &&
+            return if (shown.loadingState == LoadingState.Success &&
                 shown.refreshState == LoadingState.Success &&
                 // A row that failed is asked for again on every return, as before
                 shown.homeRows.none { it is HomeRowLoadingState.Error } &&
@@ -191,8 +237,12 @@ class HomeViewModel
                 shown.settings == settings &&
                 last.settings == settings &&
                 last.prefs == prefs &&
-                last.changes == HomeFreshness.mark() &&
-                System.nanoTime() - last.finishedNanos < FRESH_FOR.inWholeNanoseconds
+                last.changes == HomeFreshness.mark()
+            ) {
+                last
+            } else {
+                null
+            }
         }
 
         /** The load waiting for the network to come back after a failed one */
@@ -247,10 +297,11 @@ class HomeViewModel
          * Settings for the session as it is now, with that session's user. Waits while there are none (eg a restored
          * process before the listener loads them), and marks them as [loadingSettings] while they are still current.
          */
-        private suspend fun currentSession(): Pair<HomePageResolvedSettings, UserDto> {
+        private suspend fun currentSession(includeOpening: Boolean = true): Pair<HomePageResolvedSettings, UserDto> {
+            val updates = if (includeOpening) homeSettingsService.openingUpdates else homeSettingsService.settingsUpdates
             while (true) {
                 val (settings, userDto) =
-                    homeSettingsService.settingsUpdates
+                    updates
                         .mapNotNull { settings ->
                             val userDto = serverRepository.currentUserDto
                             val owner = settings.owner
@@ -268,6 +319,67 @@ class HomeViewModel
             }
         }
 
+        private class HomeInputs(
+            val settings: HomePageResolvedSettings,
+            val user: UserDto,
+            val preferences: HomePagePreferences? = null,
+            val saved: SavedHome.Saved? = null,
+            val readStarted: Boolean = false,
+        )
+
+        /**
+         * Start only from an already published adult session, never the last profile in preferences.
+         * The settings listener checks the saved profile while the snapshot decodes.
+         * A switch during either wait invalidates the candidate, even a switch back to the same user.
+         */
+        private suspend fun homeInputs(trace: Long?): HomeInputs =
+            coroutineScope {
+                val epoch = serverRepository.sessionEpoch.value
+                val user = serverRepository.currentUser
+                val dtoAtStart = serverRepository.currentUserDto
+                val candidate =
+                    if (PerfFeatures.home && user != null && !isKidOrUnknown(user) && dtoAtStart != null && dtoAtStart.id == user.id &&
+                        SavedHome.permitsSnapshot(dtoAtStart.policy) && state.value.loadingState != LoadingState.Success
+                    ) {
+                        async(WholphinDispatchers.IO) {
+                            try {
+                                if (savedHome.adultSession() && serverRepository.sessionEpoch.value == epoch) {
+                                    savedHome.openingCandidate(user, epoch, trace)
+                                } else {
+                                    null
+                                }
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                Timber.w(ex, "Home snapshot unavailable")
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                PerfTrace.stage("home_wait_settings", trace)
+                val (settings, dto) = withTimeoutOrNull(SESSION_WAIT) { currentSession() } ?: throw HomeSessionTimeout()
+                if (settings.owner?.kid == true) {
+                    candidate?.cancel()
+                    return@coroutineScope HomeInputs(settings, dto)
+                }
+                // A provisional layout cannot validate a snapshot. Start its independent live rows now.
+                if (settings.awaitingLibraries || settings.owner?.epoch != epoch) candidate?.cancel()
+                // HomePagePreferences is entirely device-local. Read the current value after settings
+                // settle, without subscribing to the profile's Room flow a second time.
+                PerfTrace.stage("home_preferences_start", trace)
+                val prefs = preferences.data.first().homePagePreferences
+                PerfTrace.stage("home_preferences_ready", trace)
+                val saved =
+                    if (!settings.awaitingLibraries && settings.owner?.epoch == epoch) {
+                        candidate?.await()?.takeIf { homeSettingsService.isCurrent(settings) }
+                    } else {
+                        null
+                    }
+                HomeInputs(settings, dto, prefs, saved, readStarted = candidate != null)
+            }
+
         private suspend fun load(
             generation: Long,
             always: Boolean,
@@ -275,31 +387,43 @@ class HomeViewModel
             Timber.d("init HomeViewModel")
             val mark = networkAvailability.mark()
             val changes = HomeFreshness.mark()
+            var savedRowsJob: Job? = null
             try {
-                // Waking the Shield starts Home again before its network is back (owner 2026-10-25)
-                networkAvailability.awaitConnected()
-                // One generation: these settings, this user, its libraries and these preferences. The session first:
-                // Home's preferences are the device's (AppPreferences, not per profile), read once it's settled.
-                val (settings, userDto) =
-                    withTimeoutOrNull(SESSION_WAIT) { currentSession() } ?: throw HomeSessionTimeout()
+                val trace = PerfTrace.token()
+                val inputs = homeInputs(trace)
+                val settings = inputs.settings
+                val userDto = inputs.user
                 if (settings.owner?.kid == true) {
                     // A kid's profile never has an adult's saved Home, eg one left from before it was made a kid's
                     serverRepository.currentUser?.takeIf { it.id == userDto.id }?.let { savedHome.delete(it.serverId, it.id) }
+                    networkAvailability.awaitConnected()
                     followKidHome(generation, settings, userDto)
                     return
                 }
-                val preferences = userPreferencesService.getCurrent()
-                val prefs = preferences.appPreferences.homePagePreferences
+                val prefs = requireNotNull(inputs.preferences)
                 // Adults only: a kids Home went its own way just above, exactly as before
-                if (!always && shownIsFresh(generation, settings, prefs)) {
+                val last = if (always) null else unchangedLoad(generation, settings, prefs)
+                if (last != null && last.policy == userDto.policy &&
+                    System.nanoTime() - last.finishedNanos < FRESH_FOR.inWholeNanoseconds
+                ) {
                     Timber.i("Home was loaded moments ago and nothing has changed since: not reloading")
                     return
                 }
                 // Speed plan step 17 (2026-11): with nothing of this Home on screen yet, show it as it was last time
                 // and let the load below refresh the rows in place, as it does when Home is returned to
-                val layout = SavedHome.layoutKey(settings, prefs)
-                val painted = showSavedHome(generation, settings, userDto, layout)
-                val libraries = navDrawerService.getAllUserLibraries(userDto.id)
+                val layout =
+                    if (!settings.awaitingLibraries && (inputs.saved != null || !inputs.readStarted)) {
+                        SavedHome.layoutKey(settings, prefs, userDto.policy)
+                    } else {
+                        null
+                    }
+                val painted = layout != null && showSavedHome(generation, settings, userDto, layout, inputs, trace)
+                if (!painted) inputs.saved?.deferredRows = null
+                val trip = NavTiming.current()
+                if (painted) {
+                    NavTiming.mark("saved Home ready", of = trip)
+                    PerfTrace.stage(if (inputs.saved?.deferredRows != null) "home_cache_preview" else "home_cache_full", trace)
+                }
                 val state = state.value
 
                 // Refreshing if a load has already occurred and the rows haven't significantly changed
@@ -317,76 +441,150 @@ class HomeViewModel
                             loadingState = if (refresh) LoadingState.Success else LoadingState.Loading,
                             refreshState = LoadingState.Loading,
                             settings = settings,
-                            libraries = libraries,
+                            libraries = if (refresh) it.libraries else emptyList(),
                             homeRows =
                                 if (refresh) {
                                     it.homeRows
                                 } else {
-                                    List(settings.rows.size) {
-                                        HomeRowLoadingState.Pending(EmptyStringProvider)
-                                    }
+                                    settings.rows.map { row -> HomeRowLoadingState.Pending(row.title) }
                                 },
                         )
                     }
                 if (!started) return
 
+                // A fully refreshed screen never waits for an obsolete disk decode. A late decode can
+                // fill pending positions only while this load still owns them.
+                val preview = inputs.saved
+                if (painted && preview?.deferredRows != null) {
+                    savedRowsJob =
+                        viewModelScope.launch(WholphinDispatchers.IO) {
+                            finishSavedHome(generation, settings, userDto, layout, preview, trace)
+                        }
+                    // Release the retained file even if this job gets cancelled before its first instruction.
+                    savedRowsJob.invokeOnCompletion { synchronized(preview) { preview.deferredRows = null } }
+                }
                 val semaphore = Semaphore(4)
-                // The row requests are this load's children: cancelled with it
-                coroutineScope {
-                    val deferred =
-                        settings.rows
-                            .map { row ->
-                                async(WholphinDispatchers.IO) {
-                                    // A saved Home on screen doesn't make this a refresh for the rows' own requests
-                                    semaphore.withPermit { fetchRow(row, prefs, userDto, libraries, refresh && !painted) }
+                // A slow library lookup or lower row must not hold up rows that need neither.
+                val (completeSettings, libraries) =
+                    coroutineScope {
+                        // The local remainder is available even if the TV's network is still waking up.
+                        networkAvailability.awaitConnected()
+                        val libraryRead =
+                            async(WholphinDispatchers.IO) {
+                                try {
+                                    navDrawerService.getAllUserLibraries(userDto.id).also { list ->
+                                        update(generation, settings) { it.copy(libraries = list) }
+                                    }
+                                } catch (ex: CancellationException) {
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    if (ex.isStaleSession()) throw ex
+                                    Timber.w(ex, "Home libraries unavailable, keeping independent rows")
+                                    if (ex.isNetworkFailure() && _state.value.generation == generation) reloadWhenOnline(mark)
+                                    emptyList()
                                 }
                             }
 
-                    if (refresh) {
-                        // Replace rows as they complete
-                        val remaining = deferred.withIndex().toMutableList()
-                        while (remaining.isNotEmpty()) {
-                            val (rowIndex, rowData) =
-                                select {
-                                    // "Return" the first remaining that is completed
-                                    remaining
-                                        .forEach { (rowIndex, deferred) ->
-                                            deferred.onAwait { rowIndex to it }
-                                        }
-                                }
-                            Timber.v("Got row data index=%s", rowIndex)
-                            remaining.removeIf { it.index == rowIndex }
-                            update(generation, settings) { state ->
-                                val newRows =
-                                    state.homeRows.toMutableList().apply {
-                                        set(rowIndex, rowData)
+                        fun loadRow(
+                            index: Int,
+                            row: HomeRowConfigDisplay,
+                        ) {
+                            launch(WholphinDispatchers.IO) {
+                                val config = row.config
+                                val independent =
+                                    isWatchingRow(config) || StreamingCollections.isStreamingRow(config) ||
+                                        config is HomeRowConfig.JustWatch || config is HomeRowConfig.RecentlyAddedCombined
+                                val list = if (independent) emptyList() else libraryRead.await()
+                                val result =
+                                    semaphore.withPermit {
+                                        fetchRow(row, prefs, userDto, list, refresh && !painted)
                                     }
-                                state.copy(
-                                    homeRows = newRows,
-                                )
+                                val usable = result is HomeRowLoadingState.Success && result.items.isNotEmpty()
+                                if (!update(generation, settings) { state ->
+                                        state.copy(
+                                            loadingState = if (usable) LoadingState.Success else state.loadingState,
+                                            homeRows = state.homeRows.toMutableList().apply { set(index, result) },
+                                        )
+                                    }
+                                ) {
+                                    return@launch
+                                }
+                                if (usable) NavTiming.mark("Home row ready", of = trip, once = true)
+                                if (result is HomeRowLoadingState.Success && result.items.isNotEmpty() &&
+                                    (config is HomeRowConfig.ContinueWatchingCombined || config is HomeRowConfig.ContinueWatching)
+                                ) {
+                                    val available = libraryRead.await()
+                                    if (available.isEmpty()) return@launch
+                                    val cards =
+                                        try {
+                                            homeSettingsService.resolveItemLibraries(result.items.filterNotNull(), userDto.id, available)
+                                        } catch (ex: CancellationException) {
+                                            throw ex
+                                        } catch (ex: Exception) {
+                                            if (ex.isStaleSession()) throw ex
+                                            Timber.w(ex, "Home labels unavailable")
+                                            return@launch
+                                        }
+                                    update(generation, settings) { state ->
+                                        if (state.homeRows.getOrNull(index) !== result) {
+                                            state
+                                        } else {
+                                            state.copy(
+                                                homeRows = state.homeRows.toMutableList().apply { set(index, result.copy(items = cards)) },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                        update(generation, settings) {
-                            it.copy(
-                                loadingState = LoadingState.Success,
-                                refreshState = LoadingState.Success,
-                            )
-                        }
-                    } else {
-                        val rows = deferred.awaitAll()
-                        Timber.v("Got all rows")
-                        update(generation, settings) {
-                            it.copy(
-                                loadingState = LoadingState.Success,
-                                refreshState = LoadingState.Success,
-                                homeRows = rows,
-                            )
-                        }
+                        settings.rows.forEachIndexed(::loadRow)
+                        val complete =
+                            if (settings.awaitingLibraries) {
+                                // The first rows are already live. A slow views query must still be able to complete
+                                // this page after the initial settings deadline. A profile change cancels this load.
+                                val full = currentSession(includeOpening = false).first
+                                // Never splice an answer from another profile, epoch or layout onto these live rows.
+                                if (full.owner != settings.owner || full.rows.take(settings.rows.size) != settings.rows) {
+                                    throw HomeSessionTimeout()
+                                }
+                                val rest = full.rows.drop(settings.rows.size)
+                                if (update(generation, full) { current ->
+                                        current.copy(
+                                            settings = full,
+                                            homeRows = current.homeRows + rest.map { HomeRowLoadingState.Pending(it.title) },
+                                        )
+                                    }
+                                ) {
+                                    rest.forEachIndexed { index, row -> loadRow(settings.rows.size + index, row) }
+                                }
+                                full
+                            } else {
+                                settings
+                            }
+                        complete to libraryRead.await()
                     }
-                }
+                val finished =
+                    update(generation, completeSettings) { state ->
+                        val failure = state.homeRows.filterIsInstance<HomeRowLoadingState.Error>().firstOrNull()
+                        val empty = state.homeRows.none { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
+                        state.copy(
+                            loadingState =
+                                if (empty &&
+                                    failure != null
+                                ) {
+                                    LoadingState.Error(failure.message, failure.exception)
+                                } else {
+                                    LoadingState.Success
+                                },
+                            refreshState = LoadingState.Success,
+                        )
+                    }
+                if (!finished) return
+                NavTiming.mark("Home refresh complete", of = trip)
                 Timber.d("Home page load complete")
-                loaded = Loaded(generation, settings, prefs, changes, System.nanoTime())
-                saveHome(generation, settings, userDto, layout, libraries)
+                loaded = Loaded(generation, completeSettings, prefs, userDto.policy, changes, System.nanoTime())
+                val completeLayout = layout ?: SavedHome.layoutKey(completeSettings, prefs, userDto.policy)
+                saveHome(generation, completeSettings, userDto, completeLayout, libraries)
                 prefetchStreamingCollections(userDto.id)
             } catch (ex: CancellationException) {
                 throw ex
@@ -409,6 +607,8 @@ class HomeViewModel
                     }
                 }
                 if (state.value.generation == generation && ex.isNetworkFailure()) reloadWhenOnline(mark)
+            } finally {
+                savedRowsJob?.cancel()
             }
         }
 
@@ -422,14 +622,21 @@ class HomeViewModel
             settings: HomePageResolvedSettings,
             userDto: UserDto,
             layout: String,
+            inputs: HomeInputs,
+            trace: Long?,
         ): Boolean {
             val shown = state.value
             if (shown.loadingState == LoadingState.Success && shown.settings == settings) return false
             return try {
                 val user = serverRepository.currentUser?.takeIf { it.id == userDto.id } ?: return false
-                if (!savedHome.adultSession()) return false
-                val saved = savedHome.read(user, layout)?.takeIf { it.rows.size == settings.rows.size } ?: return false
-                val rows = saved.rows.map { it.toRow() }
+                if (!SavedHome.permitsSnapshot(userDto.policy) || serverRepository.currentUserDto?.policy != userDto.policy) return false
+                if (isKidOrUnknown(user) || !savedHome.adultSession() || !homeSettingsService.isCurrent(settings)) return false
+                // Restoration can publish the verified profile after the speculative read window.
+                // Read once in that case. A rejected candidate must never be retried for a new session.
+                val saved = (if (inputs.readStarted) inputs.saved else savedHome.read(user, layout)) ?: return false
+                val rows = savedHome.matchingRows(saved, user, layout, settings.rows.size) ?: return false
+                PerfTrace.stage("home_saved_rows_built", trace)
+                if (!savedHome.isCurrentCopy(saved) || serverRepository.currentUserDto?.policy != userDto.policy) return false
                 update(generation, settings) {
                     it.copy(
                         loadingState = LoadingState.Success,
@@ -447,7 +654,55 @@ class HomeViewModel
             }
         }
 
-        /** Speed plan step 17: keep the Home just loaded for next time, if it is an adult's and every row loaded */
+        /** Keep the focused row and every live result, including live errors and empty rows. */
+        private suspend fun finishSavedHome(
+            generation: Long,
+            settings: HomePageResolvedSettings,
+            userDto: UserDto,
+            layout: String,
+            preview: SavedHome.Saved,
+            trace: Long?,
+        ) {
+            try {
+                val user = serverRepository.currentUser?.takeIf { it.id == userDto.id } ?: return
+
+                fun current() =
+                    homeSettingsService.isCurrent(settings) && state.value.generation == generation &&
+                        serverRepository.currentUser == user &&
+                        serverRepository.currentUserDto?.let { it.id == user.id && it.policy == userDto.policy } == true &&
+                        savedHome.isCurrentCopy(preview)
+
+                fun needed() = current() && state.value.homeRows.any { it is HomeRowLoadingState.Pending }
+                if (isKidOrUnknown(user) || !SavedHome.permitsSnapshot(userDto.policy) || !needed() ||
+                    !savedHome.adultSession() || !needed()
+                ) {
+                    return
+                }
+                val rows = savedHome.remainingRows(preview, user, layout, settings.rows.size) ?: return
+                currentCoroutineContext().ensureActive()
+                if (!needed() || !savedHome.adultSession() || !needed()) return
+                update(generation, settings) { shown ->
+                    if (shown.settings != settings || shown.homeRows.size != rows.size) return@update shown
+                    shown.copy(
+                        homeRows =
+                            shown.homeRows.mapIndexed { index, row ->
+                                if (row is HomeRowLoadingState.Pending) rows[index] else row
+                            },
+                    )
+                }
+                PerfTrace.stage("home_cache_remaining", trace)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Home snapshot remainder unavailable")
+            }
+        }
+
+        /** A posted bind or a replay of [shown] may run after invalidation but before the next rendered state. */
+        internal fun canShow(state: HomeState): Boolean =
+            state.generation == this.state.value.generation && homeSettingsService.isCurrent(state.settings)
+
+        /** Save completed rows after the adult Home refresh settles. */
         private suspend fun saveHome(
             generation: Long,
             settings: HomePageResolvedSettings,
@@ -463,8 +718,19 @@ class HomeViewModel
                     return
                 }
                 val user = serverRepository.currentUser?.takeIf { it.id == userDto.id } ?: return
-                if (!savedHome.adultSession()) return
-                val rows = savedHome.rowsToSave(shown.homeRows)?.takeIf { it.size == settings.rows.size } ?: return
+                if (isKidOrUnknown(user) || !SavedHome.permitsSnapshot(userDto.policy) ||
+                    serverRepository.currentUserDto?.policy != userDto.policy || !savedHome.adultSession()
+                ) {
+                    return
+                }
+                val owner = settings.owner
+                val policy = userDto.policy
+                if (PerfFeatures.search && owner != null && !owner.kid && owner.userId == user.id && policy != null) {
+                    viewModelScope.launchIO {
+                        searchIndex.get().prepare(SearchProfile(owner.epoch, user.serverId, user.id), policy)
+                    }
+                }
+                val rows = savedHome.readyRows(shown.homeRows)?.takeIf { it.size == settings.rows.size } ?: return
                 savedHome.write(
                     SavedHome.Saved(
                         serverId = user.serverId.toString(),
@@ -478,7 +744,9 @@ class HomeViewModel
                 ) {
                     // Still this session's Home, and still this profile
                     state.value.generation == generation && homeSettingsService.isCurrent(settings) &&
-                        serverRepository.currentUser?.let { it.id == user.id && it.rowId == user.rowId } == true
+                        serverRepository.currentUserDto?.policy == userDto.policy &&
+                        serverRepository.currentUser?.let { it.serverId == user.serverId && it.id == user.id && it.rowId == user.rowId } ==
+                        true
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -504,6 +772,7 @@ class HomeViewModel
                     libraries = libraries,
                     limit = prefs.maxItemsPerRow,
                     isRefresh = refresh,
+                    deferLabels = true,
                 )
             } catch (ex: CancellationException) {
                 throw ex
@@ -745,8 +1014,63 @@ class HomeViewModel
             }
         }
 
+        /** Navigate on OK. Return true if this click also started the page's saved-list check. */
+        internal fun openCollection(
+            shown: HomeState,
+            destination: Destination.MediaItem,
+        ): Boolean {
+            // AppShell collects the stack on Dispatchers.Main. The click starts its navigation trace
+            // synchronously, before that posted transaction creates the collection view model.
+            navigationManager.navigateTo(destination)
+            if (!PerfFeatures.streaming || BuildConfig.FLAVOR != "weaselfin") return false
+            val tile = destination.openingCard ?: return false
+            val owner = shown.settings.owner ?: return false
+            if (owner.kid || destination.itemId != tile.id || !StreamingCollections.isStreamingCollection(tile.data) ||
+                !canShow(shown) || serverRepository.sessionEpoch.value != owner.epoch
+            ) {
+                return false
+            }
+            val user = serverRepository.currentUser ?: return false
+            val dto = serverRepository.currentUserDto ?: return false
+            if (user.id != owner.userId || dto.id != user.id || isKidOrUnknown(user) ||
+                user.maxParentalRating != null || user.accessToken.isNullOrBlank() || !SavedHome.permitsSnapshot(dto.policy) ||
+                navigationManager.backStackFlow.value.lastOrNull() !== destination
+            ) {
+                return false
+            }
+
+            // The page takes its own handle on this same check. Only a deliberate open can
+            // start it. Closing this handle on Back cannot cancel the page's own consumer.
+            PerfTrace.stage("streaming_tile_clicked")
+            val check = quickListService.opening(owner.userId, tile.id)
+            viewModelScope
+                .launch {
+                    withTimeoutOrNull(StreamingQuickListService.OPEN_COUNT_FOR) {
+                        combine(navigationManager.backStackFlow, serverRepository.sessionEpoch) { stack, epoch ->
+                            epoch != owner.epoch || stack.lastOrNull() !== destination
+                        }.first { it }
+                    }
+                }.invokeOnCompletion { check.close() }
+            return true
+        }
+
+        internal fun prepareService(
+            shown: HomeState,
+            item: BaseItem,
+        ) {
+            if (PerfFeatures.benchmark && PerfTrace.controlServiceCache) return
+            val owner = shown.settings.owner ?: return
+            if (owner.kid || shown.refreshState != LoadingState.Success || !canShow(shown) ||
+                !StreamingCollections.isStreamingCollection(item.data)
+            ) {
+                return
+            }
+            quickListService.prepareFocused(serverRepository, owner, item.id)
+        }
+
         /** Save each streaming collection's titles in the background so opening one is instant. */
         private fun prefetchStreamingCollections(userId: UUID) {
+            if (PerfFeatures.benchmark && PerfTrace.controlServiceCache) return
             val current = state.value
             val index = current.settings.rows.indexOfFirst { StreamingCollections.isStreamingRow(it.config) }
             val row = current.homeRows.getOrNull(index) as? HomeRowLoadingState.Success ?: return

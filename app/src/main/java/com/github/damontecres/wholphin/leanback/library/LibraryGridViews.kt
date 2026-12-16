@@ -52,6 +52,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.GridScrollMode
 import com.github.damontecres.wholphin.leanback.widget.card.WatchedIconView
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
+import com.github.damontecres.wholphin.leanback.widget.card.extendedBy
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.AppListItem
 import com.github.damontecres.wholphin.leanback.widget.control.ListLeading
@@ -173,7 +174,8 @@ class LibraryGridView(
 
     /**
      * Show [items] with [viewOptions]; [initialPosition] is the card focused first. Calling again with a new list
-     * instance (filter, sort) keeps the focused position where possible; the same list only rebinds.
+     * instance (filter, sort) keeps the focused position where possible; the same list only rebinds. [partial]: only the
+     * start of the list, its rest still loading ([CardGridView.setCards]).
      */
     fun setItems(
         owner: LifecycleOwner,
@@ -185,6 +187,7 @@ class LibraryGridView(
         callbacks: LibraryGridCallbacks,
         showLogo: Boolean,
         toggles: Set<DisplayToggle>,
+        partial: Boolean = false,
     ) {
         val optionsChanged = viewOptions != options
         options = viewOptions
@@ -220,6 +223,7 @@ class LibraryGridView(
                     scrollMode = if (viewOptions.showDetails) GridScrollMode.Top(spacing) else GridScrollMode.Pivot,
                 ),
             pageStyle = look.pageStyle,
+            partial = partial,
         )
         if (AppTheme.isNeon && viewOptions.showDetails) {
             // The details header used ScrollToTopBringIntoViewSpec on every theme: the focused row's top `spacing`
@@ -321,6 +325,7 @@ class LibraryListView(
     private var topAnimator: ValueAnimator? = null
     private var owner: LifecycleOwner? = null
     private var letterJob: Job? = null
+    private var partial = false
 
     init {
         list.clipToOwnHeight()
@@ -361,6 +366,10 @@ class LibraryListView(
         applyTop(animate = false)
     }
 
+    /**
+     * [partial]: only the start of the list, its rest still loading. The letter bar keeps its place but is hidden (a
+     * letter may start past the end), and the next list that starts with the same objects only adds its new rows.
+     */
     fun setItems(
         owner: LifecycleOwner,
         items: List<BaseItem?>,
@@ -370,10 +379,13 @@ class LibraryListView(
         accent: Int,
         initialPosition: Int,
         callbacks: LibraryGridCallbacks,
+        partial: Boolean = false,
     ) {
         this.owner = owner
         this.callbacks = callbacks
         val newList = items !== this.items
+        val appended = newList && this.partial && this.items.extendedBy(items)
+        this.partial = partial
         if (newList && this.items.isEmpty()) position = initialPosition.coerceIn(0, max(items.size - 1, 0))
         this.items = items
         this.collectionType = collectionType
@@ -381,12 +393,19 @@ class LibraryListView(
         options = viewOptions
         list.setItemSpacing(context.dp(viewOptions.spacing))
         alphabet.setAccent(accent)
-        alphabet.visibility = if (sortByName && items.isNotEmpty()) VISIBLE else GONE
+        alphabet.visibility =
+            when {
+                !sortByName || items.isEmpty() -> GONE
+                partial -> INVISIBLE
+                else -> VISIBLE
+            }
         detailsFrame.visibility = if (viewOptions.showDetails) VISIBLE else GONE
-        if (newList || optionsChanged) {
+        if (optionsChanged || (newList && !appended)) {
             adapter.reset()
             if (position >= items.size) position = max(items.size - 1, 0)
             list.selectedPosition = position
+        } else if (appended) {
+            adapter.append()
         }
         changesJob?.cancel()
         changesJob =
@@ -515,6 +534,13 @@ class LibraryListView(
         fun reset() {
             count = items.size
             notifyDataSetChanged()
+        }
+
+        /** Rows after the shown ones: the rest of a partial list */
+        fun append() {
+            val start = count
+            count = items.size
+            if (count > start) notifyItemRangeInserted(start, count - start)
         }
 
         /** The pager loaded a page: rebind in place (or everything when its size changed) */

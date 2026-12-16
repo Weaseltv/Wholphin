@@ -14,6 +14,7 @@ import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
+import com.github.damontecres.wholphin.ui.detail.loadedLetterPosition
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.GetGenresRequestHandler
@@ -32,7 +33,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -149,20 +149,7 @@ class GenreViewModel
             }
         }
 
-        suspend fun positionOfLetter(letter: Char): Int =
-            withContext(WholphinDispatchers.IO) {
-                GetGenresRequestHandler.countMatching(
-                    api = api,
-                    request =
-                        GetGenresRequest(
-                            parentId = itemId,
-                            nameLessThan = letter.toString(),
-                            limit = 0,
-                            enableTotalRecordCount = true,
-                            includeItemTypes = includeItemTypes,
-                        ),
-                )
-            }
+        fun positionOfLetter(letter: Char): Int = state.value.genres.loadedLetterPosition(letter)
     }
 
 data class GenreGridState(

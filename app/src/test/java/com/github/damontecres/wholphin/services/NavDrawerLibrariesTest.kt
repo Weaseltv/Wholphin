@@ -20,6 +20,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.userViewsApi
@@ -61,12 +62,15 @@ class NavDrawerLibrariesTest {
                 every { api.userViewsApi } returns viewsApi
                 coEvery { viewsApi.getUserViews(userId = user.id) } returns successQueryResult(views)
                 val repository = mockk<ServerRepository>()
-                every { repository.currentUserFlow } returns MutableStateFlow(null)
-                every { repository.currentUserDtoFlow } returns MutableStateFlow(null)
+                val dto = UserDto(id = user.id, hasPassword = false, hasConfiguredPassword = false, hasConfiguredEasyPassword = false)
+                val active = MutableSharedFlow<Boolean>(replay = 1)
+                every { repository.currentUserFlow } returns MutableStateFlow(user)
+                every { repository.currentUserDtoFlow } returns MutableStateFlow(dto)
+                every { repository.sessionEpoch } returns MutableStateFlow(1L)
                 val preferences = mockk<ServerPreferencesDao>()
                 coEvery { preferences.getNavDrawerPinnedItems(user) } returns emptyList()
                 val seerr = mockk<SeerrServerRepository>()
-                every { seerr.active } returns MutableStateFlow(true)
+                every { seerr.active } returns active
                 val management = mockk<MediaManagementService>()
                 every { management.deletedItemFlow } returns MutableSharedFlow()
                 val context = mockk<Context>(relaxed = true)
@@ -77,11 +81,8 @@ class NavDrawerLibrariesTest {
                     NavDrawerService(context, backgroundScope, api, repository, preferences, seerr, management)
                 val libraries = service.getAllUserLibraries(user.id)
                 assertEquals(views.map { it.name }, libraries.map { it.name })
-                service.updateNavDrawer(
-                    user,
-                    UserDto(id = user.id, hasPassword = false, hasConfiguredPassword = false, hasConfiguredEasyPassword = false),
-                    true,
-                )
+                active.emit(true)
+                runCurrent()
                 val menu = service.state.value.items
                 assertEquals(listOf("a_favorites", "a_discover"), menu.take(2).map { it.id })
                 assertEquals(
@@ -94,7 +95,18 @@ class NavDrawerLibrariesTest {
                     Destination.MediaItem(views.first().id, BaseItemKind.COLLECTION_FOLDER, CollectionType.BOXSETS),
                     collections.destination,
                 )
+                coVerify(exactly = 1) { viewsApi.getUserViews(userId = user.id) }
+                active.emit(false)
+                runCurrent()
+                assertEquals(menu.filterNot { it.id == "a_discover" }, service.state.value.items)
+                active.emit(false)
+                runCurrent()
+                coVerify(exactly = 2) { preferences.getNavDrawerPinnedItems(user) }
+                // A deliberate menu refresh still reloads the libraries while Requests stays inactive.
+                service.refresh()
+                runCurrent()
                 coVerify(exactly = 2) { viewsApi.getUserViews(userId = user.id) }
+                coVerify(exactly = 3) { preferences.getNavDrawerPinnedItems(user) }
             } finally {
                 WholphinDispatchers.reset()
             }

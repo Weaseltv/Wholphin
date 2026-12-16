@@ -5,10 +5,12 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.doOnPreDraw
 import androidx.datastore.core.DataStore
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentFactory
@@ -20,6 +22,8 @@ import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.kids.KidSessionGateImpl
 import com.github.damontecres.wholphin.kids.ProfileChooserLock
+import com.github.damontecres.wholphin.leanback.home.HomeFragment
+import com.github.damontecres.wholphin.leanback.setup.UserListFragment
 import com.github.damontecres.wholphin.leanback.shell.AppShell
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.shell.InjectedLongPress
@@ -27,6 +31,7 @@ import com.github.damontecres.wholphin.leanback.shell.NavHost
 import com.github.damontecres.wholphin.leanback.shell.NavHostState
 import com.github.damontecres.wholphin.leanback.shell.OrphanPageFragment
 import com.github.damontecres.wholphin.leanback.shell.ScreenHost
+import com.github.damontecres.wholphin.leanback.widget.card.CardFrameView
 import com.github.damontecres.wholphin.leanback.widget.card.HeldKeys
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.PlayerBackend
@@ -34,16 +39,19 @@ import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.AppUpgradeHandler
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.DatePlayedInvalidationService
-import com.github.damontecres.wholphin.services.DeviceProfileService
 import com.github.damontecres.wholphin.services.HomeSettingsService
 import com.github.damontecres.wholphin.services.IntentResult
 import com.github.damontecres.wholphin.services.IntentService
 import com.github.damontecres.wholphin.services.KeepScreenOnService
 import com.github.damontecres.wholphin.services.LatestNextUpSchedulerService
 import com.github.damontecres.wholphin.services.NavDrawerService
+import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.PlaybackLifecycleObserver
 import com.github.damontecres.wholphin.services.RefreshRateService
+import com.github.damontecres.wholphin.services.SavedHome
 import com.github.damontecres.wholphin.services.ServerEventListener
 import com.github.damontecres.wholphin.services.SetupDestination
 import com.github.damontecres.wholphin.services.SetupNavigationManager
@@ -68,6 +76,7 @@ import com.github.damontecres.wholphin.util.requestSerializersModule
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -177,11 +186,13 @@ class MainActivity :
     private var signInAutomatically = true
     private var playerBackend: PlayerBackend? = null
 
-    private val json =
+    // Cold launches have no stack to decode. Build the SDK serializers only for state save/restore.
+    private val json by lazy(LazyThreadSafetyMode.NONE) {
         Json {
             classDiscriminator = "_type"
             serializersModule = requestSerializersModule
         }
+    }
 
     private val fragmentFactory = ShellFragmentFactory()
     private lateinit var shell: AppShell
@@ -190,18 +201,28 @@ class MainActivity :
     private val preferencesState = MutableStateFlow(lastPreferences)
     override val userPreferences: StateFlow<UserPreferences?> = preferencesState.asStateFlow()
 
+    private var stopFrameMetrics: (() -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (BuildConfig.BUILD_TYPE == "alpha" && intent.getBooleanExtra("weaselplex.measure", false)) {
+            intent.removeExtra("weaselplex.measure")
+            PerfTrace.startAlpha()
+        }
+        (application as? WholphinApplication)?.prepareLocalStores()
         // Pages a recreated activity restores keep their destinations through NavHostState; after the process was
         // killed those are gone, so stand-ins are restored instead and the shell builds the pages again
         val savedKeys = savedInstanceState?.getStringArrayList(KEY_PAGE_KEYS)
         fragmentFactory.dropPages = savedInstanceState != null && (savedKeys == null || savedKeys.any { !NavHostState.has(it) })
         supportFragmentManager.fragmentFactory = fragmentFactory
         super.onCreate(savedInstanceState)
+        PerfTrace.stage("activity_injected")
+        stopFrameMetrics = PerfTrace.watch(window)
         fragmentFactory.dropPages = false
         instance = this
         Timber.i("MainActivity.onCreate: savedInstanceState is null=${savedInstanceState == null}")
         lifecycle.addObserver(playbackLifecycleObserver)
-        whatsNewService.check()
+        // Home observes the result and applies the normal profile and popup rules.
+        lifecycleScope.launchIO { whatsNewService.check() }
 
         val backStackStr = savedInstanceState?.getString(KEY_BACK_STACK)
         val restoredBackStack =
@@ -272,7 +293,8 @@ class MainActivity :
             }
         }
 
-        viewModel.appStart(intent)
+        PerfTrace.stage("activity_start_restore")
+        val startup = viewModel.appStart(intent)
 
         AppShell.dropRestoredSetup(this)
         shell =
@@ -304,6 +326,57 @@ class MainActivity :
         setContentView(shell.root)
         onBackPressedDispatcher.addCallback(this, shell.backCallback)
         shell.start()
+        PerfTrace.stage("shell_started")
+        traceAlphaEntry(startup)
+    }
+
+    /** Retained pages have already fired their per-view markers. Observe this entry independently. */
+    private fun traceAlphaEntry(startup: Job) {
+        if (BuildConfig.BUILD_TYPE != "alpha") return
+        val trace = PerfTrace.token() ?: return
+        val root = window.decorView
+        root.postOnAnimation { PerfTrace.stage("alpha_frame_callback", trace) }
+        root.doOnPreDraw { PerfTrace.stage("alpha_first_draw", trace) }
+        lifecycleScope.launch {
+            startup.join()
+            if (startup.isCancelled || PerfTrace.token() != trace) return@launch
+            val setup = setupNavigationManager.backStack.lastOrNull()
+            val chooser = setup is SetupDestination.UserList
+            val home = setup is SetupDestination.AppContent && navigationManager.backStack.lastOrNull() is Destination.Home
+            PerfTrace.stage(
+                when {
+                    chooser -> "alpha_target_chooser"
+                    home -> "alpha_target_home"
+                    else -> "alpha_target_other"
+                },
+                trace,
+            )
+            if (!chooser && !home) return@launch
+            root.viewTreeObserver.addOnPreDrawListener(
+                object : ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        if (PerfTrace.token() == trace && setupNavigationManager.backStack.lastOrNull() === setup) {
+                            val focused = currentFocus ?: return true
+                            if (!hasWindowFocus() || !focused.isShown || !focused.isEnabled || !focused.isClickable ||
+                                !focused.isLaidOut || (home && focused !is CardFrameView)
+                            ) {
+                                return true
+                            }
+                            val attached =
+                                supportFragmentManager.fragments.any {
+                                    (if (home) it is HomeFragment else it is UserListFragment) &&
+                                        it.isVisible && it.view?.findFocus() === focused
+                                }
+                            if (!attached) return true
+                            PerfTrace.stage(if (home) "alpha_home_card_focused" else "alpha_chooser_focused", trace)
+                        }
+                        root.viewTreeObserver.removeOnPreDrawListener(this)
+                        return true
+                    }
+                },
+            )
+            root.postInvalidateOnAnimation()
+        }
     }
 
     /**
@@ -335,6 +408,7 @@ class MainActivity :
     private val injectedLongPress = InjectedLongPress()
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) NavTiming.remoteAction()
         // Lists scroll steadily while an arrow key is held
         HeldKeys.onKeyEvent(event)
         // The coach-mark tour takes the remote while it runs, so nothing moves underneath it
@@ -353,6 +427,7 @@ class MainActivity :
 
     override fun onResume() {
         super.onResume()
+        if (BuildConfig.BUILD_TYPE == "alpha") PerfTrace.stage("alpha_resumed")
         Timber.d("onResume")
         profileChooserLock.onActivityResumed()
         viewModel.appResume()
@@ -375,6 +450,11 @@ class MainActivity :
     }
 
     override fun onStop() {
+        if (BuildConfig.BUILD_TYPE == "alpha") {
+            stopFrameMetrics?.invoke()
+            stopFrameMetrics = null
+            PerfTrace.stopAlpha()
+        }
         super.onStop()
         Timber.d("onStop")
         profileChooserLock.onActivityStopped(externalPlayer = playExternalViewModel.launched.value)
@@ -389,6 +469,7 @@ class MainActivity :
 
     override fun onStart() {
         super.onStart()
+        if (BuildConfig.BUILD_TYPE == "alpha") PerfTrace.stage("alpha_started")
         Timber.d("onStart")
         profileChooserLock.onActivityStarted()
         startPeriodicUpdateCheck()
@@ -429,6 +510,7 @@ class MainActivity :
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        if (::shell.isInitialized) shell.discardLibrary()
         super.onSaveInstanceState(outState)
         Timber.d("onSaveInstanceState")
         try {
@@ -451,7 +533,15 @@ class MainActivity :
         Timber.d("onRestoreInstanceState")
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::shell.isInitialized) shell.discardLibrary()
+    }
+
     override fun onDestroy() {
+        if (::shell.isInitialized) shell.discardLibrary()
+        stopFrameMetrics?.invoke()
+        stopFrameMetrics = null
         super.onDestroy()
         Timber.d("onDestroy")
     }
@@ -464,8 +554,15 @@ class MainActivity :
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         Timber.v("onNewIntent")
+        val measure = BuildConfig.BUILD_TYPE == "alpha" && intent.getBooleanExtra("weaselplex.measure", false)
+        if (measure) {
+            intent.removeExtra("weaselplex.measure")
+            PerfTrace.startAlpha(returning = true)
+            if (stopFrameMetrics == null) stopFrameMetrics = PerfTrace.watch(window)
+        }
         setIntent(intent)
-        viewModel.appStart(intent)
+        val startup = viewModel.appStart(intent)
+        if (measure) traceAlphaEntry(startup)
     }
 
     fun changeDisplayMode(modeId: Int) {
@@ -524,7 +621,7 @@ class MainActivityViewModel
         val serverRepository: ServerRepository,
         private val setupNavigationManager: SetupNavigationManager,
         private val navigationManager: NavigationManager,
-        private val deviceProfileService: DeviceProfileService,
+        private val savedHome: SavedHome,
         private val backdropService: BackdropService,
         private val appUpgradeHandler: AppUpgradeHandler,
         private val intentService: IntentService,
@@ -541,8 +638,8 @@ class MainActivityViewModel
             intent: Intent?,
             fromBackground: Boolean = false,
             exemptReturn: Boolean = false,
-        ) {
-            viewModelScope.launchDefault {
+        ): Job {
+            return viewModelScope.launchDefault {
                 mutex.withLock {
                     if (BuildConfig.KID_PROFILES_ENABLED) {
                         try {
@@ -679,10 +776,6 @@ class MainActivityViewModel
                     }
                 }
             }
-            viewModelScope.launchDefault {
-                // Create the mediaCodecCapabilitiesTest if needed
-                deviceProfileService.mediaCodecCapabilitiesTest.supportsAVC()
-            }
         }
 
         /**
@@ -695,6 +788,8 @@ class MainActivityViewModel
             exemptReturn: Boolean,
         ) {
             val prefs = preferences.data.firstOrNull() ?: AppPreferences.getDefaultInstance()
+            val startupTrace = PerfTrace.token()
+            PerfTrace.stage("session_preferences", startupTrace)
             val current = serverRepository.current.value
             // A deep link's own server first; after the chooser cleared the saved ids and the process died, the
             // pinned (or only) server, so the profile count, and with it the chooser-first rule, still applies
@@ -707,6 +802,7 @@ class MainActivityViewModel
                     ?: profileChooserLock.lastProfile?.server?.id
                     ?: profileChooserLock.fallbackServerId()
             val multiProfile = profileChooserLock.appliesTo(serverId)
+            PerfTrace.stage("session_chooser_checked", startupTrace)
 
             if (intent != null && !intentService.isNormalLaunch(intent)) {
                 if (multiProfile) {
@@ -746,8 +842,22 @@ class MainActivityViewModel
             if (prefs.signInAutomatically && !profileProtected) {
                 val lastServerId = prefs.currentServerId?.toUUIDOrNull() ?: current?.server?.id
                 val lastUserId = prefs.currentUserId?.toUUIDOrNull() ?: current?.user?.id
+                val trace = PerfTrace.token()
+                if (lastServerId != null && lastUserId != null) {
+                    PerfTrace.stage("auto_restore_start", trace)
+                    if (current == null && PerfFeatures.home) {
+                        // Only class initialization can overlap the gate. No account, file or content is involved.
+                        viewModelScope.launchDefault {
+                            PerfTrace.stage("home_serializers_start", trace)
+                            savedHome.prepareSerializers()
+                            PerfTrace.stage("home_serializers_ready", trace)
+                        }
+                    }
+                }
                 val restored = kidSessionGate.restoreGated(lastServerId, lastUserId)
                 if (restored != null) {
+                    PerfTrace.stage("auto_restore_verified", trace)
+                    if (current == null) savedHome.prepare(viewModelScope, serverRepository, restored.user)
                     setupNavigationManager.navigateTo(SetupDestination.AppContent(restored))
                 } else if (lastServerId != null && lastUserId != null) {
                     // Protected, gated or missing: the chooser decides (PIN, parent unlock)
@@ -819,11 +929,17 @@ class MainActivityViewModel
         }
 
         fun appResume() {
+            // A cold restore validates its own profile. Only refresh a session that was already active on resume.
+            val epoch = serverRepository.sessionEpoch.value
+            if (serverRepository.current.value == null) return
             viewModelScope.launchDefault {
                 mutex.withLock {
+                    if (serverRepository.sessionEpoch.value != epoch || serverRepository.current.value == null) return@withLock
                     try {
                         Timber.v("Updating userDto")
                         serverRepository.updateUserDto()
+                    } catch (ex: CancellationException) {
+                        throw ex
                     } catch (ex: Exception) {
                         Timber.w(ex, "Error during appResume")
                     }

@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
+import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.data.model.JustWatchHomeList
 import com.github.damontecres.wholphin.leanback.shell.CoachMarkTargets
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
@@ -25,12 +26,16 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
 import com.github.damontecres.wholphin.leanback.widget.card.CardViewPool
+import com.github.damontecres.wholphin.leanback.widget.card.PendingPosterRowView
 import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.ViewMoreSpec
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
 import com.github.damontecres.wholphin.leanback.widget.card.isPlayKeyUp
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.CircularProgressView
+import com.github.damontecres.wholphin.services.HomeRowConfigDisplay
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.coachmark.CoachMarkIds
 import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.data.RowColumn
@@ -70,11 +75,16 @@ interface HomeRowsCallbacks {
     /** Every focused card (the page's `position`) */
     fun onFocusPosition(position: RowColumn) {}
 
+    /** A real streaming service card kept focus through the D-pad delay. */
+    fun onServiceDwell(item: BaseItem) {}
+
     /** The focused card's item, for the backdrop */
     fun onUpdateBackdrop(item: BaseItem) {}
 
     /** Take focus on [view] for content that arrived later (`DestinationFragment.requestInitialFocus`) */
     fun requestInitialFocus(view: View): Boolean = view.requestFocus()
+
+    fun requestResetFocus(view: View): Boolean = view.requestFocus()
 }
 
 /**
@@ -118,7 +128,7 @@ class HomeRowReorder(
 
 /**
  * `HomePageContent` without Compose: the focused item's header ([HomeRowsHeader], scaled to fit) over a Leanback list
- * of Home rows (titled card rows; focusable "Loading…", error or "No results" rows), with a spinner at the top right
+ * of Home rows (titled card rows, pending poster strips, errors or "No results"), with a spinner at the top right
  * while the rows refresh. Used by Home; reusable by any page that showed `HomePageContent` (Recommended tabs,
  * collection rows, the Home settings preview).
  *
@@ -205,7 +215,12 @@ class HomeRowsView(
 
     private var rows: List<HomeRowLoadingState> = emptyList()
     private var rowKeys: List<String>? = null
+    private var settings: List<HomeRowConfigDisplay> = emptyList()
+    private var firstContent = -1
     private var firstFocused = false
+    private val trace = PerfTrace.token()
+    private var firstBound = false
+    private var firstCardFocused = false
     private var shownItem: BaseItem? = null
     private var headerBound = false
     private val kidRowFocus = KidRowFocus()
@@ -259,6 +274,7 @@ class HomeRowsView(
             val pending = pendingFocus
             if (pending != null && pending.first == laidOut && view.hasFocusable()) {
                 pendingFocus = null
+                // A deferred request must re-check page and drawer focus after layout.
                 takeFocus(view, pending.second)
             }
         }
@@ -298,11 +314,26 @@ class HomeRowsView(
         rows: List<HomeRowLoadingState>,
         keys: List<String>?,
         refreshState: LoadingState?,
+        settings: List<HomeRowConfigDisplay> = emptyList(),
     ) {
+        val oldSettings = this.settings
+        val oldFirst = firstContent
+        this.settings = settings
         val old = this.rows
         val oldKeys = rowKeys
+        val ready = refreshState == LoadingState.Success
+        if (PerfFeatures.streaming && ready && !serviceReady && hasFocus() && reorder == null) {
+            // A viewer may already be resting on this service when the live rows finish.
+            // The callback also checks the same card and position after the new rows bind.
+            val row = old.getOrNull(position.row) as? HomeRowLoadingState.Success
+            if (row != null && isStreamingRow(row.rowType)) focusedItem()?.let(::scheduleServiceDwell)
+        }
+        if (!ready) cancelServiceDwell()
+        serviceReady = ready
         this.rows = rows
         rowKeys = keys?.takeIf { it.size == rows.size }
+        // Kids wait for the actual first row in order. Reserve the space above any later arrivals.
+        firstContent = if (keyed) -1 else rows.indexOfFirst(::hasContent)
         spinner.visibility =
             if (refreshState == LoadingState.Pending || refreshState == LoadingState.Loading) VISIBLE else GONE
         DiffUtil
@@ -320,10 +351,23 @@ class HomeRowsView(
                     override fun areContentsTheSame(
                         oldItemPosition: Int,
                         newItemPosition: Int,
-                    ) = oldItemPosition == newItemPosition && old[oldItemPosition] == rows[newItemPosition]
+                    ): Boolean {
+                        if (oldItemPosition != newItemPosition || old[oldItemPosition] != rows[newItemPosition]) return false
+                        // Pending states carry only the title. A changed layout or leading slot still needs a rebind.
+                        return rows[newItemPosition].completed ||
+                            (
+                                (oldItemPosition < oldFirst) == (newItemPosition < firstContent) &&
+                                    oldSettings.getOrNull(oldItemPosition)?.config == settings.getOrNull(newItemPosition)?.config
+                            )
+                    }
                 },
                 false,
             ).dispatchUpdatesTo(adapter)
+        if (PerfFeatures.home && pendingFocus?.let { !hasContent(it.first) } == true) {
+            // Refresh beat the first layout. Do not send focus to the replacement placeholder.
+            pendingFocus = null
+            if (position.row < 0) firstFocused = false
+        }
         followKidFocus()
         leaveEmptiedRow()
         bindHeader()
@@ -338,10 +382,10 @@ class HomeRowsView(
      */
     private fun leaveEmptiedRow() {
         val row = position.row
-        val state = rows.getOrNull(row) as? HomeRowLoadingState.Success ?: return
-        if (state.items.isNotEmpty()) return
-        val target =
-            ((row + 1) until rows.size).firstOrNull { hasContent(it) } ?: (row - 1 downTo 0).firstOrNull { hasContent(it) } ?: return
+        if (row < 0 || hasContent(row)) return
+        if (!PerfFeatures.home && rows.getOrNull(row) !is HomeRowLoadingState.Success) return
+        if (keyed && rows.getOrNull(row) !is HomeRowLoadingState.Success) return
+        val target = replacementRow(rows, row) ?: return
         setPosition(RowColumn(target, 0))
         focusRow(target, force = false)
     }
@@ -375,7 +419,7 @@ class HomeRowsView(
 
     /** Focus the row the page is on (the old `onEnter`), or the first row with content */
     fun focusCurrentRow(): Boolean {
-        val target = position.row.takeIf { it >= 0 } ?: rows.indexOfFirst(::hasContent)
+        val target = position.row.takeIf { it >= 0 && (!PerfFeatures.home || hasContent(it)) } ?: rows.indexOfFirst(::hasContent)
         if (target < 0) return false
         focusRow(target, force = true)
         return true
@@ -402,7 +446,7 @@ class HomeRowsView(
      */
     private fun takeFirstFocus() {
         if (!takeFocus || firstFocused || rows.isEmpty()) return
-        if (position.row >= 0) {
+        if (position.row >= 0 && (!PerfFeatures.home || hasContent(position.row))) {
             firstFocused = true
             focusRow(position.row.coerceIn(0, rows.lastIndex), force = false)
             return
@@ -419,6 +463,7 @@ class HomeRowsView(
         index: Int,
         force: Boolean,
     ) {
+        if (PerfFeatures.home) pendingFocus = null
         grid.setSelectedPosition(index)
         // With focus in the list, Leanback moves it to the selected row itself
         if (grid.hasFocus()) return
@@ -436,7 +481,11 @@ class HomeRowsView(
         view: View,
         force: Boolean,
     ) {
-        if (force) view.requestFocus() else callbacks.requestInitialFocus(view)
+        when {
+            force && PerfFeatures.home -> callbacks.requestResetFocus(view)
+            force -> view.requestFocus()
+            else -> callbacks.requestInitialFocus(view)
+        }
     }
 
     private var pendingFocus: Pair<Int, Boolean>? = null
@@ -478,9 +527,34 @@ class HomeRowsView(
 
     private fun focusedItem(): BaseItem? = (rows.getOrNull(position.row) as? HomeRowLoadingState.Success)?.items?.getOrNull(position.column)
 
+    private var serviceReady = false
+    private var serviceDwell: Runnable? = null
+
+    private fun cancelServiceDwell() {
+        serviceDwell?.let { removeCallbacks(it) }
+        serviceDwell = null
+    }
+
+    private fun scheduleServiceDwell(item: BaseItem) {
+        val card = findFocus() ?: return
+        val at = position
+        val pending =
+            Runnable {
+                serviceDwell = null
+                if (reorder == null && hasWindowFocus() && card.isFocused && position == at && focusedItem()?.id == item.id) {
+                    callbacks.onServiceDwell(item)
+                }
+            }
+        serviceDwell = pending
+        // Give the poster and backdrop priority over a multi-megabyte disk decode.
+        postDelayed(pending, 650L)
+    }
+
     private fun bindHeader() {
         val item = focusedItem()
         val h = header ?: return
+        // A new header has no previous title to clear. Skip its text, image and overview work until a card exists.
+        if (PerfFeatures.home && !headerBound && item == null && shownItem == null) return
         if (!headerBound || item != shownItem) {
             h.bind(item)
             headerBound = true
@@ -561,6 +635,7 @@ class HomeRowsView(
     }
 
     override fun onDetachedFromWindow() {
+        cancelServiceDwell()
         CoachMarkTargets.unregister(CoachMarkIds.HOME_HEADER, headerFit)
         coachRowTarget?.let { CoachMarkTargets.unregister(CoachMarkIds.HOME_ROW, it) }
         super.onDetachedFromWindow()
@@ -672,8 +747,17 @@ class HomeRowsView(
                     }
                 }
 
-                else -> {
+                is HomeRowLoadingState.Error -> {
                     TYPE_PLACEHOLDER
+                }
+
+                // Keep the first usable card visible even if several earlier requests are still in flight.
+                else -> {
+                    when {
+                        !PerfFeatures.home -> TYPE_PLACEHOLDER
+                        position < firstContent -> TYPE_EMPTY
+                        else -> TYPE_PENDING
+                    }
                 }
             }
 
@@ -726,6 +810,7 @@ class HomeRowsView(
         val type: Int,
     ) : RecyclerView.ViewHolder(container) {
         val cardRow: CardRowView? = if (type == TYPE_CARDS) CardRowView(container.context) else null
+        private val pending = if (type == TYPE_PENDING) PendingPosterRowView(container.context) else null
         val placeholder: PlaceholderRowView? = if (type == TYPE_PLACEHOLDER) PlaceholderRowView(container.context) else null
         private var boundKey: Any? = null
 
@@ -734,6 +819,7 @@ class HomeRowsView(
             cardRow?.strip?.setRecycledViewPool(cardPool)
             cardRow?.let { container.addView(it, LayoutParams(MATCH, WRAP)) }
             placeholder?.let { container.addView(it, LayoutParams(MATCH, WRAP)) }
+            pending?.let { container.addView(it, LayoutParams(MATCH, WRAP)) }
             if (type == TYPE_EMPTY) container.layoutParams = RecyclerView.LayoutParams(MATCH, 0)
         }
 
@@ -750,19 +836,38 @@ class HomeRowsView(
                     bindCards(index, row as HomeRowLoadingState.Success, key, keyChanged, insetStart)
                 }
 
+                TYPE_PENDING -> {
+                    val config = settings.getOrNull(index)?.config
+                    val options = config?.viewOptions ?: HomeRowViewOptions()
+                    val fallback = row.title.getString(ctx)
+                    val (title, kicker) =
+                        if (splitHomeTitles && neon) homeRowHeading(ctx, config, libraries, fallback) else fallback to null
+                    pending!!.bind(
+                        title = title,
+                        kicker = kicker,
+                        accent = homeRowAccentFor(config, libraries, pageStyle.sectionAccent),
+                        pageStyle = pageStyle,
+                        options = options,
+                        insetStartPx = insetStart,
+                        insetEndPx = 0,
+                        episode = config is HomeRowConfig.NextUp,
+                        wideTile = config is HomeRowConfig.Genres || config is HomeRowConfig.Studios,
+                    )
+                    container.setPadding(0, 0, 0, if (neon) ctx.dp(options.rowGapDp) else ctx.dp(8))
+                }
+
                 TYPE_PLACEHOLDER -> {
-                    val (message, error) =
-                        when (row) {
-                            is HomeRowLoadingState.Error -> row.localizedMessage to true
-                            is HomeRowLoadingState.Success -> ctx.getString(R.string.no_results) to false
-                            else -> ctx.getString(R.string.loading) to false
-                        }
                     placeholder!!.bind(
                         title = row.title.getString(ctx),
-                        message = message,
+                        message =
+                            when (row) {
+                                is HomeRowLoadingState.Error -> row.localizedMessage
+                                is HomeRowLoadingState.Success -> ctx.getString(R.string.no_results)
+                                else -> ctx.getString(R.string.loading)
+                            },
                         accent = pageStyle.sectionAccent,
-                        isError = error,
-                        focusableRow = true,
+                        isError = row is HomeRowLoadingState.Error,
+                        focusableRow = row.completed,
                         insetStartPx = insetStart,
                         insetEndPx = 0,
                     )
@@ -814,11 +919,29 @@ class HomeRowsView(
             presenter.keyByItem = isStreamingRow(row.rowType)
             adapter.callbacks =
                 CardCallbacks(
-                    onClick = { column, item -> callbacks.onClickItem(RowColumn(bindingAdapterPosition, column), item) },
-                    onLongClick = { column, item -> callbacks.onLongClickItem(RowColumn(bindingAdapterPosition, column), item) },
-                    onFocus = { column, _ ->
+                    onClick = { column, item ->
+                        cancelServiceDwell()
+                        callbacks.onClickItem(RowColumn(bindingAdapterPosition, column), item)
+                    },
+                    onLongClick = { column, item ->
+                        cancelServiceDwell()
+                        callbacks.onLongClickItem(RowColumn(bindingAdapterPosition, column), item)
+                    },
+                    onFocus = { column, item ->
+                        if (PerfFeatures.home && item != null) {
+                            pendingFocus = null
+                            firstFocused = true
+                        }
+                        if (item != null && !firstCardFocused) {
+                            firstCardFocused = true
+                            PerfTrace.stage("home_card_focused", trace)
+                        }
                         boundKey?.let { selectedCards[it] = column }
                         setPosition(RowColumn(bindingAdapterPosition, column))
+                        cancelServiceDwell()
+                        if (PerfFeatures.streaming && serviceReady && item != null && presenter.keyByItem && reorder == null) {
+                            scheduleServiceDwell(item)
+                        }
                     },
                     onKey = { _, item, event ->
                         if (isPlayKeyUp(event) && item?.type?.playable == true) {
@@ -847,8 +970,15 @@ class HomeRowsView(
                 } else {
                     null
                 }
+            val hadCards = adapter.itemCount > 0
             cards.setCards(adapter, row.items, viewMore)
-            if (configChanged && adapter.itemCount > 0) adapter.notifyItemRangeChanged(0, adapter.itemCount)
+            if (!firstBound) {
+                firstBound = true
+                PerfTrace.stage("home_row_bound", trace)
+            }
+            if (configChanged && adapter.itemCount > 0 && (!PerfFeatures.home || hadCards)) {
+                adapter.notifyItemRangeChanged(0, adapter.itemCount)
+            }
             if (keyChanged) selectedCards[key]?.let { cards.strip.selectedPosition = it.coerceIn(0, max(adapter.itemCount - 1, 0)) }
             reorder?.takeIf { it.row == index }?.let { cards.focusCard(it.index) }
             container.setPadding(0, 0, 0, if (neon) ctx.dp(options.rowGapDp) else ctx.dp(8))
@@ -857,7 +987,7 @@ class HomeRowsView(
         fun reportSize() {
             val key = boundKey ?: return
             if (type == TYPE_EMPTY) return
-            onRowMeasured(key, container.height, cardRow?.titleView?.height)
+            onRowMeasured(key, container.height, cardRow?.titleView?.height ?: pending?.titleView?.height)
         }
 
         private fun saveSelection() {
@@ -918,5 +1048,16 @@ class HomeRowsView(
         const val TYPE_CARDS = 0
         const val TYPE_PLACEHOLDER = 1
         const val TYPE_EMPTY = 2
+        const val TYPE_PENDING = 3
     }
+}
+
+/** Next populated row first, then the previous one. No placeholders or empty rows can be selected. */
+internal fun replacementRow(
+    rows: List<HomeRowLoadingState>,
+    from: Int,
+): Int? {
+    fun populated(index: Int) = (rows[index] as? HomeRowLoadingState.Success)?.items?.isNotEmpty() == true
+    return (from + 1 until rows.size).firstOrNull(::populated)
+        ?: (minOf(from - 1, rows.lastIndex) downTo 0).firstOrNull(::populated)
 }

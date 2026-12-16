@@ -95,7 +95,7 @@ class GridCardView(
                 accent = accent,
                 progressAccent = typeAccent(item?.type),
                 typeBadge = itemTypeBadge(context, item),
-                countText = if (recentlyAddedShow) item?.ui?.episodeUnplayedCornerText else null,
+                countText = if (recentlyAddedShow) item?.episodeUnplayedCornerText else null,
                 useFallbackText = false,
                 scale = imageScale,
             ),

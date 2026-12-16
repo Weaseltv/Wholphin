@@ -19,8 +19,11 @@ import com.github.damontecres.wholphin.preferences.PlayerBackend
 import com.github.damontecres.wholphin.services.hilt.StandardOkHttpClient
 import com.github.damontecres.wholphin.ui.playback.CurrentPlayback
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -69,18 +72,33 @@ class PreloadManager
         private var seenReady = false
         private var seeking = false
 
+        @Volatile private var cleanup: Job? = null
+
+        @Synchronized
         fun initialize() {
-            // Runs before any Activity/player is created, including after a force-stop/crash.
+            // Normally started by the application on IO. The first prepare also enters here
+            // and joins cleanup if playback beats the background initialization.
             if (initialized) return
             initialized = true
-            try {
-                PreloadStore.deleteDirectory(directory, "app-start", androidx.media3.database.StandaloneDatabaseProvider(context))
-            } catch (
-                _: Exception,
-            ) {
-                lowStorage = true
-                Timber.tag("Preload").w("Cannot remove crash leftovers; pre-load disabled")
-            }
+            cleanup =
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        // prepare() joins this cleanup before creating a new directory. A TV with
+                        // no leftovers need not open Media3's SQLite provider at startup.
+                        if (directory.exists()) {
+                            PreloadStore.deleteDirectory(
+                                directory,
+                                "app-start",
+                                androidx.media3.database.StandaloneDatabaseProvider(context),
+                            )
+                        }
+                    } catch (
+                        _: Exception,
+                    ) {
+                        lowStorage = true
+                        Timber.tag("Preload").w("Cannot remove crash leftovers; pre-load disabled")
+                    }
+                }
             val receiver =
                 object : BroadcastReceiver() {
                     override fun onReceive(
@@ -262,6 +280,8 @@ class PreloadManager
         ) = withContext(Dispatchers.IO) {
             mutex.withLock {
                 if (owner != null && playbackOwner !== owner) return@withLock
+                initialize()
+                cleanup?.join()
                 stop("new-playback")
                 val requestGeneration = generation
                 previous?.join()
@@ -280,7 +300,6 @@ class PreloadManager
                         return@withLock
                     }
                 }
-                if (!initialized) initialize()
                 val source = playback.mediaSourceInfo
                 val base = api.baseUrl?.toHttpUrlOrNull()
                 val stream = url.toHttpUrlOrNull()

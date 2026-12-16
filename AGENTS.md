@@ -16,8 +16,9 @@ OVH worker (`t3-ovh`, SSH alias `t3-ovh`, `100.115.38.48`; added 2026-10-31).
 None is the default. Follow these rules even when Notion is unavailable or has
 not been read.
 
-- Do all of a thread's work on the machine the owner opened it on: editing,
-  builds, tests, APK transfers and Shield installs. Run `hostname` if unsure.
+- Edit, build and test on the machine the owner opened the thread on. Check
+  `hostname` if unsure. For Shield installs, send the finished APK to the
+  ThinkCentre and run ADB there as described below.
 - Identify a machine by hostname, never by matching an IP address to
   documentation: addresses get reused. 135.148.43.25 was the old production
   server until 2026-10-27 and is now t3-ovh.
@@ -25,8 +26,9 @@ not been read.
   when a build or ADB connection fails, the machine is busy, or an old procedure
   or Notion log names another machine. Stop and report instead. Move work only
   when the owner says so for that task.
-- The one routine cross-machine action is the git refresh below. It only
-  fetches and fast-forwards; it never builds, edits or transfers files.
+- Routine cross-machine actions are the git refresh below and the finished
+  APK transfer and Shield install through the ThinkCentre. Keep the source
+  and build on the thread's machine.
 
 ### Keep all three machines' code current
 
@@ -122,7 +124,7 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
 ### Fast Alpha iteration (owner policy, 2026-10-07)
 
 - Optimize routine Alpha tweaks for turnaround: make the change, build only the
-  arm64 Alpha APK, install it from the thread's machine, and hand it back to the owner.
+  arm64 Alpha APK, install it via the ThinkCentre, and hand it back to the owner.
   Build completion and `adb install -r` returning `Success` finish the iteration.
 - Skip optional checks unless the owner explicitly requests them: writing or
   running tests, lint, formatting/pre-commit suites, extra reviews, APK signature/
@@ -141,35 +143,44 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
 - Report briefly: what changed and whether the Alpha build/install succeeded.
   Leave visual verification to the owner; do not claim it was performed.
 
-### Shield installs: direct ADB over Tailscale
+### Repeated startup benchmarks (owner, 2026-12-16)
 
-- Build and install from the thread's machine. All three machines are on Tailscale
-  with the owner's Shield (`100.105.135.30:5555`, `shield.taildbfaa7.ts.net`);
-  the VPS route was verified on 2026-10-07. Transfer the APK straight to the
-  Shield; there is no jump host.
-- Keep Tailscale connected on all three machines and the Shield, and network
-  debugging enabled on the Shield. If prompted, the owner approves that
-  machine's ADB authorization on the Shield. For a requested install, the helper
-  connects to the known target:
+- For requested Shield performance tests, use the [paced Alpha procedure](runbooks/weaselplex-alpha.md#paced-shield-cold-starts).
+  Keep the installed Alpha, profile and saved data in place. Space cold starts at
+  least two minutes apart and wait for Home and Requests to finish refreshing
+  before another start. This exception does not change routine Alpha installs.
+- Use the [isolated emulator and local fixtures](runbooks/weaselplex-alpha.md#isolated-cold-start-benchmarks)
+  for rapid repeats, synthetic profiles, cache resets or simulated failures.
+- Stop a run on the first HTTP 429, authentication failure or connection error.
+  Keep failed samples out of timing comparisons. Do not switch builds or clear app
+  data to try again against the same services.
+
+### Shield installs via the ThinkCentre (owner, 2026-12-13)
+
+- Use the ThinkCentre (`justin-ThinkCentre-M73`) for all household Shield installs,
+  including routine Alpha updates. Use the home network at `192.168.0.24:5555`.
+  Do not use the Shield's Tailscale address.
+- Build on the thread's machine with `./scripts/build-alpha.sh` or reuse the
+  intended arm64 Alpha APK if already built. From another worker, copy only
+  that APK under `~/work/` on `thinkcentre` and run the install there through SSH.
+  On the ThinkCentre itself, use the original APK. See the
+  [Alpha runbook](runbooks/weaselplex-alpha.md#shield-install) for commands.
+- With `apk` set to the APK path on the ThinkCentre, run
 
 ```bash
 export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
-./scripts/build-alpha.sh --install 100.105.135.30:5555
+adb connect 192.168.0.24:5555
+adb -s 192.168.0.24:5555 install -r "$apk"
 ```
 
-- For an authorized Alpha install, build/install from the intended development
-  branch with `./scripts/build-alpha.sh --install 100.105.135.30:5555`.
-  If the intended Alpha APK is already built, install that APK directly instead:
-
-```bash
-adb -s 100.105.135.30:5555 install -r app/build/outputs/apk/weaselfin/alpha/WeaselPlex-alpha-arm64-v8a.apk
-```
-
-- Retain the shared Alpha debug signing key and use in-place installs to
-  preserve Alpha login/settings. Do not uninstall or clear data to work around a
-  signing mismatch. Installation success is sufficient; owner testing follows.
-- If the direct connection fails, stop and report the problem. Do not fall back
-  to the other machine. A paused install stays paused until the owner resumes it.
+- Retain the shared Alpha debug signing key and install in place to preserve
+  login and settings. Never uninstall or clear data to work around a signing
+  mismatch. The owner approves ADB authorization if prompted.
+- Remove the temporary transfer copy after installation. Leave the original
+  build in the worktree. For Alpha verification, stop at `Success` and leave
+  the app unopened for the owner.
+- If the connection fails, stop and report the problem. A paused install
+  stays paused until the owner resumes it.
 
 ### Stable releases
 

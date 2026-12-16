@@ -220,19 +220,21 @@ class FilterButton(
             setOnClickListener { showOptions() }
         }
 
-    private fun updateGlyphBox() {
-        val count = current.countFilters(filterOptions)
+    private fun updateGlyphBox(count: Int = current.countFilters(filterOptions)) {
         val narrow = count > 0 || button.isFocused
-        button.glyphView.layoutParams =
-            button.glyphView.layoutParams.apply { width = button.context.dp(if (narrow) MIN_BUTTON_DP - 12f else MIN_BUTTON_DP) }
+        val targetWidth = button.context.dp(if (narrow) MIN_BUTTON_DP - 12f else MIN_BUTTON_DP)
+        val params = button.glyphView.layoutParams
+        if (params.width != targetWidth) button.glyphView.layoutParams = params.apply { width = targetWidth }
     }
 
     fun bind(current: GetItemsFilter) {
         this.current = current
         val count = current.countFilters(filterOptions)
-        countView.text = count.toString()
+        // ALL / MOVIES / SHOWS change the menu's starting filter without changing its badge.
+        val label = count.toString()
+        if (countView.text != label) countView.text = label
         countView.visibility = if (count > 0) View.VISIBLE else View.GONE
-        updateGlyphBox()
+        updateGlyphBox(count)
         nested?.refresh()
     }
 

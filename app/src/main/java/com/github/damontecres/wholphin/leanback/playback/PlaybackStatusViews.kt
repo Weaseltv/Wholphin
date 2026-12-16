@@ -16,13 +16,7 @@ import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
-import com.github.damontecres.wholphin.ui.theme.LoadingArtworkPreload
-import com.github.damontecres.wholphin.ui.theme.LoadingArtworkRotation
 
-/**
- * The loading page (`LoadingPage`): the rotating WeaselPlex loading picture on black with the WeaselTV theme, a
- * 48dp spinner in the theme border colour otherwise. [focusEnabled] lets it hold focus like the old one.
- */
 internal class PlaybackLoadingView(
     context: Context,
     focusEnabled: Boolean = true,
@@ -30,30 +24,8 @@ internal class PlaybackLoadingView(
     init {
         isFocusable = focusEnabled
         isFocusableInTouchMode = false
-        if (AppTheme.isNeon) {
-            val kids = LoadingArtworkRotation.lastProfileWasKids(context)
-            val artworks =
-                LoadingArtworkRotation.resourceNames(kids).mapNotNull { name ->
-                    context.resources.getIdentifier(name, "drawable", context.packageName).takeIf { it != 0 }
-                }
-            val artwork = LoadingArtworkRotation.next(context, artworks, kids)
-            // Get the following loading screen's picture ready while this one is up
-            LoadingArtworkRotation.peek(context, artworks, kids)?.let { LoadingArtworkPreload.request(context.resources, it) }
-            if (artwork != null) {
-                setBackgroundColor(Color.BLACK)
-                addView(
-                    ImageView(context).apply {
-                        setImageResource(artwork)
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                    },
-                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
-                )
-            } else {
-                addView(spinner(context), LayoutParams(context.dp(96), context.dp(96), Gravity.CENTER))
-            }
-        } else {
-            addView(spinner(context), LayoutParams(context.dp(48), context.dp(48), Gravity.CENTER))
-        }
+        setBackgroundColor(Color.BLACK)
+        addView(spinner(context), LayoutParams(context.dp(36), context.dp(36), Gravity.CENTER))
     }
 
     private fun spinner(context: Context) =

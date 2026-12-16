@@ -49,7 +49,6 @@ import com.github.damontecres.wholphin.util.LoadingState
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
@@ -407,7 +406,7 @@ class HomeSettingsFragment : SettingsPageFragment() {
 
     /**
      * A search field, the results and suggestions (recently added); OK on one adds a row for it. Typing searches after
-     * 750ms, the keyboard's search action at once.
+     * a short pause. The keyboard search action submits immediately.
      */
     private fun buildSearch(
         fragment: SettingsListFragment,
@@ -425,11 +424,7 @@ class HomeSettingsFragment : SettingsPageFragment() {
         screen.addPreference(search)
         search.onQuery = { query ->
             searchJob?.cancel()
-            searchJob =
-                fragment.lifecycleScope.launch {
-                    delay(SEARCH_DELAY_MS)
-                    vm.search(kind, query)
-                }
+            searchJob = vm.typed(fragment.lifecycleScope, query, SEARCH_DELAY_MS)
         }
         search.onSearch = {
             searchJob?.cancel()

@@ -183,6 +183,26 @@ abstract class RequestPager<T>(
         }
     }
 
+    /** Copy loaded values around the last position. Only ordinary, fixed-size adult pages can be reused. */
+    data class Window<T>(
+        val total: Int,
+        val pages: Map<Int, List<T>>,
+    )
+
+    fun window(position: Int): Window<T>? {
+        if (layout != null || position !in 0 until totalCount) return null
+        val page = position / pageSize
+        val pages = cachedPages.asMap().filterKeys { it in (page - 1)..(page + 1) }.mapValues { it.value.toList() }
+        return if (page in pages) Window(totalCount, pages) else null
+    }
+
+    fun restore(window: Window<T>) {
+        check(totalCount < 0)
+        window.pages.forEach { (index, data) -> cachedPages.put(index, data.toMutableList()) }
+        totalCount = window.total
+        items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
+    }
+
     suspend fun refresh() {
         cachedPages.asMap().keys.toList().forEachIndexed { index, pageNum ->
             if (DEBUG) Timber.v("refresh: pageNum=%s", pageNum)

@@ -26,7 +26,7 @@ internal class RequestResultRows(
 ) {
     private val context = list.context
     private val posters = TitlePosters(screen)
-    private val placeholder = PlaceholderRowView(context)
+    private val placeholder by lazy(LazyThreadSafetyMode.NONE) { PlaceholderRowView(context) }
     private val style =
         CardRowStyle(
             contentInsetStartPx = context.gutterStartPx() + context.dp(16),
@@ -41,7 +41,8 @@ internal class RequestResultRows(
     private inner class Row(
         val title: Int,
     ) {
-        val cards = CardRowView(context)
+        // Opening the queue or a library-only search needs neither horizontal grid.
+        val cards by lazy(LazyThreadSafetyMode.NONE) { CardRowView(context) }
         val adapter =
             CardRowAdapter(
                 cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, _ ->
@@ -59,10 +60,14 @@ internal class RequestResultRows(
         }
 
         fun bind(items: List<DiscoverItem>) {
+            // A previously populated row must still release its cards and poster bindings.
+            if (items.isEmpty() && adapter.items.isEmpty()) return
             setup()
             cards.setCards(adapter, items)
             if (items.isNotEmpty()) cards.strip.selectedPosition = 0
         }
+
+        fun hasFocus(): Boolean = adapter.items.isNotEmpty() && cards.hasFocus()
     }
 
     fun bind(
@@ -107,15 +112,18 @@ internal class RequestResultRows(
 
     fun restyle() {
         for (row in listOf(movies, series)) {
+            if (row.adapter.items.isEmpty()) continue
             row.setup()
             row.adapter.notifyDataSetChanged()
         }
     }
 
-    fun focusFirst(): Boolean {
+    fun focusFirst(stillWanted: () -> Boolean = { true }): Boolean {
         val row = first ?: return false
         if (row !in list.rows || !list.isShown) return false
-        list.selectRow(row) { row.strip.requestFocus() }
+        list.selectRow(row) {
+            if (stillWanted() && first === row && row.isShown) row.strip.requestFocus()
+        }
         return true
     }
 
@@ -125,7 +133,7 @@ internal class RequestResultRows(
 
     fun onBackPressed(): Boolean {
         val row = first ?: return false
-        if (!movies.cards.hasFocus() && !series.cards.hasFocus()) return false
+        if (!movies.hasFocus() && !series.hasFocus()) return false
         if (row.hasFocus() && row.selectedIndex <= 0) return false
         startOver()
         return focusFirst()

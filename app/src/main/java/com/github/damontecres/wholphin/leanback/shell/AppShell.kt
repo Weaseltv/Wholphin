@@ -23,6 +23,7 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.CurrentUser
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidNavigation
 import com.github.damontecres.wholphin.kids.KidPageGuardViewModel
 import com.github.damontecres.wholphin.kids.ProfileKind
@@ -57,7 +58,6 @@ import com.github.damontecres.wholphin.ui.nav.NavDrawerViewModel
 import com.github.damontecres.wholphin.ui.nav.SEARCH_INDEX
 import com.github.damontecres.wholphin.ui.nav.ServerNavDrawerItem
 import com.github.damontecres.wholphin.ui.preferences.PreferenceScreenOption
-import com.github.damontecres.wholphin.ui.theme.LoadingArtworkRotation
 import com.github.damontecres.wholphin.util.DebugLogTree
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -134,6 +134,27 @@ internal class AppShell(
             pages,
             object : NavHost.Callbacks {
                 override val preferences: UserPreferences? get() = deps.userPreferences.value
+
+                override fun menuSession(destination: Destination): NavHost.MenuSession? {
+                    val repository = deps.serverRepository
+                    val epoch = repository.sessionEpoch.value
+                    val user = repository.currentUser ?: return null
+                    val dto = repository.currentUserDto ?: return null
+                    val policy = dto.policy ?: return null
+                    if (appUser?.user?.rowId != user.rowId || dto.id != user.id ||
+                        user.policyState != PolicyState.ADULT || user.maxParentalRating != null ||
+                        policy.maxParentalRating != null || policy.isDisabled || user.accessToken.isNullOrBlank()
+                    ) {
+                        return null
+                    }
+                    val drawer = deps.navDrawerService.state.value
+                    if (drawer.items.none { it is ServerNavDrawerItem && it.destination == destination } &&
+                        drawer.moreItems.none { it is ServerNavDrawerItem && it.destination == destination }
+                    ) {
+                        return null
+                    }
+                    return NavHost.MenuSession(epoch, user.rowId, policy, preferences ?: return null)
+                }
 
                 override fun pageStyle(
                     stack: List<Destination>,
@@ -290,14 +311,6 @@ internal class AppShell(
                 val top = navHost.top
                 if (appActive && top != null) top.destinationOrNull?.let { d -> if (!mayOpenPage(d)) kidGuard.leave(d) }
             }
-        }
-        scope.launch(Dispatchers.Main) {
-            // Kids profiles get their own loading artwork; remembered for the next app start
-            deps.userPreferences.filterNotNull().first()
-            deps.serverRepository.current
-                .map { current -> current?.user?.let { BuildConfig.KID_PROFILES_ENABLED && it.profileKind == ProfileKind.KID } }
-                .distinctUntilChanged()
-                .collect { kids -> kids?.let { LoadingArtworkRotation.rememberProfile(activity, it) } }
         }
     }
 
@@ -543,6 +556,9 @@ internal class AppShell(
     fun onWindowFocusChanged() {
         chips?.environment?.let { it.value = it.value + 1 }
     }
+
+    /** Off-stack views must never be part of Android's saved FragmentManager back stack. */
+    fun discardLibrary() = navHost.discardLibrary()
 
     // ---- Pages ----
 
@@ -877,7 +893,7 @@ internal class AppShell(
 
     companion object {
         private const val SETUP_TAG = "lb_setup:"
-        private const val SETUP_FADE_MS = 700L
+        private const val SETUP_FADE_MS = 150L
         private const val PAGE_MS = 150L
         private val FAST_OUT_SLOW_IN = android.view.animation.PathInterpolator(.4f, 0f, .2f, 1f)
 

@@ -289,16 +289,7 @@ class WatchlistViewModel
 
         override suspend fun positionOfLetter(letter: Char): Int? {
             val current = state.value
-            val request =
-                createRequest(current.filter, current.sortAndDirection).copy(
-                    nameLessThan = letter.toString(),
-                    enableImageTypes = null,
-                    fields = null,
-                    enableUserData = false,
-                    limit = 0,
-                    enableTotalRecordCount = true,
-                )
-            return GetItemsRequestHandler.execute(api, request).content.totalRecordCount
+            return GetItemsRequestHandler.countBeforeLetter(api, createRequest(current.filter, current.sortAndDirection), letter)
         }
 
         override fun saveViewOptions(viewOptions: ViewOptions) {

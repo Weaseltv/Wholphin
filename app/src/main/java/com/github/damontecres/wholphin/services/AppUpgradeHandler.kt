@@ -99,11 +99,9 @@ class AppUpgradeHandler
             }
             try {
                 copySubfont(true)
-                upgradeApp(
-                    Version.fromString(previousVersion ?: "0.0.0"),
-                    Version.fromString(newVersion),
-                    appPreferences,
-                )
+                upgradeVersions(previousVersion, newVersion)?.let { (previous, current) ->
+                    upgradeApp(previous, current, appPreferences)
+                }
             } catch (ex: Exception) {
                 Timber.e(ex, "Exception during app upgrade")
             }
@@ -139,6 +137,19 @@ class AppUpgradeHandler
             const val VERSION_CODE_PREVIOUS_KEY = "version.previous.code"
             const val VERSION_NAME_CURRENT_KEY = "version.current.name"
             const val VERSION_CODE_CURRENT_KEY = "version.current.code"
+
+            // Alpha and the isolated fixture carry an extra suffix. A fresh install of either
+            // already uses the serializer defaults and has no old settings to migrate.
+            internal fun upgradeVersions(
+                previous: String?,
+                current: String,
+            ): Pair<Version, Version>? {
+                fun base(name: String) = name.removeSuffix("-alpha").removeSuffix("-benchmark")
+                if (previous == null && base(current) != current) return null
+                val from = Version.tryFromString(base(previous ?: "0.0.0")) ?: return null
+                val target = Version.tryFromString(base(current)) ?: return null
+                return from to target
+            }
         }
 
         /**

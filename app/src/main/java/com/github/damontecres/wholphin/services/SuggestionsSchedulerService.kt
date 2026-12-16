@@ -33,7 +33,7 @@ class SuggestionsSchedulerService
     constructor(
         @param:ActivityContext private val context: Context,
         private val serverRepository: ServerRepository,
-        private val workManager: WorkManager,
+        private val workManagerProvider: dagger.Lazy<WorkManager>,
         @param:IoDispatcher private val dispatcher: CoroutineDispatcher,
     ) {
         private val activity =
@@ -49,7 +49,7 @@ class SuggestionsSchedulerService
                 serverRepository.current.collect { user ->
                     Timber.v("New user %s", user?.user?.id)
                     if (user == null) {
-                        workManager.cancelUniqueWork(SuggestionsWorker.WORK_NAME)
+                        workManagerProvider.get().cancelUniqueWork(SuggestionsWorker.WORK_NAME)
                     } else {
                         activity.lifecycleScope.launch(dispatcher + ExceptionHandler()) {
                             scheduleWork(user.user.id, user.server.id)
@@ -65,7 +65,8 @@ class SuggestionsSchedulerService
         ) {
             val workInfos =
                 withContext(dispatcher) {
-                    workManager
+                    workManagerProvider
+                        .get()
                         .getWorkInfosForUniqueWork(SuggestionsWorker.WORK_NAME)
                         .get()
                 }
@@ -113,7 +114,7 @@ class SuggestionsSchedulerService
 
             Timber.i("Scheduling periodic SuggestionsWorker with ${initialDelaySeconds}s delay")
 
-            workManager.enqueueUniquePeriodicWork(
+            workManagerProvider.get().enqueueUniquePeriodicWork(
                 uniqueWorkName = SuggestionsWorker.WORK_NAME,
                 existingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.UPDATE,
                 request = periodicWorkRequestBuilder.build(),

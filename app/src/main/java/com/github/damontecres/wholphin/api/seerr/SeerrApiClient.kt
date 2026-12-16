@@ -3,9 +3,11 @@ package com.github.damontecres.wholphin.api.seerr
 import com.github.damontecres.wholphin.api.seerr.infrastructure.ApiClient
 import com.github.damontecres.wholphin.api.seerr.model.SearchGet200Response
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -13,8 +15,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import timber.log.Timber
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 class SeerrApiClient(
     val baseUrl: String,
@@ -157,14 +162,14 @@ class SeerrApiClient(
      * .../api/v1/api/v1/auth/... -> 404 -> the flow failed silently and Seerr never
      * connected. Same doubled-segment fingerprint as the qBittorrent mount bug.
      */
-    fun quickConnectInitiate(): SeerrQuickConnect {
+    suspend fun quickConnectInitiate(): SeerrQuickConnect {
         val req =
             okhttp3.Request
                 .Builder()
                 .url(quickConnectUrl(baseUrl, "initiate"))
                 .post(ByteArray(0).toRequestBody(null, 0, 0))
                 .build()
-        client.newCall(req).execute().use { resp ->
+        return client.newCall(req).awaitQuickConnect { resp ->
             val body = resp.body.string()
             if (!resp.isSuccessful) {
                 throw SeerrQuickConnectException(
@@ -173,9 +178,10 @@ class SeerrApiClient(
                         else -> "Could not start Quick Connect (HTTP ${resp.code})."
                     },
                     resp.code,
+                    resp.header("Retry-After"),
                 )
             }
-            return json.decodeFromString<SeerrQuickConnect>(body)
+            json.decodeFromString<SeerrQuickConnect>(body)
         }
     }
 
@@ -183,7 +189,7 @@ class SeerrApiClient(
      * Exchanges an approved secret for a Seerr session. The cookie jar captures the
      * session cookie; nothing is persisted by the caller.
      */
-    fun quickConnectAuthenticate(secret: String) {
+    suspend fun quickConnectAuthenticate(secret: String) {
         val payload = json.encodeToString(SeerrQuickConnectSecret(secret))
         val req =
             okhttp3.Request
@@ -191,7 +197,7 @@ class SeerrApiClient(
                 .url(quickConnectUrl(baseUrl, "authenticate"))
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
-        client.newCall(req).execute().use { resp ->
+        return client.newCall(req).awaitQuickConnect { resp ->
             if (!resp.isSuccessful) {
                 throw SeerrQuickConnectException(
                     when (resp.code) {
@@ -199,10 +205,36 @@ class SeerrApiClient(
                         else -> "Quick Connect sign-in was rejected (HTTP ${resp.code})."
                     },
                     resp.code,
+                    resp.header("Retry-After"),
                 )
             }
         }
     }
+
+    // Keep the call cancellable through the body read. Deliver failures as values so a profile
+    // switch before resumption still propagates cancellation instead of a sign-in failure.
+    private suspend fun <T> Call.awaitQuickConnect(read: (Response) -> T): T =
+        suspendCancellableCoroutine<Result<T>> { continuation ->
+            continuation.invokeOnCancellation { this@awaitQuickConnect.cancel() }
+            if (!continuation.isActive) return@suspendCancellableCoroutine
+            enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) {
+                        continuation.resume(Result.failure(e))
+                    }
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        continuation.resume(runCatching { response.use(read) })
+                    }
+                },
+            )
+        }.getOrThrow()
 
     private val json = Json { ignoreUnknownKeys = true }
 }
@@ -240,6 +272,7 @@ internal fun quickConnectUrl(
 class SeerrQuickConnectException(
     message: String,
     val statusCode: Int? = null,
+    val retryAfter: String? = null,
 ) : Exception(message)
 
 private class SeerrCookieJar : CookieJar {

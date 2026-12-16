@@ -8,6 +8,7 @@ import com.github.damontecres.wholphin.ui.search.SearchResult
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,6 +25,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -40,7 +42,8 @@ class DiscoverSearchViewModelTest {
     fun setup() {
         Dispatchers.setMain(dispatcher)
         WholphinDispatchers.IO = dispatcher
-        coEvery { service.search(any(), any()) } returns emptyList()
+        every { service.api } returns mockk()
+        coEvery { service.search(any(), any(), any()) } returns emptyList()
         model = DiscoverSearchViewModel(mockk(), service, mockk(), mockk())
         store.put("search", model)
     }
@@ -53,20 +56,20 @@ class DiscoverSearchViewModelTest {
     }
 
     @Test
-    fun `typing sends only the final trimmed title after 400ms`() =
+    fun `typing sends only the final trimmed title after 300ms`() =
         runTest(dispatcher) {
             model.search("d")
             advanceUntilIdle()
-            coVerify(exactly = 0) { service.search(any(), any()) }
+            coVerify(exactly = 0) { service.search(any(), any(), any()) }
             model.search("dra")
-            advanceTimeBy(300)
+            advanceTimeBy(299)
             model.search("  dragon  ")
-            advanceTimeBy(399)
+            advanceTimeBy(299)
             runCurrent()
-            coVerify(exactly = 0) { service.search(any(), any()) }
+            coVerify(exactly = 0) { service.search(any(), any(), any()) }
             advanceTimeBy(1)
             runCurrent()
-            coVerify(exactly = 1) { service.search("dragon", 1) }
+            coVerify(exactly = 1) { service.search(any(), "dragon", 1) }
             assertTrue(model.seerrResults.value is SearchResult.SuccessSeerr)
         }
 
@@ -77,11 +80,109 @@ class DiscoverSearchViewModelTest {
             advanceTimeBy(100)
             model.search("dragon", immediate = true)
             runCurrent()
-            coVerify(exactly = 1) { service.search("dragon", 1) }
+            coVerify(exactly = 1) { service.search(any(), "dragon", 1) }
             // Compose observes the same query after voice input or keyboard submission.
             model.search("dragon")
             advanceUntilIdle()
-            coVerify(exactly = 1) { service.search(any(), any()) }
+            coVerify(exactly = 1) { service.search(any(), any(), any()) }
+        }
+
+    @Test
+    fun `submitting a displayed typed result keeps the same cards without another search`() =
+        runTest(dispatcher) {
+            val movie = SeerrSearchResult(id = 1, mediaType = "movie", title = "Dragon")
+            coEvery { service.search(any(), "dragon", 1) } returns listOf(movie)
+            coEvery { service.createDiscoverItem(movie) } returns mockk()
+            model.search("dragon")
+            advanceUntilIdle()
+            val displayed = model.seerrResults.value as SearchResult.SuccessSeerr
+            assertEquals(1, displayed.items.size)
+            model.search("  dragon ", immediate = true)
+            assertSame(displayed, model.seerrResults.value)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { service.search(any(), any(), any()) }
+        }
+
+    @Test
+    fun `submit joins an active search and reuses its empty result only until cleared`() =
+        runTest(dispatcher) {
+            coEvery { service.search(any(), "dragon", 1) } coAnswers {
+                delay(500)
+                emptyList()
+            }
+            model.search("dragon")
+            advanceTimeBy(301)
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            val empty = SearchResult.SuccessSeerr(emptyList())
+            assertEquals(empty, model.seerrResults.value)
+            model.search("dragon", immediate = true)
+            assertEquals(empty, model.seerrResults.value)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { service.search(any(), "dragon", 1) }
+            model.search("")
+            assertEquals(SearchResult.NoQuery, model.seerrResults.value)
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 2) { service.search(any(), "dragon", 1) }
+        }
+
+    @Test
+    fun `a new Seerr client does not reuse the previous session's result`() =
+        runTest(dispatcher) {
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            every { service.api } returns mockk()
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 2) { service.search(any(), "dragon", 1) }
+        }
+
+    @Test
+    fun `badges can refresh after returning from details or 30 seconds on the same page`() =
+        runTest(dispatcher) {
+            model.nowMillis = { testScheduler.currentTime }
+            val client = service.api
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            advanceTimeBy(29_999)
+            model.search("dragon", immediate = true)
+            runCurrent()
+            coVerify(exactly = 1) { service.search(client, "dragon", 1) }
+            advanceTimeBy(1)
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 2) { service.search(client, "dragon", 1) }
+            model.leavePage()
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 3) { service.search(client, "dragon", 1) }
+        }
+
+    @Test
+    fun `an old edit is dropped if the Requests client changes during the delay or the response`() =
+        runTest(dispatcher) {
+            model.search("dragon")
+            runCurrent()
+            every { service.api } returns mockk()
+            advanceUntilIdle()
+            coVerify(exactly = 0) { service.search(any(), any(), any()) }
+            assertTrue(model.seerrResults.value is SearchResult.Error)
+            assertEquals("dragon", model.currentQuery)
+            coEvery { service.search(any(), "dragon", 1) } coAnswers {
+                delay(1_000L)
+                emptyList()
+            }
+            model.search("dragon", immediate = true)
+            runCurrent()
+            every { service.api } returns mockk()
+            advanceUntilIdle()
+            assertTrue(model.seerrResults.value is SearchResult.Error)
+            assertEquals("dragon", model.currentQuery)
+            model.search("dragon", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 2) { service.search(any(), "dragon", 1) }
+            assertTrue(model.seerrResults.value is SearchResult.SuccessSeerr)
         }
 
     @Test
@@ -92,18 +193,20 @@ class DiscoverSearchViewModelTest {
             assertEquals(SearchResult.NoQuery, model.seerrResults.value)
             model.search("V", immediate = true)
             runCurrent()
-            coVerify(exactly = 1) { service.search("V", 1) }
+            model.search(" V ", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { service.search(any(), "V", 1) }
             model.search("  ", immediate = true)
             advanceUntilIdle()
             assertEquals(SearchResult.NoQuery, model.seerrResults.value)
-            coVerify(exactly = 1) { service.search(any(), any()) }
+            coVerify(exactly = 1) { service.search(any(), any(), any()) }
         }
 
     @Test
     fun `editing cancels an active request before the next typing delay`() =
         runTest(dispatcher) {
             var cancelled = false
-            coEvery { service.search("old", 1) } coAnswers {
+            coEvery { service.search(any(), "old", 1) } coAnswers {
                 try {
                     awaitCancellation()
                 } finally {
@@ -115,15 +218,15 @@ class DiscoverSearchViewModelTest {
             model.search("new")
             runCurrent()
             assertTrue(cancelled)
-            coVerify(exactly = 0) { service.search("new", 1) }
+            coVerify(exactly = 0) { service.search(any(), "new", 1) }
             advanceUntilIdle()
-            coVerify(exactly = 1) { service.search("new", 1) }
+            coVerify(exactly = 1) { service.search(any(), "new", 1) }
         }
 
     @Test
     fun `late results cannot replace a cleared query`() =
         runTest(dispatcher) {
-            coEvery { service.search("old", 1) } coAnswers {
+            coEvery { service.search(any(), "old", 1) } coAnswers {
                 withContext(NonCancellable) { delay(1_000) }
                 emptyList()
             }
@@ -137,7 +240,7 @@ class DiscoverSearchViewModelTest {
     @Test
     fun `late failures cannot replace the latest results`() =
         runTest(dispatcher) {
-            coEvery { service.search("old", 1) } coAnswers {
+            coEvery { service.search(any(), "old", 1) } coAnswers {
                 withContext(NonCancellable) { delay(1_000) }
                 error("Old request failed")
             }
@@ -152,16 +255,16 @@ class DiscoverSearchViewModelTest {
     @Test
     fun `failed query can be retried explicitly without automatic retries`() =
         runTest(dispatcher) {
-            coEvery { service.search("dragon", 1) } throws IllegalStateException("Unavailable")
+            coEvery { service.search(any(), "dragon", 1) } throws IllegalStateException("Unavailable")
             model.search("dragon", immediate = true)
             advanceUntilIdle()
             assertTrue(model.seerrResults.value is SearchResult.Error)
-            coVerify(exactly = 1) { service.search("dragon", 1) }
-            coEvery { service.search("dragon", 1) } returns emptyList()
+            coVerify(exactly = 1) { service.search(any(), "dragon", 1) }
+            coEvery { service.search(any(), "dragon", 1) } returns emptyList()
             model.search("dragon", immediate = true)
             advanceUntilIdle()
             assertTrue(model.seerrResults.value is SearchResult.SuccessSeerr)
-            coVerify(exactly = 2) { service.search("dragon", 1) }
+            coVerify(exactly = 2) { service.search(any(), "dragon", 1) }
         }
 
     @Test
@@ -172,7 +275,7 @@ class DiscoverSearchViewModelTest {
             val person = SeerrSearchResult(id = 2, mediaType = "person")
             val movieCard = mockk<DiscoverItem>()
             val tvCard = mockk<DiscoverItem>()
-            coEvery { service.search(any(), any()) } returns listOf(movie, person, tv, movie)
+            coEvery { service.search(any(), any(), any()) } returns listOf(movie, person, tv, movie)
             coEvery { service.createDiscoverItem(movie) } returns movieCard
             coEvery { service.createDiscoverItem(tv) } returns tvCard
             model.search("dragon", immediate = true)

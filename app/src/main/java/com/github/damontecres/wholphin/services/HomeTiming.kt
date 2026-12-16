@@ -5,12 +5,13 @@ import java.util.UUID
 
 /**
  * Debug timings for Home's first paint (owner, 2026-10-23: kids Home speed), from the moment a profile is picked:
- * `Home timing: <event> after <ms> ms (<user>)`, each event once per pick.
+ * `Home timing: <event> after <ms> ms`, each event once per pick.
  */
 object HomeTiming {
     private data class Pick(
         val userId: UUID,
         val atNanos: Long,
+        val trace: Long? = PerfTrace.token(),
         val logged: MutableSet<String> = mutableSetOf(),
     )
 
@@ -23,7 +24,8 @@ object HomeTiming {
     /** A profile was picked on the chooser */
     fun picked(userId: UUID) {
         pick = Pick(userId, nanoTime())
-        Timber.d("Home timing: picked %s", userId)
+        PerfTrace.stage("profile_picked")
+        Timber.d("Home timing: picked")
     }
 
     /** [event] happened for [userId]'s Home; the ms since the pick, or null without one for this profile */
@@ -31,10 +33,18 @@ object HomeTiming {
         userId: UUID,
         event: String,
     ): Long? {
-        val current = pick?.takeIf { it.userId == userId } ?: return null
+        val current =
+            pick?.takeIf { it.userId == userId && it.trace == PerfTrace.token() } ?: run {
+                // Automatic restoration has no picker action. Attribute its stages to process launch.
+                if (PerfFeatures.benchmark && pick == null) PerfTrace.stage(event.lowercase().replace(' ', '_'))
+                return null
+            }
         val elapsed = (nanoTime() - current.atNanos) / 1_000_000
         val first = synchronized(current) { current.logged.add(event) }
-        if (first) Timber.d("Home timing: %s after %d ms (%s)", event, elapsed, userId)
+        if (first) {
+            PerfTrace.stage(event.lowercase().replace(' ', '_'), current.trace)
+            Timber.d("Home timing: %s after %d ms", event, elapsed)
+        }
         return elapsed
     }
 }

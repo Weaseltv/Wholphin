@@ -41,9 +41,30 @@ object FuzzySearch {
         val wordStarts: IntArray
 
         init {
-            val words = words(name)
-            key = words.joinToString("")
-            wordStarts = words.runningFold(0) { start, part -> start + part.length }.dropLast(1).toIntArray()
+            if (name.all { it.code < 128 }) {
+                // Rebuilding thousands of saved entries on first open otherwise normalizes every
+                // name and allocates regex matches, word lists and boxed offsets. ASCII is already
+                // NFKD. As in words(), '&' expands before splitting, so A&B stays a single word.
+                val text = StringBuilder(name.length)
+                val starts = IntArray((name.length + 1) / 2) // at most one word per two characters, rounded up
+                var count = 0
+                var inWord = false
+                for (c in name) {
+                    if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '&') {
+                        if (!inWord) starts[count++] = text.length
+                        if (c == '&') text.append("and") else text.append(c.lowercaseChar())
+                        inWord = true
+                    } else {
+                        inWord = false
+                    }
+                }
+                key = text.toString()
+                wordStarts = starts.copyOf(count)
+            } else {
+                val words = words(name)
+                key = words.joinToString("")
+                wordStarts = words.runningFold(0) { start, part -> start + part.length }.dropLast(1).toIntArray()
+            }
         }
     }
 
@@ -86,6 +107,7 @@ object FuzzySearch {
     fun rank(
         entries: List<Entry>,
         query: String,
+        checkActive: (() -> Unit)? = null,
     ): Ranked<Entry> {
         val q = searchKey(query)
         if (q.length < MIN_QUERY) return Ranked(emptyList(), emptyList())
@@ -97,15 +119,19 @@ object FuzzySearch {
             }
         val matches = mutableListOf<Match>()
         val typos = mutableListOf<Match>()
-        entries.forEach { entry ->
+        val matcher = if (maxEdits != null && checkActive != null) TypoMatcher(q, maxEdits) else null
+        entries.forEachIndexed { i, entry ->
+            if (i % 64 == 0) checkActive?.invoke()
             val key = entry.key
             when {
                 key == q -> matches += Match(entry, 0)
                 key.startsWith(q) -> matches += Match(entry, 1)
                 key.contains(q) -> matches += Match(entry, 2)
+                matcher != null -> matcher.distance(entry)?.let { typos += Match(entry, it) }
                 maxEdits != null -> typoDistance(q, key, entry.wordStarts, maxEdits)?.let { typos += Match(entry, it) }
             }
         }
+        checkActive?.invoke()
         return Ranked(
             matches = best(matches, MAX_MATCHES),
             typos = best(typos, MAX_TYPOS),
@@ -170,8 +196,43 @@ object FuzzySearch {
     ): Int? {
         // A prefix more than maxEdits longer than q is never close enough
         val length = minOf(key.length - start, q.length + maxEdits)
-        var previous = IntArray(length + 1) { it }
-        var current = IntArray(length + 1)
+        return prefixDistance(q, key, start, maxEdits, length, IntArray(length + 1), IntArray(length + 1))
+    }
+
+    /** One pair of working rows per ranking pass, instead of two arrays and lists for every word. */
+    private class TypoMatcher(
+        private val query: String,
+        private val edits: Int,
+    ) {
+        private val first = IntArray(query.length + edits + 1)
+        private val second = IntArray(first.size)
+
+        fun distance(entry: Entry): Int? {
+            var best: Int? = null
+            for (start in entry.wordStarts) {
+                val length = minOf(entry.key.length - start, first.lastIndex)
+                if (length < query.length - edits) break
+                val distance = prefixDistance(query, entry.key, start, edits, length, first, second) ?: continue
+                // rank already checked for an exact substring, so one edit is optimal.
+                if (distance <= 1) return distance
+                best = distance
+            }
+            return best
+        }
+    }
+
+    private fun prefixDistance(
+        q: String,
+        key: String,
+        start: Int,
+        maxEdits: Int,
+        length: Int,
+        first: IntArray,
+        second: IntArray,
+    ): Int? {
+        var previous = first
+        var current = second
+        for (j in 0..length) previous[j] = j
         for (i in 1..q.length) {
             current[0] = i
             var rowMin = i
@@ -186,6 +247,8 @@ object FuzzySearch {
             previous = current
             current = swap
         }
-        return previous.min().takeIf { it <= maxEdits }
+        var best = previous[0]
+        for (j in 1..length) best = minOf(best, previous[j])
+        return best.takeIf { it <= maxEdits }
     }
 }

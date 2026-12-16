@@ -14,7 +14,21 @@ import kotlin.time.Duration.Companion.seconds
 class AppPreferencesSerializer
     @Inject
     constructor() : Serializer<AppPreferences> {
-        override val defaultValue: AppPreferences =
+        // The activity injects the store before the first frame. A saved file only needs
+        // the Home defaults. Keep the full fallback for installs without a preferences file.
+        override val defaultValue: AppPreferences by lazy { buildDefaults() }
+
+        private val homeDefaults by lazy {
+            HomePagePreferences
+                .newBuilder()
+                .apply {
+                    maxItemsPerRow = AppPreference.HomePageItems.defaultValue.toInt()
+                    enableRewatchingNextUp = AppPreference.RewatchNextUp.defaultValue
+                    maxDaysNextUp = AppPreference.MaxDaysNextUp.defaultValue.toInt()
+                }.build()
+        }
+
+        private fun buildDefaults(): AppPreferences =
             AppPreferences
                 .newBuilder()
                 .apply {
@@ -80,14 +94,7 @@ class AppPreferencesSerializer
                                             useGpuNext = AppPreference.MpvGpuNext.defaultValue
                                         }.build()
                             }.build()
-                    homePagePreferences =
-                        HomePagePreferences
-                            .newBuilder()
-                            .apply {
-                                maxItemsPerRow = AppPreference.HomePageItems.defaultValue.toInt()
-                                enableRewatchingNextUp = AppPreference.RewatchNextUp.defaultValue
-                                maxDaysNextUp = AppPreference.MaxDaysNextUp.defaultValue.toInt()
-                            }.build()
+                    homePagePreferences = homeDefaults
                     interfacePreferences =
                         InterfacePreferences
                             .newBuilder()
@@ -158,7 +165,7 @@ class AppPreferencesSerializer
                 // in Next Up, Next Up's day limit, click to play) were only on the hidden Customize home page, so a
                 // value saved there before is not used.
                 return if (BuildConfig.FLAVOR == "weaselfin") {
-                    prefs.update { homePagePreferences = defaultValue.homePagePreferences }
+                    if (prefs.homePagePreferences == homeDefaults) prefs else prefs.update { homePagePreferences = homeDefaults }
                 } else {
                     prefs
                 }

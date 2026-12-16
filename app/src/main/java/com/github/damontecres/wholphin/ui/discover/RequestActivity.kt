@@ -58,6 +58,8 @@ internal data class ActivityRow(
     val detail: String?,
     val progress: ActivityProgress,
     val watchable: Boolean,
+    /** Ready rows share one parsed timestamp between the label and every sort comparison. */
+    val requestedAt: Instant? = null,
 )
 
 internal fun etaText(seconds: Long): String =
@@ -67,8 +69,6 @@ internal fun shortDate(
     date: LocalDate,
     today: LocalDate,
 ): String = date.format(DateTimeFormatter.ofPattern(if (date.year == today.year) "MMM d" else "MMM d, yyyy", Locale.getDefault()))
-
-internal fun requestedAt(row: RequestStatusItem): Instant? = row.request.createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
 /**
  * A show part-way through its season with nothing missing: every aired episode is imported and the
@@ -127,7 +127,6 @@ internal fun activityRow(
     clock: Instant,
     formatTime: (Instant) -> String,
 ): ActivityRow {
-    val today = clock.atZone(ZoneId.systemDefault()).toLocalDate()
     val stale = !row.fresh || liveStale
 
     fun withStale(text: String?): String? =
@@ -144,9 +143,12 @@ internal fun activityRow(
     // the show partial: Seerr wants its episode count to equal TMDB's, and double episodes numbered as two by Sonarr
     // (Parks and Recreation, 125 / 125) never match.
     if (row.stage.kind == RequestStageKind.READY || live?.stage == "ready") {
+        val requestedAt = row.request.createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
         val requested =
-            requestedAt(row)?.let { "Requested ${shortDate(it.atZone(ZoneId.systemDefault()).toLocalDate(), today)}" }
-                ?: "Requested recently"
+            requestedAt?.let {
+                val zone = ZoneId.systemDefault()
+                "Requested ${shortDate(it.atZone(zone).toLocalDate(), clock.atZone(zone).toLocalDate())}"
+            } ?: "Requested recently"
         return ActivityRow(
             row,
             ActivitySection.READY,
@@ -154,6 +156,7 @@ internal fun activityRow(
             withStale(null),
             ActivityProgress.Note(requested, emphasized = false),
             watchable = true,
+            requestedAt = requestedAt,
         )
     }
 
@@ -195,8 +198,10 @@ internal fun activityRow(
 
     if (live == null && row.stage.kind == RequestStageKind.UNRELEASED) {
         val why =
-            row.availabilityDate?.let { "Coming ${shortDate(it, today)}. Starts when it's released." }
-                ?: "Not released yet. Starts when it is."
+            row.availabilityDate?.let {
+                val today = clock.atZone(ZoneId.systemDefault()).toLocalDate()
+                "Coming ${shortDate(it, today)}. Starts when it's released."
+            } ?: "Not released yet. Starts when it is."
         return ActivityRow(row, ActivitySection.WAITING, "Waiting for release", withStale(why), ActivityProgress.None, watchable = false)
     }
 
@@ -251,5 +256,5 @@ internal fun activityRow(
 internal fun orderedActivityRows(rows: List<ActivityRow>): List<ActivityRow> =
     ActivitySection.entries.flatMap { section ->
         val inSection = rows.filter { it.section == section }
-        if (section == ActivitySection.READY) inSection.sortedByDescending { requestedAt(it.row) ?: Instant.EPOCH } else inSection
+        if (section == ActivitySection.READY) inSection.sortedByDescending { it.requestedAt ?: Instant.EPOCH } else inSection
     }

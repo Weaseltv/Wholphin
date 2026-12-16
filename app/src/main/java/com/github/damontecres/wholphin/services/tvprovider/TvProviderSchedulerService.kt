@@ -39,7 +39,7 @@ class TvProviderSchedulerService
     constructor(
         @param:ActivityContext private val context: Context,
         private val serverRepository: ServerRepository,
-        private val workManager: WorkManager,
+        private val workManagerProvider: dagger.Lazy<WorkManager>,
         private val kidProtectionStore: KidProtectionStore,
     ) {
         private val activity = (context as AppCompatActivity)
@@ -54,7 +54,7 @@ class TvProviderSchedulerService
             // kid -> adult -> same kid can't be conflated away (the session value would look unchanged)
             serverRepository.sessionEpoch.collectLatestIn(activity.lifecycleScope) {
                 val user = serverRepository.current.value
-                workManager.cancelUniqueWork(TvProviderWorker.WORK_NAME)
+                workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
                 if (supportsTvProvider) {
                     activity.lifecycleScope.launchIO(ExceptionHandler()) {
                         if (BuildConfig.KID_PROFILES_ENABLED) {
@@ -76,7 +76,8 @@ class TvProviderSchedulerService
 
         private suspend fun schedulePeriodic(user: CurrentUser) {
             Timber.i("Scheduling TvProviderWorker for ${user.user}")
-            workManager
+            workManagerProvider
+                .get()
                 .enqueueUniquePeriodicWork(
                     uniqueWorkName = TvProviderWorker.WORK_NAME,
                     existingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.UPDATE,
@@ -106,7 +107,7 @@ class TvProviderSchedulerService
                     val before = wasProtected
                     wasProtected = protected
                     if (protected) {
-                        workManager.cancelUniqueWork(TvProviderWorker.WORK_NAME)
+                        workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
                         activity.lifecycleScope.launchIO(ExceptionHandler()) { LauncherRows.clear(context) }
                     } else if (before == true) {
                         activity.lifecycleScope.launchIO(ExceptionHandler()) {
@@ -128,7 +129,7 @@ class TvProviderSchedulerService
                 activity.lifecycleScope.launchIO(ExceptionHandler()) {
                     serverRepository.current.value?.let { user ->
                         Timber.i("Scheduling on-time TvProviderWorker for ${user.user}")
-                        workManager.enqueue(
+                        workManagerProvider.get().enqueue(
                             OneTimeWorkRequestBuilder<TvProviderWorker>()
                                 .setInputData(
                                     workDataOf(

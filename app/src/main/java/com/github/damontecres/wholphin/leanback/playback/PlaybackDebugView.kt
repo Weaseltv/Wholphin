@@ -22,6 +22,7 @@ import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.neonGlowAccent
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
+import com.github.damontecres.wholphin.leanback.widget.observeGlobalFocusWhileAttached
 import com.github.damontecres.wholphin.preferences.PlayerBackend
 import com.github.damontecres.wholphin.ui.formatBitrate
 import com.github.damontecres.wholphin.ui.formatBytes
@@ -107,7 +108,7 @@ internal class PlaybackDebugView(
         tables.setPadding(p8, p8, 0, 0)
         addView(tables, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(trackInfo, LayoutParams(LayoutParams.WRAP_CONTENT, 0, 1f).apply { topMargin = p8 })
-        viewTreeObserver.addOnGlobalFocusChangeListener { old, new ->
+        observeGlobalFocusWhileAttached { old, new ->
             val wasInside = old != null && isDescendant(old)
             val isInside = new != null && isDescendant(new)
             if (wasInside != isInside) onFocusInside(isInside)

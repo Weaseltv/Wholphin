@@ -30,10 +30,11 @@ import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.SearchEditTextBox
 import com.github.damontecres.wholphin.leanback.widget.dialog.AppDialog
 import com.github.damontecres.wholphin.leanback.widget.dialog.DialogOptions
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.search.SearchForViewModel
 import com.github.damontecres.wholphin.ui.search.SearchResult
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 
@@ -41,7 +42,7 @@ import org.jellyfin.sdk.model.api.BaseItemKind
  * `SearchForDialog` (no-Compose UI): a panel 80 % of the screen wide and 66 % tall (8dp above and below, no side
  * padding so rules and the divider reach its edges) with "Search Collections / Playlists", the voice button and the
  * search field, then Results and, under a divider, Suggestions (recently added), each a row of episode-height posters;
- * OK on one calls [onClick]. Typing searches after 750 ms, the keyboard's Search action and voice search at once; the
+ * OK on one calls [onClick]. Typing waits for a short pause, the keyboard's Search action and voice search at once. The
  * field's editing rules are the search pages' (OK starts editing, BACK stops it, then moves on).
  *
  * The host fragment owns [viewModel] (one per type, `SearchForViewModel.Factory`) and [voice] (created with the
@@ -66,6 +67,7 @@ internal class SearchForDialog(
     private var immediateSearchQuery: String? = null
     private var debounce: Job? = null
     private var stateJob: Job? = null
+    private var epoch = viewModel.state.value.epoch
 
     init {
         val content =
@@ -160,6 +162,7 @@ internal class SearchForDialog(
     /** A voice result from the host's [VoiceSearch]: search for it at once */
     fun onSpeechResult(spoken: String) {
         field.setText(spoken)
+        if (PerfFeatures.search) query = spoken
         triggerImmediateSearch(spoken)
         setQuery(spoken)
     }
@@ -172,23 +175,32 @@ internal class SearchForDialog(
             immediateSearchQuery = null
             return
         }
-        debounce =
-            owner.lifecycleScope.launch {
-                delay(750L)
-                viewModel.search(searchType, value)
-            }
+        if (!PerfFeatures.search) {
+            viewModel.editing()
+            if (value.isBlank()) return
+        }
+        debounce = viewModel.typed(owner.lifecycleScope, value)
     }
 
     private fun triggerImmediateSearch(value: String) {
-        immediateSearchQuery = value
+        if (PerfFeatures.search) debounce?.cancel() else immediateSearchQuery = value
         viewModel.search(searchType, value)
     }
 
     override fun onStart() {
         super.onStart()
+        if (PerfFeatures.search && epoch == viewModel.state.value.epoch && viewModel.state.value.query != query) {
+            viewModel.search(searchType, query)
+        }
         stateJob =
             owner.lifecycleScope.launch {
                 viewModel.state.collect { state ->
+                    if (PerfFeatures.search && state.epoch != epoch) {
+                        epoch = state.epoch
+                        debounce?.cancel()
+                        query = ""
+                        field.setText("")
+                    }
                     results.bind(state.results)
                     suggestions.bind(state.recent)
                 }
@@ -226,8 +238,15 @@ internal class SearchForDialog(
                 CardCallbacks(onClick = { _, item -> onClick(item) }, onLongClick = { _, _ -> }),
             )
         private var error: View? = null
+        private var lastResult: SearchResult? = null
 
         fun bind(result: SearchResult) {
+            if (PerfFeatures.search && lastResult === result) return
+            lastResult = result
+            if (PerfFeatures.search && result is SearchResult.Success && result.items.isNotEmpty() && cards.parent === view) {
+                cards.setCards(adapter, result.items)
+                return
+            }
             error?.let { view.removeView(it) }
             error = null
             view.removeView(titleOnly)
@@ -266,6 +285,7 @@ internal class SearchForDialog(
                         cards.setup(title, pageStyle.sectionAccent, pageStyle)
                         cards.setCards(adapter, result.items)
                         view.addView(cards)
+                        if (this === results) PerfTrace.stage("search_for_bound")
                     }
                 }
             }

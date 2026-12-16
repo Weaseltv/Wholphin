@@ -136,10 +136,13 @@ class WhatsNewService
         /** The pop-up waiting to be shown, if any */
         val entry: StateFlow<WhatsNewEntry?> = _entry.asStateFlow()
 
-        private var installedAt = NEVER
+        @Volatile private var installedAt = NEVER
 
-        /** Works out at start-up whether this install still owes a What's New pop-up. */
+        /** Activity recreation can overlap an earlier check on IO. Only one may publish at a time. */
+        @Synchronized
         fun check() {
+            // Dismiss records the install before clearing the entry. A pending popup needs no reread.
+            if (_entry.value != null) return
             val info =
                 try {
                     context.packageManager.getPackageInfo(context.packageName, 0)

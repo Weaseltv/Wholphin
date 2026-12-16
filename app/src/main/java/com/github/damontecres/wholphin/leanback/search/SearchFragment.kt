@@ -1,14 +1,17 @@
 package com.github.damontecres.wholphin.leanback.search
 
 import android.content.Context
+import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
+import android.view.inputmethod.BaseInputConnection
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
@@ -37,14 +40,23 @@ import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.AppTabRow
 import com.github.damontecres.wholphin.leanback.widget.control.SearchEditTextBox
 import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
+import com.github.damontecres.wholphin.leanback.widget.observeGlobalFocusWhileAttached
 import com.github.damontecres.wholphin.leanback.widget.text.TimeDisplayView
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.data.RowColumn
+import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.search.PrimarySearchTypes
 import com.github.damontecres.wholphin.ui.search.SearchResult
 import com.github.damontecres.wholphin.ui.search.SearchState
 import com.github.damontecres.wholphin.ui.search.SearchViewModel
+import com.github.damontecres.wholphin.ui.search.WHOLE_EDIT_DELAY_MS
+import com.github.damontecres.wholphin.ui.search.isWholeEdit
+import com.github.damontecres.wholphin.ui.search.searchDelayMs
+import com.github.damontecres.wholphin.ui.search.searchSelection
 import com.github.damontecres.wholphin.ui.titleStringRes
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Job
@@ -63,17 +75,13 @@ private const val SEERR_ROW = TAB_ROW + 1
 private const val COMBINED_ROW = SEERR_ROW
 private const val RESULTS_START = SEERR_ROW + 1
 
-/** Typing waits this long before searching; the keyboard's Search action and voice search at once */
-private const val SEARCH_DELAY_MS = 750L
-
 /**
  * The Search page (`SearchPage`, no-Compose UI): the search bar (voice button, field, View options), on WeaselTV the
  * primary type switches, the Library / Requests tabs (combined results with Seerr), and the results: a row per type
  * for the library or a combined library grid, plus separate request rows for movies and series.
  *
- * Behaviour kept from the old page: typing searches after 750 ms, the keyboard's Search action and voice search at
- * once; after a submitted search, focus moves to the first row that found something once the rows before it are done
- * (the old effect's row arithmetic is kept, see [autoFocusResults]); BACK on the field stops editing, then moves on;
+ * Typing waits for a short pause (shorter for a paste or a whole-text replacement), the keyboard's Search action
+ * and voice search run at once. BACK on the field stops editing, then moves on.
  * long press on a library card opens the context menu; scrolling the combined grid past its first row hides the type
  * switches and tabs.
  */
@@ -92,6 +100,14 @@ class SearchFragment : DestinationFragment() {
     private var combinedMode = false
     private var voiceButtonVisible = true
     private var debounceJob: Job? = null
+    private var epoch: Long? = null
+    private var renderedEdit = -1L
+    private var timedEdit = -1L
+    private var timedEmpty = -1L
+    private var inputNanos = 0L
+    private var clearedQuery = ""
+    private var clearedAt = 0L
+    private var pendingFocus = 0L
     private var tabsKey: Pair<Boolean, Boolean>? = null
     private var shownTabTitles: List<String>? = null
 
@@ -109,7 +125,6 @@ class SearchFragment : DestinationFragment() {
     private lateinit var requestRows: RequestResultRows
     private val typeRows = HashMap<BaseItemKind, ResultRow<BaseItem>>()
     private var noResultsRow: PlaceholderRowView? = null
-    private var focusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
 
     private var viewOptionsDialog: SearchViewOptionsDialog? = null
     private var typeDialog: SearchTypeOptionsDialog? = null
@@ -117,6 +132,7 @@ class SearchFragment : DestinationFragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         query = requireDestination<Destination.Search>().query
+        epoch = viewModel.state.value.epoch
         val prefs = preferences.appPreferences.interfacePreferences.searchPreferences
         combinedMode = prefs.combinedSearchResults
         voiceButtonVisible = prefs.showVoiceSearchButton
@@ -228,6 +244,7 @@ class SearchFragment : DestinationFragment() {
             CombinedResultsView(
                 context,
                 pageStyle = { pageStyle },
+                preserveSelection = PerfFeatures.search,
                 presenter =
                     cardPresenter<BaseItem, GridCardView>(::GridCardView) { card, item, _, w ->
                         card.bind(item, pageStyle, w)
@@ -235,13 +252,17 @@ class SearchFragment : DestinationFragment() {
                 callbacks =
                     CardGridCallbacks(
                         onClick = { index, item ->
-                            setPosition(RowColumn(COMBINED_ROW, index))
-                            onClickItem(item)
+                            if (viewModel.isCurrent(renderedEdit)) {
+                                setPosition(RowColumn(COMBINED_ROW, index))
+                                onClickItem(item)
+                            }
                         },
                         onLongClick = { index, item -> onLongClickItem(COMBINED_ROW, index, item) },
                         onClickPlay = { index, item ->
-                            setPosition(RowColumn(COMBINED_ROW, index))
-                            viewModel.navigationManager.navigateTo(Destination.Playback(item))
+                            if (viewModel.isCurrent(renderedEdit)) {
+                                setPosition(RowColumn(COMBINED_ROW, index))
+                                viewModel.navigationManager.navigateTo(Destination.Playback(item))
+                            }
                         },
                         onPosition = { columns, index -> onGridPosition(columns, index) },
                     ),
@@ -251,8 +272,10 @@ class SearchFragment : DestinationFragment() {
                 this,
                 rowsList,
                 onClick = { index, item ->
-                    setPosition(RowColumn(SEERR_ROW, index))
-                    viewModel.navigationManager.navigateTo(item.destination)
+                    if (viewModel.isCurrent(renderedEdit)) {
+                        setPosition(RowColumn(SEERR_ROW, index))
+                        viewModel.navigationManager.navigateTo(item.destination)
+                    }
                 },
             )
         content.addView(
@@ -273,11 +296,13 @@ class SearchFragment : DestinationFragment() {
     ) {
         super.onViewCreated(view, savedInstanceState)
         voice.start(viewLifecycleOwner)
-        focusListener =
-            ViewTreeObserver
-                .OnGlobalFocusChangeListener { _, newFocus ->
-                    if (newFocus != null && isDescendant(newFocus, tabs)) setPosition(RowColumn(TAB_ROW, 0))
-                }.also { view.viewTreeObserver.addOnGlobalFocusChangeListener(it) }
+        view.observeGlobalFocusWhileAttached { _, newFocus ->
+            if (PerfFeatures.search) {
+                if (newFocus !== field.box.editText) cancelPendingFocus()
+                if (newFocus != null && isDescendant(newFocus, header)) setPosition(RowColumn(SEARCH_ROW, 0))
+            }
+            if (newFocus != null && isDescendant(newFocus, tabs)) setPosition(RowColumn(TAB_ROW, 0))
+        }
 
         // Start with the current preferences, then follow changes from View options
         viewModel.userPreferencesService.flow
@@ -287,21 +312,47 @@ class SearchFragment : DestinationFragment() {
                 combinedMode = prefs.combinedSearchResults
                 voiceButtonVisible = prefs.showVoiceSearchButton
                 viewOptionsDialog?.update(combinedMode, voiceButtonVisible)
-                if (combinedChanged) restartDebounce()
+                if (combinedChanged) {
+                    if (PerfFeatures.search) {
+                        debounceJob?.cancel()
+                        cancelPendingFocus()
+                        showHeader = true
+                        selectedTab = 0
+                        viewModel.search(query, combinedMode)
+                    } else {
+                        restartDebounce()
+                    }
+                }
                 render()
             }
         combine(viewModel.state, viewModel.seerrActive) { state, active -> state to active }
-            .collectWhileStarted { (state, active) ->
+            .collectWhileStarted { (snapshot, active) ->
+                val state = if (PerfFeatures.search) viewModel.state.value else snapshot
+                if (PerfFeatures.search && state.epoch != epoch) {
+                    epoch = state.epoch
+                    debounceJob?.cancel()
+                    cancelPendingFocus()
+                    query = ""
+                    field.setText("")
+                    showHeader = true
+                }
                 typeDialog?.update(state.excludedSearchableTypes, state.discoverEnabled)
                 render(state, active)
                 autoFocusResults(state, active)
             }
+        if (query.isNotBlank()) {
+            inputNanos = NavTiming.nanoTime()
+            PerfTrace.stage("search_input")
+        }
         restartDebounce()
     }
 
     override fun onDestroyView() {
-        focusListener?.let { view?.viewTreeObserver?.removeOnGlobalFocusChangeListener(it) }
-        focusListener = null
+        cancelPendingFocus()
+        debounceJob?.cancel()
+        typeRows.clear()
+        noResultsRow = null
+        shownTabTitles = null
         voice.release()
         viewOptionsDialog?.dismiss()
         typeDialog?.dismiss()
@@ -311,13 +362,17 @@ class SearchFragment : DestinationFragment() {
     }
 
     override fun onPause() {
+        cancelPendingFocus()
         voice.stop()
         super.onPause()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (hidden) voice.stop()
+        if (hidden) {
+            cancelPendingFocus()
+            voice.stop()
+        }
     }
 
     override fun onScreenFocus(restoring: Boolean) {
@@ -332,6 +387,7 @@ class SearchFragment : DestinationFragment() {
     override fun onPreviewKeyEvent(event: KeyEvent): Boolean = field.handleKey(event)
 
     override fun onBackPressed(): Boolean {
+        cancelPendingFocus()
         if (field.handleBack()) return true
         if (libraryResults.view.visibility == View.VISIBLE && libraryResults.grid.hasFocus()) return libraryResults.grid.onBackPressed()
         return requestRows.onBackPressed()
@@ -350,35 +406,71 @@ class SearchFragment : DestinationFragment() {
         fromUser: Boolean,
     ) {
         if (value == query) return
+        inputNanos = NavTiming.nanoTime()
+        if (PerfFeatures.benchmark) PerfTrace.stage("search_input") else PerfTrace.begin("search_input")
+        cancelPendingFocus()
+        val whole = fromUser && wholeEdit(value)
         query = value
         if (!fromUser) field.setText(value)
         // `searchClicked` was remembered per query
         searchClicked = false
-        restartDebounce()
+        restartDebounce(whole)
         render()
     }
 
-    /** The old `LaunchedEffect(query, combinedMode)`: search 750 ms after the last change, unless already searched */
-    private fun restartDebounce() {
+    /**
+     * [isWholeEdit] for a change the user made. A field emptied moments ago is compared with the text it held,
+     * so an input method or remote that clears the field before writing each key still counts as typing.
+     */
+    private fun wholeEdit(value: String): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val before = if (query.isEmpty() && now - clearedAt < WHOLE_EDIT_DELAY_MS) clearedQuery else query
+        if (value.isEmpty()) {
+            clearedQuery = query
+            clearedAt = now
+        }
+        val composing =
+            field.box.editText.text
+                ?.let { BaseInputConnection.getComposingSpanStart(it) >= 0 } ?: return false
+        return isWholeEdit(before, value, composing)
+    }
+
+    /** The old `LaunchedEffect(query, combinedMode)`: search shortly after the last change, unless already searched */
+    private fun restartDebounce(whole: Boolean = false) {
         debounceJob?.cancel()
         if (view == null) return
-        if (immediateSearchQuery == query) {
+        if (!PerfFeatures.search && immediateSearchQuery == query) {
             immediateSearchQuery = null
             return
         }
         val q = query
+        viewModel.editing(q)
+        if (q.isBlank()) return
         val combined = combinedMode
+        val owner = epoch
         debounceJob =
             launchWhileStarted {
-                delay(SEARCH_DELAY_MS)
-                viewModel.search(q, combined)
+                if (PerfFeatures.search) {
+                    viewModel.typed(q, combined, whole) {
+                        q == query && combined == combinedMode && owner == viewModel.state.value.epoch
+                    }
+                } else {
+                    delay(searchDelayMs(q))
+                    viewModel.search(q, combined)
+                }
             }
     }
 
     private fun triggerImmediateSearch(searchQuery: String) {
-        immediateSearchQuery = searchQuery
+        if (PerfFeatures.search) {
+            debounceJob?.cancel()
+            cancelPendingFocus()
+        } else {
+            immediateSearchQuery = searchQuery
+        }
         searchClicked = true
         viewModel.search(searchQuery, combinedMode)
+        if (PerfFeatures.search) autoFocusResults(viewModel.state.value, viewModel.seerrActive.value)
     }
 
     private fun setPosition(position: RowColumn) {
@@ -387,6 +479,7 @@ class SearchFragment : DestinationFragment() {
     }
 
     private fun onClickItem(item: BaseItem) {
+        if (!viewModel.isCurrent(renderedEdit)) return
         Timber.v("Clicked %s, type=%s", item.id, item.type)
         viewModel.navigationManager.navigateTo(item.destination())
     }
@@ -396,6 +489,7 @@ class SearchFragment : DestinationFragment() {
         index: Int,
         item: BaseItem,
     ) {
+        if (!viewModel.isCurrent(renderedEdit)) return
         setPosition(RowColumn(rowIndex, index))
         contextMenu.showContextMenu(index, item, view?.findFocus())
     }
@@ -428,6 +522,12 @@ class SearchFragment : DestinationFragment() {
         seerrActive: Boolean,
     ) {
         if (view == null) return
+        if (PerfFeatures.search && renderedEdit != state.edit) {
+            libraryResults.startOver()
+            requestRows.startOver()
+            showHeader = true
+        }
+        renderedEdit = state.edit
         // The selected tab started over when Seerr or Requests search was switched on or off, and with no query
         val key = seerrActive to state.discoverEnabled
         if (key != tabsKey) {
@@ -450,8 +550,9 @@ class SearchFragment : DestinationFragment() {
         if (shownTabTitles != tabTitles) {
             shownTabTitles = tabTitles
             tabs.setTabs(tabTitles, selectedTab)
+        } else if (tabs.selectedIndex != selectedTab) {
+            tabs.selectedIndex = selectedTab
         }
-        tabs.selectedIndex = selectedTab
         val showTabs = discoverShown && query.isNotBlank() && showHeader && combinedMode
         tabs.visibility = if (showTabs) View.VISIBLE else View.GONE
 
@@ -464,6 +565,7 @@ class SearchFragment : DestinationFragment() {
             combinedMode -> rowsList.setRows(requestRows.bind(state.seerrResults, query))
             else -> renderRows(state, discoverShown)
         }
+        if (isLibraryTab) traceLibraryResult(state)
     }
 
     private fun renderRows(
@@ -495,7 +597,7 @@ class SearchFragment : DestinationFragment() {
         val allEmpty =
             shown.isEmpty() &&
                 query.isNotBlank() &&
-                state.includedSearchableTypes.isNotEmpty() &&
+                (state.includedSearchableTypes.isNotEmpty() || (PerfFeatures.search && state.possibleSearchableTypes.isNotEmpty())) &&
                 state.includedSearchableTypes.all { state.results[it] is SearchResult.Success }
         if (allEmpty) {
             val row = noResultsRow ?: PlaceholderRowView(context).also { noResultsRow = it }
@@ -509,14 +611,19 @@ class SearchFragment : DestinationFragment() {
             )
             shown += row
         }
+        val focused = if (PerfFeatures.search && rowsList.hasFocus()) rowsList.rows.firstOrNull { it.hasFocus() } else null
         rowsList.setRows(shown)
+        if (focused != null) {
+            val index = shown.indexOf(focused)
+            if (index >= 0 && rowsList.selectedPosition != index) rowsList.selectedPosition = index
+        }
     }
 
     /** `SearchPageCard`: episodes as titled banner cards, people as person cards, the rest as 2:3 posters */
     private fun typeRowPresenter(type: BaseItemKind): CardPresenter<BaseItem> =
         when (type) {
             BaseItemKind.EPISODE -> {
-                cardPresenter<BaseItem, BannerCardView>(::BannerCardView) { card, item, _, _ ->
+                cardPresenter<BaseItem, BannerCardView>(::BannerCardView, ::cardKey) { card, item, _, _ ->
                     card.bind(
                         item,
                         pageStyle,
@@ -539,20 +646,123 @@ class SearchFragment : DestinationFragment() {
             }
 
             BaseItemKind.PERSON -> {
-                cardPresenter<BaseItem, PersonCardView>(::PersonCardView) { card, item, _, _ ->
+                cardPresenter<BaseItem, PersonCardView>(::PersonCardView, ::cardKey) { card, item, _, _ ->
                     val url = item?.let { CardImages.imageUrlService(card.context).getItemImageUrl(it, ImageType.PRIMARY) }
                     card.bind(item?.name ?: "", null, url, item?.favorite ?: false, pageStyle)
                 }
             }
 
             else -> {
-                cardPresenter<BaseItem, SeasonCardView>(::SeasonCardView) { card, item, _, _ ->
+                cardPresenter<BaseItem, SeasonCardView>(::SeasonCardView, ::cardKey) { card, item, _, _ ->
                     card.bind(item, pageStyle, imageHeightDp = CardDimens.HEIGHT_2X3_DP.toFloat(), showImageOverlay = true)
                 }
             }
         }
 
+    private fun cardKey(
+        item: BaseItem?,
+        position: Int,
+    ): Any = if (PerfFeatures.search) item?.id ?: position else position
+
+    /** A bound list may still be off screen or waiting for layout. Time the first visible real card. */
+    private fun traceLibraryResult(state: SearchState) {
+        if (state.trace == null || query.isBlank() || timedEdit == state.edit) return
+        val results = if (combinedMode) listOf(state.combinedResults) else state.results.values
+        if (results.none { it is SearchResult.Success && it.items.isNotEmpty() }) {
+            if (timedEmpty != state.edit && results.isNotEmpty() && results.all { it is SearchResult.Success && !it.awaitingIndex }) {
+                timedEmpty = state.edit
+                PerfTrace.stage("search_empty", state.trace)
+            }
+            return
+        }
+        PerfTrace.stage("search_bound", state.trace)
+        root.doOnPreDraw { page ->
+            if (view !== page || !isTopScreen || selectedTab != 0 || timedEdit == state.edit ||
+                state.edit != renderedEdit || !viewModel.isCurrent(state.edit)
+            ) {
+                return@doOnPreDraw
+            }
+            val visible =
+                if (combinedMode) {
+                    libraryResults.showsGrid && libraryResults.grid.grid.hasVisibleCard()
+                } else {
+                    state.includedSearchableTypes.any { typeRows[it]?.hasVisibleCard() == true }
+                }
+            if (visible) {
+                timedEdit = state.edit
+                PerfTrace.stage("search_result", state.trace)
+                if (inputNanos != 0L) {
+                    Timber.i(
+                        "Nav timing: Search input to first visible library match %d ms",
+                        (NavTiming.nanoTime() - inputNanos) / 1_000_000,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun ViewGroup.hasVisibleCard(): Boolean {
+        if (!isShown) return false
+        val rect = Rect()
+        return (0 until childCount).any { i ->
+            val child = getChildAt(i)
+            child.hasFocusable() && child.getGlobalVisibleRect(rect)
+        }
+    }
+
     // ---- focus ----
+
+    private fun cancelPendingFocus() {
+        if (PerfFeatures.search) {
+            pendingFocus++
+            searchClicked = false
+        }
+    }
+
+    /** Only an explicit submit from the field can move focus. Ignore subsequent merges and stale layout callbacks. */
+    private fun focusSubmittedMatch(state: SearchState) {
+        if (!searchClicked || !field.box.editText.isFocused || !isTopScreen) return
+        val tab = selectedTab
+        val combined = combinedMode
+        val type = state.includedSearchableTypes.firstOrNull { state.results[it].hasMatches() }
+        when {
+            combined && tab == 0 && !state.combinedResults.hasMatches() -> return
+
+            combined && tab != 0 && !state.seerrResults.hasMatches() -> return
+
+            !combined && type == null &&
+                (!state.seerrResults.hasMatches() || state.results.values.any { it == SearchResult.Searching }) -> return
+        }
+        val request = ++pendingFocus
+        searchClicked = false
+        root.doOnPreDraw { page ->
+            fun current() =
+                request == pendingFocus && view === page && isTopScreen && page.hasWindowFocus() && field.box.editText.isFocused &&
+                    combined == combinedMode && selectedTab == tab && renderedEdit == state.edit && viewModel.isCurrent(state.edit)
+            if (!current()) return@doOnPreDraw
+            when {
+                combined && tab == 0 -> {
+                    if (libraryResults.showsGrid) libraryResults.grid.grid.requestFocus()
+                }
+
+                !combined && type != null -> {
+                    typeRows[type]?.focus(rowsList, ::current)
+                }
+
+                else -> {
+                    requestRows.focusFirst(::current)
+                }
+            }
+        }
+        root.invalidate()
+    }
+
+    private fun SearchResult?.hasMatches() =
+        when (this) {
+            is SearchResult.Success -> items.isNotEmpty()
+            is SearchResult.SuccessSeerr -> items.isNotEmpty()
+            else -> false
+        }
 
     /**
      * The old effect after a submitted search: once the first section with results has no searching section before it,
@@ -563,6 +773,10 @@ class SearchFragment : DestinationFragment() {
         state: SearchState,
         seerrActive: Boolean,
     ) {
+        if (PerfFeatures.search) {
+            focusSubmittedMatch(state)
+            return
+        }
         if (!searchClicked || viewModel.position.value.row > TAB_ROW || !isTopScreen) return
         val isLibraryTab = selectedTab == 0
         val results =
@@ -681,7 +895,7 @@ class SearchFragment : DestinationFragment() {
      * One results row (`SearchRowResult`): "Searching…" or the error under the row title, or the cards; nothing
      * without a query or results. One adapter for the row's life, so its scroll and focus survive updates.
      */
-    private inner class ResultRow<T : Any>(
+    private inner class ResultRow<T : CardGridItem>(
         context: Context,
         var rowIndex: Int,
         presenter: CardPresenter<T>,
@@ -691,6 +905,10 @@ class SearchFragment : DestinationFragment() {
         private val cards = CardRowView(context)
         private val adapter = CardRowAdapter(presenter)
         private var lastWasCards = false
+        private var lastResult: SearchResult? = null
+        private var lastStyle: CardRowStyle? = null
+        private var lastPageStyle = pageStyle
+        private var lastTheme = AppTheme.theme
         private var title = ""
         var callbacks: CardCallbacks<T>
             get() = adapter.callbacks
@@ -715,8 +933,20 @@ class SearchFragment : DestinationFragment() {
             title: String,
             result: SearchResult,
         ): Boolean {
-            this.title = title
             val style = style()
+            // Other sections publish independently. Updating the same "Searching…" view
+            // rewrites its text, typography and margins during the first result's layout.
+            if (PerfFeatures.search && lastResult === result && this.title == title &&
+                (lastWasCards || result === SearchResult.Searching) &&
+                lastStyle == style && lastPageStyle == pageStyle && lastTheme == AppTheme.theme
+            ) {
+                return true
+            }
+            lastResult = result
+            this.title = title
+            lastStyle = style
+            lastPageStyle = pageStyle
+            lastTheme = AppTheme.theme
 
             fun message(
                 text: String,
@@ -742,7 +972,10 @@ class SearchFragment : DestinationFragment() {
                 placeholder.visibility = View.GONE
                 cards.visibility = View.VISIBLE
                 cards.setup(title, pageStyle.sectionAccent, pageStyle, style)
+                val keep =
+                    if (lastWasCards && cards.hasFocus()) searchSelection(adapter.items, items, cards.strip.selectedPosition) else null
                 cards.setCards(adapter, items)
+                if (keep != null && keep != cards.strip.selectedPosition) cards.strip.selectedPosition = keep
                 // A row that comes back after "Searching…" starts at its first card, like a new Compose row
                 if (!lastWasCards) cards.strip.selectedPosition = 0
                 lastWasCards = true
@@ -758,16 +991,25 @@ class SearchFragment : DestinationFragment() {
         }
 
         fun restyle() {
-            if (cards.visibility == View.VISIBLE) {
+            if (lastWasCards) {
                 cards.setup(title, pageStyle.sectionAccent, pageStyle, style())
                 adapter.notifyDataSetChanged()
+            } else {
+                lastResult?.let { bind(title, it) }
             }
         }
 
-        fun focus(list: PageRowsView): Boolean {
+        fun hasVisibleCard() = lastWasCards && cards.strip.hasVisibleCard()
+
+        fun focus(
+            list: PageRowsView,
+            stillWanted: () -> Boolean = { true },
+        ): Boolean {
             if (cards.visibility != View.VISIBLE || view !in list.rows) return false
             // Focus the row's cards once the list has laid the row out
-            list.selectRow(view) { cards.strip.requestFocus() }
+            list.selectRow(view) {
+                if (stillWanted() && lastWasCards && cards.isShown) cards.strip.requestFocus()
+            }
             return true
         }
     }

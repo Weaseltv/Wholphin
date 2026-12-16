@@ -54,8 +54,15 @@ class SeerrService
         suspend fun search(
             query: String,
             page: Int = 1,
+        ): List<SeerrSearchResult> = search(api, query, page)
+
+        // A queued search must stay on the same Requests session as the edit that started it.
+        internal suspend fun search(
+            client: SeerrApiClient,
+            query: String,
+            page: Int,
         ): List<SeerrSearchResult> =
-            api
+            client
                 .search(query = query, page = page)
                 .results
                 .orEmpty()

@@ -1,47 +1,72 @@
 package com.github.damontecres.wholphin.services
 
 import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnectException
+import com.github.damontecres.wholphin.api.seerr.infrastructure.ApiResponse
 import com.github.damontecres.wholphin.api.seerr.infrastructure.ClientException
+import com.github.damontecres.wholphin.api.seerr.infrastructure.ServerException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
-/**
- * WeaselFin: when the app may run the Seerr sign-in again after it failed.
- *
- * The request server's fail2ban jail counts 401/403 answers on /api/v1/auth/ and
- * bans the whole household IP (media server included) for an hour after five in
- * ten minutes. So a refusal is retried only after [REFUSAL_COOLDOWN_MS], longer
- * than that window, which keeps one TV to at most one strike per window however
- * often it is brought to the foreground. Anything else (server down, timeout)
- * is retried after [FAILURE_COOLDOWN_MS], enough to stop a resume/pause loop
- * from hammering a server that is already struggling.
- *
- * Pure, so it is unit-tested without Android.
- */
+/** Retry policy for automatic Requests sign-in. No media requests use this gate. */
 object SeerrReconnectPolicy {
-    const val REFUSAL_COOLDOWN_MS: Long = 15L * 60L * 1000L
-    const val FAILURE_COOLDOWN_MS: Long = 60L * 1000L
+    // A refusal must outlast the server's ten-minute failed-login window.
+    const val REFUSAL_COOLDOWN_MS = 15 * 60_000L
+    const val FAILURE_COOLDOWN_MS = 60_000L
+    const val THROTTLE_COOLDOWN_MS = 2 * 60_000L
+    const val MAX_COOLDOWN_MS = 60 * 60_000L
 
-    /** 401/403 from Seerr: this account is not allowed in (yet). */
-    fun isRefusal(ex: Throwable): Boolean {
-        val code =
+    private fun status(ex: Throwable): Int? =
+        when (ex) {
+            is SeerrQuickConnectException -> ex.statusCode
+            is ClientException -> ex.statusCode
+            is ServerException -> ex.statusCode
+            else -> null
+        }
+
+    fun isRefusal(ex: Throwable) = status(ex) in listOf(401, 403)
+
+    fun isThrottled(ex: Throwable) = status(ex) == 429
+
+    private fun retryAfter(ex: Throwable): String? {
+        val response =
             when (ex) {
-                is SeerrQuickConnectException -> ex.statusCode
-                is ClientException -> ex.statusCode
+                is SeerrQuickConnectException -> return ex.retryAfter
+                is ClientException -> ex.response
+                is ServerException -> ex.response
                 else -> null
             }
-        return code == 401 || code == 403
+        return (response as? ApiResponse<*>)
+            ?.headers
+            ?.entries
+            ?.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
+            ?.value
+            ?.firstOrNull()
     }
 
-    /**
-     * Whether a new attempt is allowed [now], given when the last attempt for
-     * this user happened and how it ended. No previous attempt: always allowed.
-     */
-    fun mayRetry(
-        lastAttemptAt: Long?,
-        lastWasRefusal: Boolean,
+    fun retryAt(
+        ex: Throwable,
         now: Long,
-    ): Boolean {
-        if (lastAttemptAt == null) return true
-        val gap = if (lastWasRefusal) REFUSAL_COOLDOWN_MS else FAILURE_COOLDOWN_MS
-        return now - lastAttemptAt >= gap
+    ): Long {
+        val header = retryAfter(ex)?.trim()
+        val fallback =
+            when {
+                isRefusal(ex) -> REFUSAL_COOLDOWN_MS
+                isThrottled(ex) -> THROTTLE_COOLDOWN_MS
+                else -> FAILURE_COOLDOWN_MS
+            }
+        val delay =
+            header?.toLongOrNull()?.coerceIn(0L, MAX_COOLDOWN_MS / 1000L)?.times(1000L)
+                ?: header?.let {
+                    runCatching {
+                        ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - now
+                    }.getOrNull()
+                }
+        return now + (delay ?: fallback).coerceIn(fallback, MAX_COOLDOWN_MS)
     }
+
+    // A bad clock or a restored preference must never lock Requests out indefinitely.
+    fun mayRetry(
+        retryAt: Long,
+        now: Long,
+    ): Boolean = retryAt - now !in 1L..MAX_COOLDOWN_MS
 }

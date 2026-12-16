@@ -103,9 +103,9 @@ internal class CoachMarkOverlayView(
     private val tour: CoachMarkTour,
     private val navigationManager: NavigationManager,
 ) : FrameLayout(context) {
-    private val scrim = ScrimView(context)
-    private val fullCard = CardView(context, compact = false)
-    private val compactCard = CardView(context, compact = true)
+    private lateinit var scrim: ScrimView
+    private lateinit var fullCard: CardView
+    private lateinit var compactCard: CardView
     private var picture: View? = null
 
     private var state: CoachMarkState? = null
@@ -137,6 +137,14 @@ internal class CoachMarkOverlayView(
         isFocusable = false
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         visibility = GONE
+    }
+
+    // The tour only runs on request from Settings. Keep both card layouts out of every ordinary launch.
+    private fun ensureContent() {
+        if (::scrim.isInitialized) return
+        scrim = ScrimView(context)
+        fullCard = CardView(context, compact = false)
+        compactCard = CardView(context, compact = true)
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(fullCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(compactCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
@@ -195,6 +203,7 @@ internal class CoachMarkOverlayView(
             return
         }
         if (old == null) {
+            ensureContent()
             // The overlay fades in over 250 ms when the tour starts
             visibility = VISIBLE
             holePlaced = false
@@ -265,6 +274,7 @@ internal class CoachMarkOverlayView(
     }
 
     private fun hideOverlay() {
+        if (!::scrim.isInitialized) return
         following = false
         Choreographer.getInstance().removeFrameCallback(frame)
         pulseAnimator?.cancel()
@@ -383,6 +393,7 @@ internal class CoachMarkOverlayView(
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
+        if (!::scrim.isInitialized) return
         scrim.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
         val marginX = context.dp(48)
         // Wide enough for most bodies to fit on two lines
@@ -404,6 +415,7 @@ internal class CoachMarkOverlayView(
         right: Int,
         bottom: Int,
     ) {
+        if (!::scrim.isInitialized) return
         val w = right - left
         val h = bottom - top
         scrim.layout(0, 0, w, h)

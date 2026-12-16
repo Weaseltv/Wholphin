@@ -1,25 +1,33 @@
 package com.github.damontecres.wholphin.services
 
 import android.content.Context
+import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import com.github.damontecres.wholphin.services.hilt.IoCoroutineScope
 import com.github.damontecres.wholphin.util.FuzzySearch
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
+import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.UserPolicy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.serializer.UUIDSerializer
 import timber.log.Timber
@@ -43,8 +51,9 @@ class SearchIndexService
         @param:ApplicationContext private val context: Context,
         private val api: ApiClient,
         private val kidContentGuard: KidContentGuard,
+        private val repository: ServerRepository,
+        @param:IoCoroutineScope private val scope: CoroutineScope,
     ) {
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val json = Json { ignoreUnknownKeys = true }
         private val lock = Mutex()
 
@@ -56,6 +65,16 @@ class SearchIndexService
             val savedAt: Long,
             val entries: List<FuzzySearch.Entry>,
         ) {
+            // Built once on the index worker. Row searches needn't scan the whole catalogue per type and edit.
+            private val byType = if (PerfFeatures.search) entries.groupBy { it.type } else emptyMap()
+
+            internal fun entriesFor(types: List<BaseItemKind>): List<FuzzySearch.Entry> =
+                when {
+                    types.size == 1 && PerfFeatures.search -> byType[types.first()].orEmpty()
+                    PerfFeatures.search && types.containsAll(byType.keys) -> entries
+                    else -> entries.filter { it.type in types }
+                }
+
             /** Whether this is the member's index and has their titles of [types]. */
             fun holds(
                 serverId: UUID,
@@ -94,10 +113,79 @@ class SearchIndexService
             fun holds(other: IndexKey) = serverId == other.serverId && userId == other.userId && types.containsAll(other.types)
         }
 
-        /** The member Search last warmed the index for, as (server, user). */
-        private var member: Pair<UUID, UUID>? = null
+        /** The session that owns the published index and any refresh. */
+        private var member: SearchProfile? = null
         private var refresh: Job? = null
         private var refreshing: IndexKey? = null
+
+        private class Prepared(
+            val profile: SearchProfile,
+            val policy: UserPolicy,
+            val read: Deferred<Index?>,
+        )
+
+        private var prepared: Prepared? = null
+
+        init {
+            // Home can prepare a large index that is never consumed. Release it even when the
+            // new profile never opens Search, and stop an earlier session's pending refresh.
+            scope.launch {
+                repository.sessionEpoch.collect {
+                    lock.withLock { discardExpiredSession() }
+                }
+            }
+        }
+
+        /** Called under lock. Read the latest epoch after waiting, since emissions may coalesce. */
+        private fun discardExpiredSession() {
+            val epoch = repository.sessionEpoch.value
+            if (prepared != null && prepared?.profile?.epoch != epoch) {
+                prepared?.read?.cancel()
+                prepared = null
+            }
+            if (member != null && member?.epoch != epoch) {
+                member = null
+                refresh?.cancel()
+                refresh = null
+                refreshing = null
+                _index.value = null
+            }
+        }
+
+        private fun eligible(
+            profile: SearchProfile,
+            policy: UserPolicy,
+        ): Boolean {
+            if (!profile.current(repository)) return false
+            val user = repository.currentUser ?: return false
+            val dto = repository.currentUserDto ?: return false
+            return user.policyState == PolicyState.ADULT && user.maxParentalRating == null && !user.accessToken.isNullOrBlank() &&
+                dto.id == profile.userId && dto.policy == policy && !policy.isDisabled && policy.maxParentalRating == null &&
+                (policy.enableAllFolders || !policy.enabledFolders.isNullOrEmpty())
+        }
+
+        /** After the first adult Home refresh, prepare one saved copy privately. Only Search may publish or refresh it. */
+        internal suspend fun prepare(
+            profile: SearchProfile,
+            policy: UserPolicy,
+        ) {
+            if (!PerfFeatures.search) return
+            lock.withLock {
+                discardExpiredSession()
+                if (member != null || prepared?.profile == profile || !eligible(profile, policy)) return
+                prepared?.read?.cancel()
+                val trace = PerfTrace.token()
+                val read =
+                    scope.async {
+                        if (!eligible(profile, policy)) return@async null
+                        PerfTrace.stage("search_index_prepare", trace)
+                        readSaved(profile.serverId, profile.userId, preparing = true)
+                            ?.takeIf { eligible(profile, policy) }
+                            ?.also { PerfTrace.stage("search_index_prepared", trace) }
+                    }
+                prepared = Prepared(profile, policy, read)
+            }
+        }
 
         /**
          * Make the member's index of [types] ready: load the saved copy if it isn't in memory, and fetch
@@ -110,13 +198,39 @@ class SearchIndexService
             types: Set<BaseItemKind>,
         ) {
             if (types.isEmpty()) return
+            val trace = PerfTrace.token()
             val wanted = IndexKey(serverId, userId, types)
-            scope.launch {
+            val profile = SearchProfile(repository.sessionEpoch.value, serverId, userId)
+            // Publish alongside session changes on Main. Disk reads and network refreshes stay on IO.
+            scope.launch(WholphinDispatchers.Main.immediate) {
+                val opening =
+                    lock.withLock {
+                        if (!profile.current(repository)) return@launch
+                        discardExpiredSession()
+                        member = profile
+                        prepared?.takeIf { it.profile == profile && eligible(profile, it.policy) }
+                    }
+                // Join only this session's read. A switch can start its own Search without waiting on the old disk job.
+                val ready = opening?.read?.await()
                 lock.withLock {
-                    member = serverId to userId
+                    if (!profile.current(repository)) return@withLock
+                    prepared?.read?.cancel()
+                    prepared = null
                     val current =
                         _index.value?.takeIf { it.serverId == serverId && it.userId == userId }
-                            ?: readSaved(serverId, userId).also { _index.value = it }
+                            ?: run {
+                                PerfTrace.stage("search_index_read", trace)
+                                val loaded =
+                                    if (opening != null && ready != null && eligible(profile, opening.policy)) {
+                                        ready
+                                    } else {
+                                        withContext(WholphinDispatchers.IO) { readSaved(serverId, userId) }
+                                    }
+                                if (!profile.current(repository)) return@withLock
+                                _index.value = loaded
+                                PerfTrace.stage(if (loaded == null) "search_index_absent" else "search_index_loaded", trace)
+                                loaded
+                            }
                     if (current != null &&
                         current.holds(serverId, userId, types) &&
                         age(current.savedAt) < REFRESH_AFTER.inWholeMilliseconds
@@ -127,18 +241,23 @@ class SearchIndexService
                     if (refresh?.isActive == true && refreshing?.holds(wanted) == true) return@withLock
                     refresh?.cancel()
                     refreshing = wanted
-                    refresh = scope.launch { fetchAndSave(wanted) }
+                    refresh = scope.launch { fetchAndSave(wanted, profile, trace) }
                 }
             }
         }
 
-        private suspend fun fetchAndSave(wanted: IndexKey) {
+        private suspend fun fetchAndSave(
+            wanted: IndexKey,
+            profile: SearchProfile,
+            trace: Long?,
+        ) {
             try {
                 val started = System.currentTimeMillis()
                 // Kid content rules (review round 1): built only from a response made for this member's session, and
                 // kept only while it is still the current one
                 val session = kidContentGuard.sessionOf(api)
                 if (session != null && session.userId != wanted.userId) return
+                PerfTrace.stage("search_index_fetch", trace)
                 val response =
                     GetItemsRequestHandler
                         .execute(
@@ -154,6 +273,8 @@ class SearchIndexService
                             ),
                         )
                 if (session != null && !session.made(kidContentGuard.sessionOf(response.headers))) return
+                currentCoroutineContext().ensureActive()
+                PerfTrace.stage("search_index_response", trace)
                 val items = response.content.items
                 val titles =
                     items.mapNotNull { item ->
@@ -164,15 +285,42 @@ class SearchIndexService
                 val index = toIndex(wanted.serverId, wanted.userId, saved)
                 if (session != null && kidContentGuard.sessionOf(api) != session) return
                 lock.withLock {
-                    // Only if Search hasn't moved on to another member meanwhile
-                    if (member == wanted.serverId to wanted.userId) _index.value = index
+                    currentCoroutineContext().ensureActive()
+                    if (member != profile || !profile.current(repository)) return
+                    _index.value = index
+                    PerfTrace.stage("search_index_built", trace)
                 }
                 Timber.d("Search index: %s titles in %s ms", titles.size, System.currentTimeMillis() - started)
-                runCatching {
-                    file(wanted.serverId, wanted.userId)
-                        .apply { parentFile?.mkdirs() }
-                        .writeText(json.encodeToString(saved))
-                }.onFailure { Timber.w(it, "Couldn't save the search index") }
+                // Keep the last complete index across interrupted writes. A concurrent refresh
+                // or a new profile may supersede this answer while it is being serialized.
+                val target = file(wanted.serverId, wanted.userId)
+                val directory = requireNotNull(target.parentFile)
+                directory.mkdirs()
+                // A process kill can leave a partial index. Only retire abandoned writes, so a
+                // second profile's concurrent refresh keeps its temporary file.
+                val cutoff = System.currentTimeMillis() - TEMP_RETENTION.inWholeMilliseconds
+                directory
+                    .listFiles { _, name -> name.startsWith("titles-") && name.endsWith(".tmp") }
+                    ?.forEach { if (it.isFile && it.lastModified() in 1L until cutoff) it.delete() }
+                val pending = File.createTempFile("titles-", ".tmp", directory)
+                try {
+                    pending.writeText(json.encodeToString(saved))
+                    lock.withLock {
+                        currentCoroutineContext().ensureActive()
+                        if (member != profile || !profile.current(repository) || _index.value !== index) return
+                        if (pending.renameTo(target)) {
+                            PerfTrace.stage("search_index_saved", trace)
+                        } else {
+                            Timber.w("Couldn't replace the search index")
+                        }
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.w(ex, "Couldn't save the search index")
+                } finally {
+                    pending.delete()
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
@@ -184,10 +332,11 @@ class SearchIndexService
         private fun readSaved(
             serverId: UUID,
             userId: UUID,
+            preparing: Boolean = false,
         ): Index? =
             runCatching {
                 file(serverId, userId)
-                    .takeIf { it.exists() }
+                    .takeIf { if (preparing) it.length() in 1L..MAX_PREPARE_BYTES else it.exists() }
                     ?.readText()
                     ?.let { json.decodeFromString<SavedIndex>(it) }
                     ?.let { toIndex(serverId, userId, it) }
@@ -214,6 +363,8 @@ class SearchIndexService
         ) = File(context.cacheDir, "search-index/${serverId}_$userId.json")
 
         companion object {
+            private const val MAX_PREPARE_BYTES = 4L * 1024 * 1024
             private val REFRESH_AFTER = 6.hours
+            private val TEMP_RETENTION = 24.hours
         }
     }

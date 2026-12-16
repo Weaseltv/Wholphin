@@ -658,17 +658,11 @@ class FavoritesViewModel
                         }
 
                         else -> {
-                            val request =
-                                createGetItemsRequest(
-                                    type,
-                                    collectionState.filter,
-                                    collectionState.sortAndDirection,
-                                ).copy(
-                                    enableUserData = false,
-                                    limit = 0,
-                                    enableTotalRecordCount = true,
-                                )
-                            GetItemsRequestHandler.execute(api, request).content.totalRecordCount
+                            GetItemsRequestHandler.countBeforeLetter(
+                                api,
+                                createGetItemsRequest(type, collectionState.filter, collectionState.sortAndDirection),
+                                letter,
+                            )
                         }
                     }
                 }
