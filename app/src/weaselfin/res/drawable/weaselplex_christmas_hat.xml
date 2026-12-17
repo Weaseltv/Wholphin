@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp" android:height="14dp"
+    android:viewportWidth="60" android:viewportHeight="42">
+    <!-- Folded velvet crown, with the cuff angled to rest on the Home roof. -->
+    <path android:fillColor="#620E31" android:pathData="M5,31 Q7,2 23,2 Q39,1 53,18 L48,24 L37,20 L39,26 Z"/>
+    <path android:fillColor="#F02545" android:pathData="M6,30 Q8,3 23,3 Q37,2 52,18 Q41,11 34,12 L38,24 Z"/>
+    <path android:fillColor="#FF6260" android:pathData="M9,24 Q13,1 29,5 Q17,6 9,24 M28,7 Q37,4 48,15 Q37,9 28,7"/>
+    <path android:fillColor="#B40737" android:pathData="M19,26 Q24,16 35,11 L32,18 L37,22 Z"/>
+    <path android:fillColor="#A3C8E7" android:pathData="M2,32 Q3,27 10,26 Q19,20 36,18 C45,16 48,28 39,30 Q22,32 10,40 Q1,44 2,32"/>
+    <path android:fillColor="#FFFEF4" android:pathData="M3,35 Q1,30 8,27 Q11,23 16,24 Q19,20 24,21 Q29,17 33,18 Q42,14 43,24 Q24,25 7,37 Z"/>
+    <path android:fillColor="#B4D9F7" android:pathData="M43,21 C43,10 59,10 59,21 C59,32 43,32 43,21"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M44,20 C42,11 57,10 58,18 Q58,24 52,24 Q45,26 44,20"/>
+</vector>

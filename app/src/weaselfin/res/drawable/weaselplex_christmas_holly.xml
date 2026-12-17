@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="24dp"
+    android:viewportWidth="96" android:viewportHeight="48">
+    <!-- Paired brass bells underneath a spray of holly. -->
+    <path android:fillColor="#07664F" android:pathData="M46,18 Q31,18 25,29 Q20,22 7,24 Q14,16 6,9 Q19,14 21,4 Q28,13 34,8 Z M50,18 Q65,18 71,29 Q76,22 89,24 Q82,16 90,9 Q77,14 75,4 Q68,13 62,8 Z"/>
+    <path android:fillColor="#13C782" android:pathData="M42,17 L11,11 Q21,12 21,4 Q28,13 34,8 Z M54,17 L85,11 Q75,12 75,4 Q68,13 62,8 Z"/>
+    <path android:fillColor="#89F6B5" android:pathData="M11,11 Q29,11 43,18 Q29,15 11,11 M85,11 Q67,11 53,18 Q67,15 85,11"/>
+    <group android:pivotX="45" android:pivotY="17" android:rotation="29">
+        <path android:fillColor="#EA8D21" android:pathData="M41,38 h8 v3 a4,4 0,1 1,-8,0 Z M31,38 Q35,34 35,26 C35,11 55,11 55,26 Q55,34 59,38 Z"/>
+        <path android:fillColor="#FFD457" android:pathData="M32,36 Q36,32 36,25 Q38,15 46,17 Q51,21 50,28 L52,36 Z"/>
+        <path android:fillColor="#FFF5AE" android:pathData="M38,32 Q37,21 43,20 L42,32 Z M31,35 H59 V38 H31 Z"/>
+        <path android:fillColor="#A34D26" android:pathData="M31,38 Q45,36 59,38 Q45,42 31,38"/>
+    </group>
+    <group android:pivotX="51" android:pivotY="17" android:rotation="-29">
+        <path android:fillColor="#EA8D21" android:pathData="M47,38 h8 v3 a4,4 0,1 1,-8,0 Z M37,38 Q41,34 41,26 C41,11 61,11 61,26 Q61,34 65,38 Z"/>
+        <path android:fillColor="#FFD457" android:pathData="M38,36 Q42,32 42,25 Q44,15 52,17 Q57,21 56,28 L58,36 Z"/>
+        <path android:fillColor="#FFF5AE" android:pathData="M44,32 Q43,21 49,20 L48,32 Z M37,35 H65 V38 H37 Z"/>
+        <path android:fillColor="#A34D26" android:pathData="M37,38 Q51,36 65,38 Q51,42 37,38"/>
+    </group>
+    <path android:fillColor="#B80837" android:pathData="M48,11 C26,-12 24,22 40,17 L29,28 L38,27 L40,34 L48,18 L56,34 L58,27 L67,28 L56,17 C72,22 70,-12 48,11"/>
+    <path android:fillColor="#FF354A" android:pathData="M48,10 Q31,-8 31,11 Q37,6 45,14 L33,26 L39,24 L46,16 H50 L57,24 L63,26 L51,14 Q59,6 65,11 Q65,-8 48,10"/>
+    <path android:fillColor="#FFCE55" android:pathData="M43,13 a5,5 0,1 0,10,0 a5,5 0,1 0,-10,0"/>
+    <path android:fillColor="#FFFAD0" android:pathData="M14,28 L16,33 L21,35 L16,36 L14,42 L12,36 L7,35 L12,33 Z M82,27 L83,31 L87,32 L83,33 L82,37 L81,33 L77,32 L81,31 Z M45,12 a2,2 0,1 0,4,0 a2,2 0,1 0,-4,0"/>
+</vector>

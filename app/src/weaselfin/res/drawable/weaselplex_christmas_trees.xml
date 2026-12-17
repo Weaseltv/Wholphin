@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="24dp"
+    android:viewportWidth="96" android:viewportHeight="48">
+    <path android:fillColor="#97C5E9" android:pathData="M2,43 Q19,35 39,39 T94,43 Q56,52 2,43"/>
+    <path android:fillColor="#F6FFFF" android:pathData="M2,43 Q19,34 39,39 T94,43 Q58,45 2,43"/>
+    <!-- Snow-laden firs behind the decorated tree. -->
+    <path android:fillColor="#08726A" android:pathData="M20,12 L30,28 H26 L34,40 H6 L14,28 H10 Z M76,9 L86,25 H82 L91,39 H61 L70,25 H66 Z"/>
+    <path android:fillColor="#C7EDFF" android:pathData="M20,12 L30,28 L20,24 L10,28 Z M76,9 L86,25 L76,21 L66,25 Z M14,28 L20,31 L26,28 L34,40 L20,35 L6,40 Z M70,25 L76,28 L82,25 L91,39 L76,34 L61,39 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M20,12 V24 L10,28 Z M76,9 V21 L66,25 Z M14,28 L20,31 V35 L6,40 Z M70,25 L76,28 V34 L61,39 Z"/>
+    <path android:fillColor="#035043" android:pathData="M48,6 L61,22 L57,23 L66,32 L60,33 L70,42 Q48,48 26,42 L36,33 L30,32 L39,23 L35,22 Z"/>
+    <path android:fillColor="#06A667" android:pathData="M48,6 L61,21 L53,21 L65,31 L55,30 L68,41 Q48,45 28,41 L41,30 L31,31 L43,21 L35,21 Z"/>
+    <path android:fillColor="#43E59B" android:pathData="M48,6 L35,21 L48,18 L31,31 L48,28 L28,41 L48,37 Z"/>
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FFE88A" android:strokeWidth="2" android:pathData="M39,20 Q45,25 58,24 M61,29 Q53,35 37,34"/>
+    <path android:fillColor="#FFCA36" android:pathData="M48,0 L51,6 L58,6 L53,11 L54,17 L48,14 L42,17 L43,11 L38,6 L45,6 Z"/>
+    <path android:fillColor="#FFF5B8" android:pathData="M48,0 V10 L38,6 L45,6 Z M7,6 L9,11 L13,12 L9,13 L7,18 L6,13 L1,12 L6,11 Z M89,2 L90,6 L94,7 L90,8 L89,12 L88,8 L84,7 L88,6 Z"/>
+    <path android:fillColor="#FF3049" android:pathData="M40,24 a3,3 0,1 0,6,0 a3,3 0,1 0,-6,0 M53,31 a3,3 0,1 0,6,0 a3,3 0,1 0,-6,0 M37,38 a3,3 0,1 0,6,0 a3,3 0,1 0,-6,0"/>
+</vector>
