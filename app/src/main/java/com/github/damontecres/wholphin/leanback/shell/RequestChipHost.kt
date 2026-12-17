@@ -23,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import coil3.load
 import com.github.damontecres.wholphin.isPlayback
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
+import com.github.damontecres.wholphin.leanback.theme.Christmas
 import com.github.damontecres.wholphin.leanback.theme.NeonSections
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.dpF
@@ -532,6 +533,13 @@ internal class RequestNotificationCardView(
         )
         poster.scaleType = ImageView.ScaleType.CENTER_CROP
         posterBox.addView(poster, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        posterBox.clipChildren = false
+        val snow = ImageView(context).apply {
+            translationY = -context.dpF(9f)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        posterBox.addView(snow, FrameLayout.LayoutParams(context.dp(48), context.dp(14)))
+        Christmas.observe(snow) { active -> snow.setImageDrawable(if (active) Christmas.drawable(context, "snow") else null) }
         label(more)
         more.setTextColor(textColor)
         more.setBackgroundColor(0xE60B0E13.toInt())

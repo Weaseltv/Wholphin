@@ -10,6 +10,7 @@ import androidx.appcompat.widget.AppCompatTextView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.ChristmasHeading
 import com.github.damontecres.wholphin.leanback.theme.NeonGlowSpec
 import com.github.damontecres.wholphin.leanback.theme.NeonSizes
 import com.github.damontecres.wholphin.leanback.theme.NeonType
@@ -44,6 +45,7 @@ class GridTitleView(
 
     init {
         orientation = VERTICAL
+        ChristmasHeading(title)
         clipChildren = false
         clipToPadding = false
     }

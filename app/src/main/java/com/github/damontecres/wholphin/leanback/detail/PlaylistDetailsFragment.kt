@@ -23,6 +23,7 @@ import com.github.damontecres.wholphin.data.filter.DefaultPlaylistItemsOptions
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.ChristmasHeading
 import com.github.damontecres.wholphin.leanback.theme.NeonGlowSpec
 import com.github.damontecres.wholphin.leanback.theme.NeonSizes
 import com.github.damontecres.wholphin.leanback.theme.NeonType
@@ -789,6 +790,7 @@ class GridTitleView(
         clipToPadding = false
         if (neon) {
             val inset = context.dp(16)
+            ChristmasHeading(title)
             eyebrow.applyNeonEyebrow(context.getString(R.string.playlist), pageAccent())
             addView(
                 eyebrow,

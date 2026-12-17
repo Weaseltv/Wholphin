@@ -30,6 +30,7 @@ import com.github.damontecres.wholphin.kids.ProfileKind
 import com.github.damontecres.wholphin.kids.profileKind
 import com.github.damontecres.wholphin.leanback.setup.SetupScreens
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.Christmas
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.defaultHomeCardAppearance
 import com.github.damontecres.wholphin.leanback.theme.dp
@@ -124,6 +125,7 @@ internal class AppShell(
     private val backdrop = BackdropView(context)
     private val menu = SideMenuView(context)
     private val pages = PageContainer(context)
+    private val christmas = if (BuildConfig.FLAVOR == "weaselfin") ChristmasOverlay(context) else null
     private val clock = ClockView(context)
     private val chipLayer = FrameLayout(context)
     private val coachOverlay = CoachMarkOverlayView(context, deps.coachMarkTour, deps.navigationManager)
@@ -233,6 +235,7 @@ internal class AppShell(
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START),
         )
         appLayer.addView(pages, matchParent())
+        christmas?.let { appLayer.addView(it, matchParent()) }
         clock.setPadding(context.dp(24), context.dp(16), context.dp(24), context.dp(16))
         appLayer.addView(
             clock,
@@ -270,6 +273,10 @@ internal class AppShell(
     fun start() {
         menu.listener = menuListener
         activity.lifecycle.addObserver(lifecycleObserver)
+        christmas?.let {
+            activity.lifecycle.addObserver(Christmas.calendar(context))
+            activity.lifecycle.addObserver(it)
+        }
         val scope = activity.lifecycleScope
         // Collected on Main (not Main.immediate), so a page that navigates while it is being created never re-enters
         // the fragment transaction that creates it
@@ -353,20 +360,33 @@ internal class AppShell(
         if (destination == setupShown) return
         Timber.d("Setup layer: %s", destination)
         setupShown = destination
+        // Keep a single snowfall layer. In the signed-in app the clock and prompts stay above it.
+        christmas?.let { overlay ->
+            val signedIn = destination is SetupDestination.AppContent
+            val parent = if (signedIn) appLayer else content
+            if (overlay.parent !== parent) {
+                (overlay.parent as ViewGroup).removeView(overlay)
+                val anchor = if (signedIn) pages else setupLayer
+                parent.addView(overlay, parent.indexOfChild(anchor) + 1, matchParent())
+            }
+        }
         when (destination) {
             SetupDestination.Loading -> {
                 leaveAppContent()
+                christmas?.showPage(null)
                 showSetupFragment(null)
                 fade(loadingLayer, true)
             }
 
             SetupDestination.ServerList, is SetupDestination.UserList -> {
                 leaveAppContent()
+                christmas?.showSetup()
                 fade(loadingLayer, false)
                 showSetupFragment(destination)
             }
 
             is SetupDestination.AppContent -> {
+                if (!appActive) christmas?.showPage(null)
                 fade(loadingLayer, false)
                 showSetupFragment(null)
                 enterAppContent(destination.current)
@@ -503,6 +523,7 @@ internal class AppShell(
         if (!appActive) return
         Timber.i("Leaving the app content")
         appActive = false
+        christmas?.showPage(null)
         appUser = null
         chips?.stop()
         chips = null
@@ -633,6 +654,7 @@ internal class AppShell(
         pop: Boolean,
     ) {
         val destination = top.destinationOrNull ?: return
+        christmas?.showPage(destination)
         if (!mayOpenPage(destination)) kidGuard.leave(destination)
         if (focusHomeFromMenu) {
             focusHomeFromMenu = false

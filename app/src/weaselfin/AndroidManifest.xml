@@ -16,7 +16,7 @@
   tried first and moved the rendered width not at all, still exactly 296px, so the
   wrapper itself rather than its gravity is what the launcher measures differently.
 
-  ic_banner_art has no anydpi variant, only real PNGs at mdpi, hdpi, xhdpi, xxhdpi
+  ic_christmas_banner has no anydpi variant, only real PNGs at mdpi, hdpi, xhdpi, xxhdpi
   and xxxhdpi, so this resolves to a BitmapDrawable with honest intrinsic bounds.
 
   The anydpi wrapper stays in place for @mipmap/ic_banner. Deleting it would fall
@@ -27,7 +27,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <application
-        android:banner="@mipmap/ic_banner_art"
-        tools:replace="android:banner" />
+        android:banner="@mipmap/ic_christmas_banner"
+        android:icon="@mipmap/ic_christmas_launcher"
+        tools:replace="android:banner,android:icon" />
 
 </manifest>

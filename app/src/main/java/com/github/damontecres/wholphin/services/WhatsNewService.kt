@@ -43,6 +43,14 @@ private val notes1253 =
 
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.56" to
+            listOf(
+                "WeaselPlex has a Christmas icon and banner on your TV.",
+                "Snow falls while you browse in December and stops when you play a video.",
+                "Home, libraries and streaming service pages open faster.",
+                "Search results load faster and show movies and TV shows in separate rows.",
+                "You can see request progress in search results and on title pages.",
+            ),
         "1.2.55" to
             listOf(
                 "Recently Added TV Shows shows how many episodes just arrived, like \"S4 · 26 New\" on a season or \"79 New\" on a show.",

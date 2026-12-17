@@ -36,6 +36,7 @@ import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.ChristmasHeading
 import com.github.damontecres.wholphin.leanback.theme.NeonType
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.TextRole
@@ -105,6 +106,7 @@ internal fun gridTitleView(
         )
         addView(
             FittedTitleView(context, maxLines = 3).apply {
+                ChristmasHeading(this)
                 setStyledText(title.uppercase(), NeonType.pageTitle())
                 setTextColor(AppTheme.palette.onSurface)
                 setPaddingRelative(inset, 0, TimeDisplayView.headerEndPaddingPx(context), 0)
