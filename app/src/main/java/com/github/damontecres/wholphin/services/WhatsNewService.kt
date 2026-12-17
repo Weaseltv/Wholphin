@@ -52,6 +52,7 @@ private val notes1256 =
 
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.58" to notes1256,
         "1.2.57" to notes1256,
         "1.2.56" to notes1256,
         "1.2.55" to
