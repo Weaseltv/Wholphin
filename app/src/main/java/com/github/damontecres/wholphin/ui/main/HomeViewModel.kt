@@ -83,7 +83,10 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserPolicy
 import timber.log.Timber
+import java.net.SocketException
+import java.net.UnknownHostException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.time.Duration.Companion.seconds
@@ -464,6 +467,8 @@ class HomeViewModel
                     savedRowsJob.invokeOnCompletion { synchronized(preview) { preview.deferredRows = null } }
                 }
                 val semaphore = Semaphore(4)
+                val wake = HomeWakeRetry(networkAvailability)
+                val networkFailure = AtomicReference<Throwable?>(null)
                 // A slow library lookup or lower row must not hold up rows that need neither.
                 val (completeSettings, libraries) =
                     coroutineScope {
@@ -472,7 +477,7 @@ class HomeViewModel
                         val libraryRead =
                             async(WholphinDispatchers.IO) {
                                 try {
-                                    navDrawerService.getAllUserLibraries(userDto.id).also { list ->
+                                    wake.read { navDrawerService.getAllUserLibraries(userDto.id) }.also { list ->
                                         update(generation, settings) { it.copy(libraries = list) }
                                     }
                                 } catch (ex: CancellationException) {
@@ -480,7 +485,7 @@ class HomeViewModel
                                 } catch (ex: Exception) {
                                     if (ex.isStaleSession()) throw ex
                                     Timber.w(ex, "Home libraries unavailable, keeping independent rows")
-                                    if (ex.isNetworkFailure() && _state.value.generation == generation) reloadWhenOnline(mark)
+                                    if (ex.isNetworkFailure()) networkFailure.compareAndSet(null, ex)
                                     emptyList()
                                 }
                             }
@@ -497,10 +502,17 @@ class HomeViewModel
                                 val list = if (independent) emptyList() else libraryRead.await()
                                 val result =
                                     semaphore.withPermit {
-                                        fetchRow(row, prefs, userDto, list, refresh && !painted)
+                                        fetchRow(row, prefs, userDto, list, refresh && !painted, wake)
                                     }
+                                val failure = (result as? HomeRowLoadingState.Error)?.exception?.takeIf { it.isNetworkFailure() }
+                                if (failure != null) networkFailure.compareAndSet(null, failure)
                                 val usable = result is HomeRowLoadingState.Success && result.items.isNotEmpty()
                                 if (!update(generation, settings) { state ->
+                                        // A failed read says nothing about the items already verified for this session.
+                                        val previous = state.homeRows[index]
+                                        if (failure != null && previous is HomeRowLoadingState.Success) {
+                                            return@update state
+                                        }
                                         state.copy(
                                             loadingState = if (usable) LoadingState.Success else state.loadingState,
                                             homeRows = state.homeRows.toMutableList().apply { set(index, result) },
@@ -563,23 +575,28 @@ class HomeViewModel
                             }
                         complete to libraryRead.await()
                     }
+                val offline = networkFailure.get()
                 val finished =
                     update(generation, completeSettings) { state ->
                         val failure = state.homeRows.filterIsInstance<HomeRowLoadingState.Error>().firstOrNull()
                         val empty = state.homeRows.none { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
                         state.copy(
                             loadingState =
-                                if (empty &&
-                                    failure != null
-                                ) {
-                                    LoadingState.Error(failure.message, failure.exception)
-                                } else {
-                                    LoadingState.Success
+                                when {
+                                    !empty -> LoadingState.Success
+                                    failure != null -> LoadingState.Error(failure.message, failure.exception)
+                                    offline != null -> LoadingState.Error(offline)
+                                    else -> LoadingState.Success
                                 },
-                            refreshState = LoadingState.Success,
+                            refreshState = if (offline == null) LoadingState.Success else LoadingState.Error(offline),
                         )
                     }
                 if (!finished) return
+                if (offline != null) {
+                    // Do not mark a partial refresh fresh or write it over the saved Home.
+                    reloadWhenOnline(mark)
+                    return
+                }
                 NavTiming.mark("Home refresh complete", of = trip)
                 Timber.d("Home page load complete")
                 loaded = Loaded(generation, completeSettings, prefs, userDto.policy, changes, System.nanoTime())
@@ -761,19 +778,22 @@ class HomeViewModel
             userDto: UserDto,
             libraries: List<Library>,
             refresh: Boolean,
+            wake: HomeWakeRetry,
         ): HomeRowLoadingState {
             Timber.v("Fetching row: %s", row)
             return try {
-                homeSettingsService.fetchDataForRow(
-                    row = row.config,
-                    scope = viewModelScope,
-                    prefs = prefs,
-                    userDto = userDto,
-                    libraries = libraries,
-                    limit = prefs.maxItemsPerRow,
-                    isRefresh = refresh,
-                    deferLabels = true,
-                )
+                wake.read {
+                    homeSettingsService.fetchDataForRow(
+                        row = row.config,
+                        scope = viewModelScope,
+                        prefs = prefs,
+                        userDto = userDto,
+                        libraries = libraries,
+                        limit = prefs.maxItemsPerRow,
+                        isRefresh = refresh,
+                        deferLabels = true,
+                    )
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: InvalidStatusException) {
@@ -1104,6 +1124,46 @@ class HomeViewModel
             }
         }
     }
+
+/**
+ * Android may already report a default network while DNS is still waking up. One failed read
+ * probes for recovery on behalf of this Home load. Other failures wait for it instead of
+ * retrying every row together. Healthy reads still run in parallel.
+ */
+private class HomeWakeRetry(
+    private val network: NetworkAvailability,
+) {
+    private val mutex = Mutex()
+    private var recovered: Boolean? = null
+
+    suspend fun <T> read(block: suspend () -> T): T {
+        try {
+            return block()
+        } catch (first: Exception) {
+            if (!first.canRetryOnWake()) throw first
+            mutex.withLock {
+                if (recovered == null) {
+                    recovered = false
+                    for (seconds in listOf(2, 4, 8)) {
+                        if (!network.isConnected()) throw first // The reconnect listener handles an actual disconnect.
+                        delay(seconds.seconds)
+                        try {
+                            return block().also { recovered = true }
+                        } catch (ex: Exception) {
+                            if (!ex.canRetryOnWake()) throw ex
+                        }
+                    }
+                }
+                if (recovered != true) throw first
+            }
+            return block()
+        }
+    }
+
+    private fun Exception.canRetryOnWake(): Boolean =
+        this !is CancellationException && !isStaleSession() && isNetworkFailure() &&
+            generateSequence<Throwable>(this) { it.cause }.take(8).any { it is UnknownHostException || it is SocketException }
+}
 
 data class HomeState(
     val loadingState: LoadingState,

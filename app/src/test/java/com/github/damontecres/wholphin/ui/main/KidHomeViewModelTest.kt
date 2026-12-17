@@ -76,6 +76,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserDto
@@ -96,6 +97,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.UnknownHostException
 import java.util.UUID
 
 /**
@@ -128,6 +130,9 @@ class KidHomeViewModelTest {
     private val cancelled = mutableListOf<HomeRowConfig>()
     private val fetched = mutableListOf<HomeRowConfig>()
     private val network = onlineNetwork()
+    private val dnsError = IllegalStateException("HTTP host unreachable", UnknownHostException("EAI_NODATA"))
+    private var rowFailure: Exception? = null
+    private var libraryFailure: Exception? = null
     private val limits = mutableListOf<Int>()
     private var librariesGate: CompletableDeferred<Unit>? = null
 
@@ -177,6 +182,7 @@ class KidHomeViewModelTest {
             try {
                 gates[gateKey(row)]?.await()
                 delays[gateKey(row)]?.let { delay(it) }
+                rowFailure?.let { throw it }
                 if (gateKey(row) in failing) throw IllegalStateException("row failed")
             } catch (ex: kotlinx.coroutines.CancellationException) {
                 cancelled.add(row)
@@ -317,6 +323,7 @@ class KidHomeViewModelTest {
             navDrawerService =
                 mockk(relaxed = true) {
                     coEvery { getAllUserLibraries(any()) } coAnswers {
+                        libraryFailure?.let { throw it }
                         librariesGate?.await()
                         emptyList()
                     }
@@ -406,6 +413,81 @@ class KidHomeViewModelTest {
         homeSettings.currentSettings.value = HomePageResolvedSettings.EMPTY
         return store
     }
+
+    @Test
+    fun `Wake keeps the current Home until DNS recovers without a network callback`() =
+        runTest(dispatcher) {
+            withContent.add(HomeRowConfig.GetItems::class)
+            listener()
+            signIn(user("Avery", PolicyState.ADULT))
+            val vm = viewModel()
+            vm.init()
+            advanceUntilIdle()
+            val before = vm.state.value.homeRows
+            assertTrue(before.any { it is HomeRowLoadingState.Success && it.items.isNotEmpty() })
+            val history = record(vm)
+            rowFailure = dnsError
+            vm.init(reload = true)
+            advanceTimeBy(7_000)
+            assertEquals(before, vm.state.value.homeRows)
+            rowFailure = null
+            advanceUntilIdle()
+            assertTrue(history.none { it.loadingState is LoadingState.Error })
+            assertEquals(LoadingState.Success, vm.state.value.refreshState)
+            assertFalse(before == vm.state.value.homeRows)
+            vm.close()
+        }
+
+    @Test
+    fun `Cold Home bounds DNS retries and recovers on a later reconnect`() =
+        runTest(dispatcher) {
+            val reconnected = CompletableDeferred<Unit>()
+            coEvery { network.awaitComebackSince(any()) } coAnswers { reconnected.await() }
+            withContent.add(HomeRowConfig.GetItems::class)
+            listener()
+            signIn(user("Avery", PolicyState.ADULT))
+            rowFailure = dnsError
+            val vm = viewModel()
+            vm.init()
+            runCurrent()
+            assertEquals(LoadingState.Loading, vm.state.value.loadingState)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+            assertTrue(fetched.size <= vm.state.value.homeRows.size + 3)
+            rowFailure = null
+            reconnected.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            vm.close()
+        }
+
+    @Test
+    fun `A prolonged outage keeps verified cards without marking them fresh and HTTP errors still surface`() =
+        runTest(dispatcher) {
+            withContent.add(HomeRowConfig.GetItems::class)
+            listener()
+            signIn(user("Avery", PolicyState.ADULT))
+            val vm = viewModel()
+            vm.init()
+            advanceUntilIdle()
+            val before = vm.state.value.homeRows.filterIsInstance<HomeRowLoadingState.Success>().filter { it.items.isNotEmpty() }
+            assertTrue(before.isNotEmpty())
+            rowFailure = dnsError
+            libraryFailure = dnsError
+            vm.init(reload = true)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.homeRows.containsAll(before))
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            assertTrue(vm.state.value.refreshState is LoadingState.Error)
+            libraryFailure = null
+            rowFailure = InvalidStatusException(401)
+            fetched.clear()
+            vm.init()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+            assertEquals(vm.state.value.homeRows.size, fetched.size)
+            vm.close()
+        }
 
     @Test
     fun `an unchanged adult Home on Back yields to the next click but refreshes when the member stays`() =
