@@ -34,6 +34,7 @@ import coil3.request.target
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.Christmas
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.RequestActivityPalette
 import com.github.damontecres.wholphin.leanback.theme.dp
@@ -1016,6 +1017,13 @@ internal class RequestsQueueView(
         private val dot = DotView(context, 7f)
         private val text = TextView(context)
         private val rule = View(context)
+        private val ornament = ImageView(context)
+        private var art = "trees"
+
+        private fun updateOrnament(active: Boolean) {
+            ornament.visibility = if (active) VISIBLE else GONE
+            ornament.setImageDrawable(if (active) Christmas.drawable(context, art) else null)
+        }
 
         init {
             orientation = HORIZONTAL
@@ -1031,6 +1039,10 @@ internal class RequestsQueueView(
             )
             rule.setBackgroundColor(RequestActivityPalette.DIVIDER)
             addView(rule, LayoutParams(0, context.dp(1), 1f))
+            ornament.visibility = GONE
+            ornament.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(ornament, LayoutParams(context.dp(30), context.dp(15)))
+            Christmas.observe(ornament, ::updateOrnament)
         }
 
         fun bind(
@@ -1040,6 +1052,8 @@ internal class RequestsQueueView(
         ) {
             val color = section.color()
             dot.color = color
+            art = if (section == ActivitySection.READY) "presents" else "trees"
+            updateOrnament(Christmas.active)
             text.activityStyle(13f, color, display = true, trackingEm = .1f)
             text.text = "${section.title.uppercase()} [$count]"
             setPadding(0, context.dp(if (first) 4 else 5), 0, context.dp(10))

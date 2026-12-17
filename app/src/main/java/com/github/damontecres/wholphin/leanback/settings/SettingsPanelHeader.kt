@@ -14,6 +14,8 @@ import androidx.appcompat.widget.AppCompatTextView
 import com.github.damontecres.wholphin.leanback.settings.SettingsLook.setLineHeightPx
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.Christmas
+import com.github.damontecres.wholphin.leanback.theme.ChristmasHeading
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
@@ -86,6 +88,7 @@ internal class SettingsPanelHeader(
             }
         addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         if (neon) {
+            ChristmasHeading(titleView)
             val rule = SettingsRuleView(context, accent).also { this.rule = it }
             addView(
                 rule,
@@ -237,6 +240,9 @@ internal class SettingsPageHeading(
             row.addView(
                 android.widget.ImageView(context).apply {
                     setImageDrawable(crest)
+                    Christmas.observe(this) { active ->
+                        setImageDrawable(if (active) Christmas.drawable(context, "mascot") ?: crest else crest)
+                    }
                     adjustViewBounds = true
                     scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
                     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

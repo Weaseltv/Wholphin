@@ -30,6 +30,7 @@ import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
+import com.github.damontecres.wholphin.leanback.theme.ChristmasHeading
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.NeonRulePainter
 import com.github.damontecres.wholphin.leanback.theme.NeonSections
@@ -274,6 +275,7 @@ class RowTitleView(
     private val textColumn = LinearLayout(context)
     val kickerView = singleLine(context)
     val titleView = singleLine(context)
+    private val ornament = ChristmasHeading(titleView)
     val countView = singleLine(context)
     val rule = SectionRuleView(context)
 
@@ -344,6 +346,12 @@ class RowTitleView(
         titleView.applySpec(TextSpec(size, 400, size * 1.2f, tracking, display = true))
         titleView.setTextColor(0xFFFFFFFF.toInt())
         titleView.text = title.uppercase()
+        ornament.art =
+            when (accent) {
+                NeonSections.Home.border -> "trees"
+                NeonSections.Collections.border -> "holly"
+                else -> "snow"
+            }
 
         val showCount = count != null && count > 0
         countView.visibility = if (showCount) VISIBLE else GONE

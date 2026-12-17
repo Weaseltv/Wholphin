@@ -31,6 +31,7 @@ import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
+import com.github.damontecres.wholphin.leanback.theme.Christmas
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.RailAccents
 import com.github.damontecres.wholphin.leanback.theme.TextRole
@@ -216,6 +217,7 @@ internal class SideMenuView(
                 Gravity.CENTER_VERTICAL or Gravity.START,
             ),
         )
+        Christmas.observe(brandImage) { updateBrand() }
         brandImage.adjustViewBounds = true
         brandImage.contentDescription = "WeaselPlex"
         scroll.addView(list, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -290,8 +292,9 @@ internal class SideMenuView(
             return
         }
         brand.visibility = VISIBLE
-        brandImage.setImageResource(res)
         val expanded = isOpen && res == WeaselNavIcons.fixed(context, WeaselNavIcons.LOCKUP)
+        val festive = if (Christmas.active) Christmas.drawable(context, if (expanded) "lockup" else "mascot") else null
+        if (festive != null) brandImage.setImageDrawable(festive) else brandImage.setImageResource(res)
         brand.setPadding(if (isOpen) context.dp(12) else 0, 0, 0, 0)
         brandImage.layoutParams =
             (brandImage.layoutParams as LayoutParams).apply {
@@ -336,7 +339,7 @@ internal class SideMenuView(
         val gap = context.dp(4)
         val height = context.dp(if (neon) 44 else 56)
         keys.forEachIndexed { i, key ->
-            val row = old.remove(key) ?: RailRow(context, twoLine = false)
+            val row = old.remove(key) ?: RailRow(context, twoLine = false, home = key == KEY_HOME)
             rows[key] = row
             if (key == KEY_SETTINGS && !m.kidSession) {
                 // Settings is the rail's footer: pinned to the bottom while everything fits (spacedByWithFooter)
@@ -662,6 +665,7 @@ internal class RailScrollView(
 internal class RailRow(
     context: Context,
     private val twoLine: Boolean,
+    home: Boolean = false,
 ) : LinearLayout(context) {
     private val box = ShellBoxDrawable(context)
     private val leading = FrameLayout(context)
@@ -698,6 +702,14 @@ internal class RailRow(
         leading.setPadding(context.dp(4), 0, context.dp(4), 0)
         val iconSize = context.dp(24)
         leading.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+        if (home) {
+            val hat = ImageView(context).apply {
+                translationY = -context.dpF(12f)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            leading.addView(hat, FrameLayout.LayoutParams(context.dp(20), context.dp(14), Gravity.CENTER))
+            Christmas.observe(hat) { active -> hat.setImageDrawable(if (active) Christmas.drawable(context, "hat") else null) }
+        }
         glyph.gravity = Gravity.CENTER
         glyph.typeface = AppFonts.icons(context)
         glyph.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)

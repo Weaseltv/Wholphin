@@ -25,6 +25,7 @@ import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
+import com.github.damontecres.wholphin.leanback.theme.ChristmasHeading
 import com.github.damontecres.wholphin.leanback.theme.ControlColors
 import com.github.damontecres.wholphin.leanback.theme.ControlScales
 import com.github.damontecres.wholphin.leanback.theme.ControlStyles
@@ -208,6 +209,7 @@ class LibraryGridTitleView(
         orientation = VERTICAL
         clipChildren = false
         clipToPadding = false
+        ChristmasHeading(titleView)
         addView(eyebrowView, LayoutParams(MATCH, WRAP))
         addView(titleView, LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(2) })
         addView(
