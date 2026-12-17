@@ -350,7 +350,7 @@ class RowTitleView(
             when (accent) {
                 NeonSections.Home.border -> "trees"
                 NeonSections.Collections.border -> "holly"
-                else -> "snow"
+                else -> "snowman"
             }
 
         val showCount = count != null && count > 0
