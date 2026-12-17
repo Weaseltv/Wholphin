@@ -361,8 +361,8 @@ revoke vs sign-out cascades (sign-out keeps kids active and re-pairable), idempo
 Dashboard "Kid profiles" card (list, rename, change level, delete) and the approve-page picker.
 
 ### Phase 3 — TV app (7–8 days)
-4.1–4.6. Alpha builds on the ThinkCentre (section 5A) via
-`./scripts/build-alpha.sh --install 100.105.135.30:5555` for owner testing; feature flag off until Phase 1 is live. Tests on the finalized branch: Room migration,
+4.1–4.6. Build Alpha on the thread's machine for owner testing and follow the
+[Shield install procedure](../weaselplex-alpha.md#shield-install). Keep the feature flag off until Phase 1 is live. Tests on the finalized branch: Room migration,
 add-kid ViewModel with fake API, `ProfileSwitchGate` (ceiling persistence across restart,
 current-kid removal, unknown => gated), adult lockout rules, chooser-lock triggers (restart,
 background return, in-app screensaver wake, external-player exemption, held deep link, Play On
@@ -400,7 +400,7 @@ Estimate: ~14–16 working days (provisional until Phase 0) of agent work plus o
 was opened on" (PR #57). Read-only check on 2026-10-12:
 i7-4790 (4 cores / 8 threads), 15 GiB RAM, 23 GiB swap (16 GiB file + 7.5 GiB zram), KVM
 available (VT-x, /dev/kvm), 208 GB free, JDK 17, Android SDK, Node 22, extension credentials in
-`~/.gradle/gradle.properties`. The ThinkCentre reaches the Shield over Tailscale (100.105.135.30).
+`~/.gradle/gradle.properties`. The ThinkCentre reaches the Shield on the home network.
 The VPS has 4 vCPUs and the same RAM, so the ThinkCentre has twice the build threads.
 
 **Two Android builds side by side: yes, with caps.** The project uses `-Xmx2048m` for Gradle. One
@@ -423,9 +423,8 @@ Alpha build peaks at about 4–5 GB (Gradle + Kotlin daemon + R8), so two use ab
    `.node-version` 24.15.0), not pnpm. The ThinkCentre's mise has Node 24.15.0 and now reads the
    repo's `.node-version`, so run website commands as `mise exec -- npm ...` there. The system
    Node is still 22.
-4. Install route: `adb -s 100.105.135.30:5555 install -r <alpha apk>` from the ThinkCentre (the
-   owner approves the ThinkCentre's ADB key on the Shield if prompted). Not yet tried from the
-   ThinkCentre. If it fails, stop and report, with no other fallback.
+4. Follow the [Shield install procedure](../weaselplex-alpha.md#shield-install) via the ThinkCentre.
+   If the connection fails, stop and report it.
 
 **Orchestrator.** One orchestrator agent owns the integration branch `t3/kid-profiles`
 (website: `t3/kid-profiles` in weaseltv-platform). It:

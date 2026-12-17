@@ -412,7 +412,7 @@ Projectivy displays; leave that verification to the owner.
 1. Start development from `weaselfin`. Use a feature branch for one change, or a
    shared `weaselfin-alpha` branch for a batch of changes. Merge completed feature
    branches into that batch branch so every Alpha build contains the whole batch.
-2. Make fixes, build Alpha and install directly on the Shield. The owner tests and
+2. Make fixes, build Alpha and [install via the ThinkCentre](#shield-install). The owner tests and
    requests further tweaks; repeat for as many days as useful. Commit finalized
    work and track release notes without delaying the owner's installed build.
 3. Before shipping, commit the finalized changes. If the owner requests another
@@ -637,8 +637,7 @@ and rule), with additional bottom clearance. This fixes partially cut-off next
 headings after the approved title/card sizing changes across Continue Watching,
 Streaming Services, Movies, TV Shows, Stand Up Comedy and Sports. The same layout
 calculation is used in the Home previews. It preserves saved tuning and ordering;
-Recommended pages retain their own header layout. Delivery is arm64 Alpha via
-direct VPS ADB; visual verification belongs to the owner.
+Recommended pages retain their own header layout. The owner verifies the arm64 Alpha visually.
 
 ## Sharp streaming-provider posters (2026-10-09)
 
@@ -665,8 +664,7 @@ library grids; other generic grids retain their existing top clearance.
 
 The shared genre renderer uses the same 8 dp rounded shape for the card surface,
 image clip and focused border, across every library. Poster-card shape, theme
-colors and focus strengths are unchanged. Build/install remains arm64 Alpha on
-the assigned VPS with direct Shield ADB, and owner visual verification follows.
+colors and focus strengths are unchanged. The owner verifies the arm64 Alpha visually.
 
 ## Global 1 dp focus borders (2026-10-09)
 
@@ -712,7 +710,7 @@ The shared loading illustration uses 100% of its available layout area instead
 of 70%, preserving proportions with `ContentScale.Fit` and no cropping. This
 changes artwork sizing, not opacity. The source manifest and local preview match
 the new collection and sizing. Arm64 Alpha built successfully and installed in
-place on Shield directly from the assigned VPS; owner visual verification follows.
+place on Shield. The owner handles visual verification.
 
 ## First Recommended row detail fitting (2026-10-09)
 
@@ -722,8 +720,7 @@ Its logo/title and episode name share one line, with metadata below. Description
 text receives the remaining height and ellipsizes on complete lines, up to two,
 instead of using a fixed-height box that can cut through text. The measured
 next-heading clearance and all later row headers retain their existing layout.
-Routine delivery remains arm64 Alpha installed directly from VPS to Shield;
-owner performs visual verification.
+Follow the [Shield install procedure](#shield-install) for arm64 Alpha. The owner verifies it visually.
 
 ## Streaming row Collections palette and white descriptions (2026-10-09)
 

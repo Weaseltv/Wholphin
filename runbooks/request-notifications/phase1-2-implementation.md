@@ -94,6 +94,9 @@ below after the final review and installation.
 
 ## Delivery record
 
+These entries record past installs. For current instructions, follow the
+[Shield install procedure](../weaselplex-alpha.md#shield-install).
+
 - Final arm64 Alpha build: **BUILD SUCCESSFUL**, 36 seconds with incremental
   outputs retained. Helper package/native-dependency safeguards passed.
 - Initial direct VPS → Shield installs were blocked by **device unauthorized**,
@@ -102,8 +105,7 @@ below after the final review and installation.
   existing ThinkCentre connection solely to approve the Shield system dialog
   matching this VPS's independently verified public-key fingerprint. No private
   keys were copied or regenerated. Build and installation stayed on srv1160496.
-- Final direct in-place install of the already-built arm64 Alpha APK:
-  `adb -s 100.105.135.30:5555 install -r` returned **Success**, exit 0.
+- The in-place arm64 Alpha install returned **Success**, exit 0.
   The authorized VPS connection was retained without reconnecting or restarting
   ADB. No uninstall or data reset was used. The installed APK is
   `app/build/outputs/apk/weaselfin/alpha/WeaselPlex-alpha-arm64-v8a.apk`.
@@ -133,8 +135,7 @@ or authentication retry was added.
 - Initial install was paused as **device unauthorized**. The helper found no
   running ADB daemon and started it normally; the existing VPS public-key
   fingerprint was verified unchanged. The owner approved the Shield prompt.
-- Final direct in-place installation from the VPS of the already-built APK:
-  `adb -s 100.105.135.30:5555 install -r` returned **Success**, exit 0.
+- The in-place Alpha install returned **Success**, exit 0.
   The saved Alpha accounts/settings were retained. No ADB server restart,
   key replacement, other-machine fallback, uninstall or data reset was used.
 - The installed APK and build record remain at the normal active Alpha path.

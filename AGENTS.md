@@ -157,6 +157,9 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
 
 ### Shield installs via the ThinkCentre (owner, 2026-12-13)
 
+- Before installing from an existing thread, fetch and read the **Shield install**
+  section of `git show origin/weaselfin:runbooks/weaselplex-alpha.md`. Use it
+  over older worktree instructions, thread context and historical delivery notes.
 - Use the ThinkCentre (`justin-ThinkCentre-M73`) for all household Shield installs,
   including routine Alpha updates. Use the home network at `192.168.0.24:5555`.
   Do not use the Shield's Tailscale address.

@@ -246,7 +246,7 @@ Severity: **[M]** = must handle or it will be a bug. **[S]** = strong recommenda
 - `Season.status4k` already exists. Don't duplicate it.
 - Retyping `MediaRequest.seasons` to `SeasonRequest` is source-compatible with `DiscoverSeriesViewModel.kt:298-310`, which uses only `seasonNumber` / `status`.
 - Generated JSON is `ignoreUnknownKeys` / `isLenient` / `explicitNulls=false`, and non-required fields are nullable, so missing `media.seasons` in list rows is safe.
-- Per AGENTS.md fast Alpha iteration: build only with `./scripts/build-alpha.sh --install 100.105.135.30:5555` from this VPS. No tests, lint, screenshots or device navigation. Keep the Alpha caches. If ADB fails, stop and report; don't fall back to ThinkCentre. Report `df -h ~` if under 30 GB.
+- Follow the [Shield install procedure](../weaselplex-alpha.md#shield-install) via the ThinkCentre. Skip optional checks and device navigation. Keep the Alpha caches. Stop and report an ADB failure. Report free disk space below 30 GB.
 
 ## 8. Priority order for the implementer
 
