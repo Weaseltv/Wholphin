@@ -779,10 +779,11 @@ internal class RailRow(
         val iconSize = context.dp(24)
         leading.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
         if (home) {
-            val hat = ImageView(context).apply {
-                translationY = -context.dpF(12f)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
+            val hat =
+                ImageView(context).apply {
+                    translationY = -context.dpF(12f)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
             leading.addView(hat, FrameLayout.LayoutParams(context.dp(20), context.dp(14), Gravity.CENTER))
             Christmas.observe(hat) { active -> hat.setImageDrawable(if (active) Christmas.drawable(context, "hat") else null) }
         }

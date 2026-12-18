@@ -865,7 +865,11 @@ internal class AppShell(
                         .alpha(0f)
                         .setDuration(PAGE_MS)
                         .start()
-                    clock?.animate()?.alpha(0f)?.setDuration(PAGE_MS)?.start()
+                    clock
+                        ?.animate()
+                        ?.alpha(0f)
+                        ?.setDuration(PAGE_MS)
+                        ?.start()
                 }
                 menuHideJob =
                     activity.lifecycleScope.launch(Dispatchers.Main) {

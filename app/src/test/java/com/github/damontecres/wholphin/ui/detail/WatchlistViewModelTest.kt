@@ -101,7 +101,11 @@ class WatchlistViewModelTest {
             homeSettingsService = mockk(relaxed = true),
             navDrawerService =
                 mockk(relaxed = true) {
-                    every { state } returns MutableStateFlow(com.github.damontecres.wholphin.services.NavDrawerItemState())
+                    every { state } returns
+                        MutableStateFlow(
+                            com.github.damontecres.wholphin.services
+                                .NavDrawerItemState(),
+                        )
                 },
             kidContentGuard = mockk<KidContentGuard> { coEvery { currentPolicy() } returns null },
         ).also { store.put(UUID.randomUUID().toString(), it) }

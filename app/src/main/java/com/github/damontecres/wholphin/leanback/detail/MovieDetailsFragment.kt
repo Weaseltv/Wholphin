@@ -128,8 +128,7 @@ class MovieDetailsFragment : DetailPageFragment() {
         prebuildPage = fast && !viewModel.kidPage
     }
 
-    override fun hasInitialContent(): Boolean =
-        viewModel.currentSession && viewModel.state.value.loading is DataLoadingState.Success
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.loading is DataLoadingState.Success
 
     override fun canReuseOnPop(): Boolean =
         fast && !viewModel.kidPage && viewModel.currentSession &&
@@ -597,7 +596,9 @@ class MovieDetailsFragment : DetailPageFragment() {
                             rowStaggerRunnable = null
                             return
                         }
-                        val shown = content.list.listAdapter.itemCount.coerceAtLeast(1)
+                        val shown =
+                            content.list.listAdapter.itemCount
+                                .coerceAtLeast(1)
                         val nextCount = (shown + 1).coerceAtMost(target.size)
                         content.list.listAdapter.submit(target.take(nextCount))
                         if (nextCount < target.size) {

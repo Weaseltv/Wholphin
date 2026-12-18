@@ -946,7 +946,11 @@ class StreamingCollectionViewModelTest {
                 successQueryResult(listOf(service))
             val vm = create()
             // Populated synchronously before any coroutine executes!
-            assertEquals(collectionId, vm.state.value.collection?.id)
+            assertEquals(
+                collectionId,
+                vm.state.value.collection
+                    ?.id,
+            )
             assertTrue(vm.state.value.isStreaming)
             assertEquals(StreamingQuickList.NEW, vm.state.value.quickList)
             assertEquals(StreamingCollections.justWatch("Netflix"), vm.state.value.justWatch)
@@ -1027,14 +1031,26 @@ class StreamingCollectionViewModelTest {
             }
             val vm = create()
             // Synchronous preview with canDelete disabled until server verification completes.
-            assertEquals(collectionId, vm.state.value.collection?.id)
+            assertEquals(
+                collectionId,
+                vm.state.value.collection
+                    ?.id,
+            )
             assertFalse(vm.state.value.verified)
             assertFalse(vm.canDelete(vm.state.value.collection!!, mockk(relaxed = true)))
 
             advanceUntilIdle()
             assertTrue(vm.state.value.verified)
-            assertTrue(vm.state.value.collection?.favorite == true)
-            assertEquals(1, vm.state.value.collection?.data?.childCount)
+            assertTrue(
+                vm.state.value.collection
+                    ?.favorite == true,
+            )
+            assertEquals(
+                1,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
             val memberReq = requests.first { it.parentId == collectionId }
             assertEquals(48, memberReq.limit)
             assertFalse(ItemFields.OVERVIEW in memberReq.fields.orEmpty())
@@ -1047,7 +1063,11 @@ class StreamingCollectionViewModelTest {
             val reopened = create()
             assertEquals(LoadingState.Success, reopened.state.value.loadingState)
             assertEquals(1, reopened.state.value.items.size)
-            assertEquals(movieId, reopened.state.value.items[0]?.id)
+            assertEquals(
+                movieId,
+                reopened.state.value.items[0]
+                    ?.id,
+            )
             // After HomeFreshness moves, memory is invalidated.
             HomeFreshness.changed()
             store.clear()
@@ -1076,7 +1096,10 @@ class StreamingCollectionViewModelTest {
             assertTrue(vm.onReopened(dest))
             assertFalse(vm.state.value.verified)
             assertEquals(LoadingState.Loading, vm.state.value.loadingState)
-            assertTrue(vm.state.value.items.isEmpty())
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
             advanceUntilIdle()
             assertTrue(vm.state.value.verified)
             assertEquals(LoadingState.Success, vm.state.value.loadingState)

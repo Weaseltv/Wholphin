@@ -1479,7 +1479,10 @@ class CollectionFolderViewModel
                         // On SWR / disk hit with a full catalog, fire top-28 viewport marks AND remaining regular
                         // chunks at t=0 in parallel with the 693-item listing so all marks finish ~600-800 ms sooner.
                         if (cached != null && PerfFeatures.collections && stillOwner() &&
-                            (cached.cards.size > VIEWPORT_MARKS_BATCH || cached.cards.any { StreamingCollections.isStreamingCollection(it.data) })
+                            (
+                                cached.cards.size > VIEWPORT_MARKS_BATCH ||
+                                    cached.cards.any { StreamingCollections.isStreamingCollection(it.data) }
+                            )
                         ) {
                             startViewportMarks(cached.cards)
                             if (userId != null) {
@@ -2255,7 +2258,12 @@ class CollectionFolderViewModel
                 return
             }
             val page = state.value
-            if (page.item.successValue?.data?.collectionType != CollectionType.BOXSETS) return
+            if (page.item.successValue
+                    ?.data
+                    ?.collectionType != CollectionType.BOXSETS
+            ) {
+                return
+            }
             if (page.collectionGroup != null || page.filter != GetItemsFilter() || page.sortAndDirection != SortAndDirection.DEFAULT) return
             val user = member ?: return
             val folderId = itemId.toUUIDOrNull() ?: return
@@ -2352,7 +2360,10 @@ class CollectionFolderViewModel
                             recursive = recursive,
                             filter = filter,
                         )
-                    val collectionType = state.value.item.successValue?.data?.collectionType
+                    val collectionType =
+                        state.value.item.successValue
+                            ?.data
+                            ?.collectionType
                     val pageSize =
                         if (collectionType == CollectionType.MOVIES || collectionType == CollectionType.TVSHOWS) {
                             LIBRARY_TAB_PAGE_SIZE

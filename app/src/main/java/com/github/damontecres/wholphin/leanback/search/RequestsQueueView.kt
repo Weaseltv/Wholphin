@@ -541,7 +541,11 @@ internal class RequestsQueueView(
     private fun visualKeyFor(entry: ActivityRow): RowVisualKey {
         val row = entry.row
         val isTv = row.request.type == "tv"
-        val year = row.item?.releaseDate?.year?.toString()
+        val year =
+            row.item
+                ?.releaseDate
+                ?.year
+                ?.toString()
         val yearText =
             when {
                 year != null && row.request.is4k == true -> "$year · 4K"

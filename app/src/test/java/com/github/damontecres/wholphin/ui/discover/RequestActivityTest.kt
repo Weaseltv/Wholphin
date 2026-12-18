@@ -21,7 +21,9 @@ class RequestActivityTest {
         live: RequestProgressRecord? = null,
     ): ActivityRow {
         val request = MediaRequest(id = id, status = 2, type = "movie", createdAt = createdAt)
-        return activityRow(RequestStatusItem(request, RequestStage(kind, "Checking")), live, false, clock, formatTime = { error("Unexpected air time") })
+        return activityRow(RequestStatusItem(request, RequestStage(kind, "Checking")), live, false, clock, formatTime = {
+            error("Unexpected air time")
+        })
     }
 
     @Test

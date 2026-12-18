@@ -144,8 +144,7 @@ class ServerRepository
                         }
                     }
 
-        internal suspend fun isDeviceProtected(): Boolean =
-            BuildConfig.KID_PROFILES_ENABLED && kidProtectionStore.isProtected()
+        internal suspend fun isDeviceProtected(): Boolean = BuildConfig.KID_PROFILES_ENABLED && kidProtectionStore.isProtected()
 
         /**
          * Adds a server to the app database and updated the [ApiClient] to the server's URL
@@ -253,7 +252,8 @@ class ServerRepository
                         apiClient.httpClientOptions,
                     )
                 // Only the public server name/version can be reused. The profile and its access policy are always live.
-                com.github.damontecres.wholphin.WholphinApplication.awaitMediaPreconnect(server.url)
+                com.github.damontecres.wholphin.WholphinApplication
+                    .awaitMediaPreconnect(server.url)
                 PerfTrace.stage("profile_start", trace)
                 val savedServer = getServerSharedPreferences(context)
                 var verifiedAt: Long? = null

@@ -619,7 +619,10 @@ class CollectionViewModel
                 val favDeferred =
                     async {
                         runCatching {
-                            GetItemsRequestHandler.execute(api, favRequest).content.items.any { it.id == itemId }
+                            GetItemsRequestHandler
+                                .execute(api, favRequest)
+                                .content.items
+                                .any { it.id == itemId }
                         }.getOrDefault(false)
                     }
                 val found = headerDeferred.await().singleOrNull { it.id == itemId && it.type == BaseItemKind.BOX_SET }

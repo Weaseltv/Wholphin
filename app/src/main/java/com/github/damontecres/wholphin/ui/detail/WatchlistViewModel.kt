@@ -186,7 +186,9 @@ class WatchlistViewModel
                     true
                 }
 
-                else -> false
+                else -> {
+                    false
+                }
             }
         }
 

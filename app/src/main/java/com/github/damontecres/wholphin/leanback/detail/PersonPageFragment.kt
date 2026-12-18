@@ -85,8 +85,7 @@ class PersonPageFragment : DetailPageFragment() {
         viewModel.kidPage
     }
 
-    override fun hasInitialContent(): Boolean =
-        viewModel.currentSession && viewModel.state.value.person is DataLoadingState.Success
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.person is DataLoadingState.Success
 
     override fun onViewCreated(
         view: View,
@@ -172,7 +171,10 @@ class PersonPageFragment : DetailPageFragment() {
             if (BuildConfig.FLAVOR == "weaselfin") {
                 null
             } else {
-                DiscoverRowBinder(this@PersonPageFragment, pageStyle) { _, item -> viewModel.navigationManager.navigateTo(item.destination) }
+                DiscoverRowBinder(
+                    this@PersonPageFragment,
+                    pageStyle,
+                ) { _, item -> viewModel.navigationManager.navigateTo(item.destination) }
             }
         }
 
@@ -289,8 +291,14 @@ class PersonPageFragment : DetailPageFragment() {
                     val dest = item.destination()
                     if (!viewModel.kidPage) {
                         when (dest) {
-                            is Destination.MediaItem -> dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
-                            is Destination.SeriesOverview -> dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                            is Destination.MediaItem -> {
+                                dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                            }
+
+                            is Destination.SeriesOverview -> {
+                                dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                            }
+
                             else -> {}
                         }
                     }

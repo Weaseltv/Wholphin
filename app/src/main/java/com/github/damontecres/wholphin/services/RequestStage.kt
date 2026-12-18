@@ -35,8 +35,7 @@ data class RequestStatusItem(
     val jellyfinId: UUID? get() = request.media?.jellyfinId(request.is4k == true)
 }
 
-internal fun parseRequestedAt(createdAt: String?): Instant? =
-    createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+internal fun parseRequestedAt(createdAt: String?): Instant? = createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
 fun com.github.damontecres.wholphin.api.seerr.model.MediaInfo.jellyfinId(is4k: Boolean): UUID? =
     (if (is4k) jellyfinMediaId4k else jellyfinMediaId)?.toUUIDOrNull()

@@ -273,7 +273,13 @@ class SavedCollectionsTest {
             store.writeRaw(wrongVersion) { true }
             assertNull(store.read(adult, folderId, adultPolicy, useSeriesForPrimary = true))
 
-            store.writeRaw(wrongVersion.copy(versionCode = BuildConfig.VERSION_CODE, displayOrderVersion = SavedCollections.DISPLAY_ORDER_VERSION + 1)) {
+            store.writeRaw(
+                wrongVersion.copy(
+                    versionCode = BuildConfig.VERSION_CODE,
+                    displayOrderVersion =
+                        SavedCollections.DISPLAY_ORDER_VERSION + 1,
+                ),
+            ) {
                 true
             }
             assertNull(store.read(adult, folderId, adultPolicy, useSeriesForPrimary = true))

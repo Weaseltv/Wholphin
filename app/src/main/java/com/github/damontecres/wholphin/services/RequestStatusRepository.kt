@@ -240,7 +240,9 @@ class RequestStatusRepository
         private val diskMetadata = java.util.concurrent.ConcurrentHashMap<Pair<String, Int>, SavedMetadataEntry>()
 
         @Volatile private var diskMetadataLoaded = false
-        private val availabilityCheckedThisSession = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String?, Int>>()
+        private val availabilityCheckedThisSession =
+            java.util.concurrent.ConcurrentHashMap
+                .newKeySet<Pair<String?, Int>>()
         private val metadataInFlight = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
         private val metadataSemaphore = Semaphore(3)
         private val pendingMetadataLock = Any()
@@ -330,10 +332,11 @@ class RequestStatusRepository
 
         private fun loadDiskMetadataIfNeeded() {
             if (diskMetadataLoaded) return
-            val file = metadataFile() ?: run {
-                diskMetadataLoaded = true
-                return
-            }
+            val file =
+                metadataFile() ?: run {
+                    diskMetadataLoaded = true
+                    return
+                }
             val now = System.currentTimeMillis()
             val parsed =
                 runCatching {
@@ -816,7 +819,14 @@ class RequestStatusRepository
                             metadata,
                             true,
                             availabilityDate,
-                            requestedAt = if (prior.request.createdAt == detail.createdAt) prior.requestedAt else parseRequestedAt(detail.createdAt),
+                            requestedAt =
+                                if (prior.request.createdAt ==
+                                    detail.createdAt
+                                ) {
+                                    prior.requestedAt
+                                } else {
+                                    parseRequestedAt(detail.createdAt)
+                                },
                         )
                     val items =
                         _state.value.items
@@ -1427,7 +1437,14 @@ class RequestStatusRepository
                                                     val detail = s.client.requestApi.requestRequestIdGet(id.toString())
                                                     if (detail.requestedBy?.id == s.current.config.id) {
                                                         val fresh = detail.type != "tv" || detail.media?.seasons != null
-                                                        val cachedMeta = if (prior?.item == null) cachedMetadataFor(detail, s.current) else null
+                                                        val cachedMeta =
+                                                            if (prior?.item ==
+                                                                null
+                                                            ) {
+                                                                cachedMetadataFor(detail, s.current)
+                                                            } else {
+                                                                null
+                                                            }
                                                         val resolvedItem = prior?.item ?: cachedMeta?.first
                                                         val resolvedAvail = prior?.availabilityDate ?: cachedMeta?.second
                                                         val requestedAt =
@@ -1492,7 +1509,9 @@ class RequestStatusRepository
                                     }
                                 }
 
-                                TrackedOutcome.Ignore -> Unit
+                                TrackedOutcome.Ignore -> {
+                                    Unit
+                                }
                             }
                         }
                     }
@@ -1564,7 +1583,12 @@ class RequestStatusRepository
                     }
                     val finished = complete && reconciled && detailFailures.isEmpty()
                     PerfTrace.stage(if (finished) "requests_sync_complete" else "requests_sync_partial", trace)
-                    Timber.d("Request status sync (%s): %d rows, %d pending updates", if (usedDelta) "delta" else "full", items.size, store.pending.size)
+                    Timber.d(
+                        "Request status sync (%s): %d rows, %d pending updates",
+                        if (usedDelta) "delta" else "full",
+                        items.size,
+                        store.pending.size,
+                    )
                     true
                 }
             } catch (ex: CancellationException) {

@@ -197,7 +197,8 @@ class HomeRowGridViewModel
                             if (combined) {
                                 emptyList()
                             } else {
-                                navDrawerService.state.value.allLibraries.ifEmpty { navDrawerService.getAllUserLibraries(userDto.id) }
+                                navDrawerService.state.value.allLibraries
+                                    .ifEmpty { navDrawerService.getAllUserLibraries(userDto.id) }
                             }
                         var labels: Job? = null
                         while (epoch == serverRepository.sessionEpoch.value) {

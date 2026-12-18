@@ -329,9 +329,18 @@ object FuzzySearch {
         maxEdits: Int,
     ): Int? =
         when (maxEdits) {
-            0 -> if (key.length - start >= q.length && regionEqual(q, 0, key, start, q.length)) 0 else null
-            1 -> prefixDist1(q, 0, key, start)
-            2 -> prefixDist2(q, 0, key, start)
+            0 -> {
+                if (key.length - start >= q.length && regionEqual(q, 0, key, start, q.length)) 0 else null
+            }
+
+            1 -> {
+                prefixDist1(q, 0, key, start)
+            }
+
+            2 -> {
+                prefixDist2(q, 0, key, start)
+            }
+
             else -> {
                 // A prefix more than maxEdits longer than q is never close enough
                 val length = minOf(key.length - start, q.length + maxEdits)

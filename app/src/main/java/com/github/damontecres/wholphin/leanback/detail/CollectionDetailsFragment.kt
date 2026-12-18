@@ -149,8 +149,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
         super.onHiddenChanged(hidden)
     }
 
-    override fun canReuseOnPop(): Boolean =
-        PerfFeatures.navigation && page != null && viewModel.canReuseOnPop()
+    override fun canReuseOnPop(): Boolean = PerfFeatures.navigation && page != null && viewModel.canReuseOnPop()
 
     override fun onKeptOnPop() {
         viewModel.onKeptOnPop()

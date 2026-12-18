@@ -483,15 +483,16 @@ class SeriesViewModel
                     // Compute seasonTabIndex BEFORE emitting state so SeriesOverview binds the right season once (no 2nd rebind)
                     val initialSeasonIndex =
                         if (seriesPageType == SeriesPageType.OVERVIEW && seasonEpisodeIds != null) {
-                            (seasons as? ApiRequestPager<*>)?.let {
-                                findIndexByNumberOrIdFast(
-                                    targetNum = seasonEpisodeIds.seasonNumber,
-                                    targetId = seasonEpisodeIds.seasonId,
-                                    list = it,
-                                    parentId = null,
-                                    parentIndex = null,
-                                )
-                            }?.coerceAtLeast(0) ?: 0
+                            (seasons as? ApiRequestPager<*>)
+                                ?.let {
+                                    findIndexByNumberOrIdFast(
+                                        targetNum = seasonEpisodeIds.seasonNumber,
+                                        targetId = seasonEpisodeIds.seasonId,
+                                        list = it,
+                                        parentId = null,
+                                        parentIndex = null,
+                                    )
+                                }?.coerceAtLeast(0) ?: 0
                         } else {
                             0
                         }
@@ -686,7 +687,9 @@ class SeriesViewModel
             pendingAction = null
             val current = state.value
             if (!fast || current.verified) {
-                current.series.successValue?.takeIf { it.id == seriesId }?.let(action)
+                current.series.successValue
+                    ?.takeIf { it.id == seriesId }
+                    ?.let(action)
                 return
             }
             pendingAction =
@@ -1198,10 +1201,11 @@ class SeriesViewModel
                         type = type,
                     )
                 plcLoaded = false
-                val plc = streamChoiceService.getPlaybackLanguageChoice(item.data).also {
-                    cachedPlc = it
-                    plcLoaded = true
-                }
+                val plc =
+                    streamChoiceService.getPlaybackLanguageChoice(item.data).also {
+                        cachedPlc = it
+                        plcLoaded = true
+                    }
                 val chosen =
                     result?.let {
                         itemPlaybackRepository.getChosenItemFromPlayback(item, result, plc, prefs)

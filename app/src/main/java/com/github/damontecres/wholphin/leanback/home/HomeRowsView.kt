@@ -22,7 +22,6 @@ import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
-import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
@@ -35,6 +34,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
 import com.github.damontecres.wholphin.leanback.widget.card.isPlayKeyUp
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.CircularProgressView
+import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.services.HomeRowConfigDisplay
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace

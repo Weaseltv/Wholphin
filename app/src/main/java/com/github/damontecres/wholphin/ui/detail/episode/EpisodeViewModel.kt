@@ -165,8 +165,7 @@ class EpisodeViewModel
             if (!currentSession) throw CancellationException("Episode session changed")
         }
 
-        private fun stillOnEpisode(): Boolean =
-            (navigationManager.backStack.lastOrNull() as? Destination.MediaItem)?.itemId == itemId
+        private fun stillOnEpisode(): Boolean = (navigationManager.backStack.lastOrNull() as? Destination.MediaItem)?.itemId == itemId
 
         fun init(): Job {
             val changes = HomeFreshness.mark()
@@ -175,7 +174,8 @@ class EpisodeViewModel
             val previousEdit = edit
             val key = memoryKey
             val remembered =
-                key?.takeIf { state.value.episode is DataLoadingState.Pending && currentSession }
+                key
+                    ?.takeIf { state.value.episode is DataLoadingState.Pending && currentSession }
                     ?.let { episodeMemory.get(it, changes, trackMark) }
             val preview =
                 if (remembered == null && state.value.episode is DataLoadingState.Pending) {
@@ -373,7 +373,10 @@ class EpisodeViewModel
             if (fast && !kidPage && current.id == changedId && data.itemId == changedId) {
                 current.copy(data = current.data.copy(userData = data))
             } else {
-                api.userLibraryApi.getItem(itemId).content.let { BaseItem(it) }
+                api.userLibraryApi
+                    .getItem(itemId)
+                    .content
+                    .let { BaseItem(it) }
             }
 
         fun setWatched(

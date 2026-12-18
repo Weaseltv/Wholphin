@@ -37,10 +37,11 @@ private fun renderChristmasLights(width: Int): Bitmap {
     val canvas = Canvas(tile)
     canvas.scale(scale, scale)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    val cable = Path().apply {
-        moveTo(0f, 0.5f)
-        quadTo(108f, 7.5f, 216f, 0.5f)
-    }
+    val cable =
+        Path().apply {
+            moveTo(0f, 0.5f)
+            quadTo(108f, 7.5f, 216f, 0.5f)
+        }
     paint.style = Paint.Style.STROKE
     paint.strokeWidth = 1.4f
     paint.color = 0xFF102220.toInt()
@@ -50,12 +51,13 @@ private fun renderChristmasLights(width: Int): Bitmap {
     canvas.drawPath(cable, paint)
     paint.style = Paint.Style.FILL
 
-    val glass = Path().apply {
-        moveTo(-1.35f, 1.6f)
-        cubicTo(-4.4f, 4f, -2.1f, 9.4f, 0f, 9.4f)
-        cubicTo(2.1f, 9.4f, 4.4f, 4f, 1.35f, 1.6f)
-        close()
-    }
+    val glass =
+        Path().apply {
+            moveTo(-1.35f, 1.6f)
+            cubicTo(-4.4f, 4f, -2.1f, 9.4f, 0f, 9.4f)
+            cubicTo(2.1f, 9.4f, 4.4f, 4f, 1.35f, 1.6f)
+            close()
+        }
     val colors = intArrayOf(0xFF2245, 0xFFAE18, 0x04EC87, 0x229EFF)
     val tilts = floatArrayOf(12f, -7f, 5f, -13f, 7f, -4f, 14f, -9f)
     for (i in tilts.indices) {
@@ -64,17 +66,25 @@ private fun renderChristmasLights(width: Int): Bitmap {
         canvas.withSave {
             translate(216f * t, .5f + 14f * t * (1 - t))
             rotate(tilts[i])
-            paint.shader = RadialGradient(
-                0f, 5f, 12f,
-                intArrayOf(0xD0000000.toInt() or rgb, 0x48000000 or rgb, rgb),
-                floatArrayOf(0f, .4f, 1f), Shader.TileMode.CLAMP,
-            )
+            paint.shader =
+                RadialGradient(
+                    0f,
+                    5f,
+                    12f,
+                    intArrayOf(0xD0000000.toInt() or rgb, 0x48000000 or rgb, rgb),
+                    floatArrayOf(0f, .4f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
             drawCircle(0f, 5f, 12f, paint)
-            paint.shader = RadialGradient(
-                -.6f, 5.4f, 4.4f,
-                intArrayOf(0xFFFFFDE3.toInt(), 0xFF000000.toInt() or rgb, 0xFF000000.toInt() or ((rgb shr 1) and 0x7F7F7F)),
-                floatArrayOf(0f, .58f, 1f), Shader.TileMode.CLAMP,
-            )
+            paint.shader =
+                RadialGradient(
+                    -.6f,
+                    5.4f,
+                    4.4f,
+                    intArrayOf(0xFFFFFDE3.toInt(), 0xFF000000.toInt() or rgb, 0xFF000000.toInt() or ((rgb shr 1) and 0x7F7F7F)),
+                    floatArrayOf(0f, .58f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
             drawPath(glass, paint)
             paint.shader = null
             paint.color = 0xF0FFFFFF.toInt()

@@ -697,7 +697,13 @@ class MovieNavigationTest {
             gate.complete(Unit)
             advanceUntilIdle()
             assertTrue(model.state.value.verified)
-            assertEquals(600_000_000L, model.state.value.movie?.data?.userData?.playbackPositionTicks)
+            assertEquals(
+                600_000_000L,
+                model.state.value.movie
+                    ?.data
+                    ?.userData
+                    ?.playbackPositionTicks,
+            )
             assertEquals(id, offered.last()?.id)
             verify(exactly = 1) { navigation.navigateTo(Destination.Playback(id, 60_000L)) }
         }
@@ -768,9 +774,23 @@ class MovieNavigationTest {
             val model = open()
             advanceUntilIdle()
             assertTrue(model.state.value.verified)
-            assertEquals(420_000_000L, model.state.value.movie?.data?.userData?.playbackPositionTicks)
-            assertEquals(true, model.state.value.movie?.data?.canDelete)
-            assertTrue(model.state.value.movie?.favorite == true)
+            assertEquals(
+                420_000_000L,
+                model.state.value.movie
+                    ?.data
+                    ?.userData
+                    ?.playbackPositionTicks,
+            )
+            assertEquals(
+                true,
+                model.state.value.movie
+                    ?.data
+                    ?.canDelete,
+            )
+            assertTrue(
+                model.state.value.movie
+                    ?.favorite == true,
+            )
             // Lean check satisfied without a second full getItem
             coVerify(exactly = 1) { userApi.getItem(id) }
             coVerify(exactly = 1) { itemsApi.getItems(any<GetItemsRequest>()) }
@@ -794,7 +814,11 @@ class MovieNavigationTest {
             val model = open()
             advanceUntilIdle()
             assertTrue(model.state.value.verified)
-            assertEquals("Updated Name", model.state.value.movie?.name)
+            assertEquals(
+                "Updated Name",
+                model.state.value.movie
+                    ?.name,
+            )
             coVerify(exactly = 2) { userApi.getItem(id) }
         }
 

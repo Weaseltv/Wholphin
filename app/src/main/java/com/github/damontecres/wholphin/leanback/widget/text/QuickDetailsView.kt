@@ -241,14 +241,15 @@ class QuickDetailsView(
                     if (it.visibility != VISIBLE) it.visibility = VISIBLE
                 }
             } else {
-                TextView(context).apply {
-                    applyTextStyle(textStyle)
-                    setTextColor(textColor)
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                }.also {
-                    addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-                }
+                TextView(context)
+                    .apply {
+                        applyTextStyle(textStyle)
+                        setTextColor(textColor)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    }.also {
+                        addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+                    }
             }
         if (text is Spanned || !TextUtils.equals(view.text, text)) {
             view.text = text

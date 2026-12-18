@@ -40,7 +40,6 @@ import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.StudioCardView
 import com.github.damontecres.wholphin.leanback.widget.card.ViewMoreSpec
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
-import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
@@ -48,6 +47,7 @@ import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
 import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLayout
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
+import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
@@ -615,7 +615,8 @@ class RecommendedContentView(
             val baseVerticalPx = context.dp(options.verticalPaddingDp + (options.extraVerticalPaddingDp ?: 0))
             val clearancePx = focusClearancePx(context, options.cardAppearance, cardHeightPx)
             val stripVerticalPx = max(baseVerticalPx, clearancePx) * 2
-            val rowHeightPx = titleHeightPx + context.dp(options.dividerGapDp) + cardHeightPx + stripVerticalPx + context.dp(options.rowGapDp)
+            val rowHeightPx =
+                titleHeightPx + context.dp(options.dividerGapDp) + cardHeightPx + stripVerticalPx + context.dp(options.rowGapDp)
             return rowHeightPx to titleHeightPx
         }
 
@@ -698,7 +699,8 @@ class RecommendedContentView(
                                 if (viewModel.currentSession) {
                                     val destination = item.destination()
                                     val epoch =
-                                        ((viewModel.serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long) ?: -1L
+                                        ((viewModel.serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long)
+                                            ?: -1L
                                     val userId = viewModel.serverRepository.currentUser?.id
                                     when (destination) {
                                         is Destination.MediaItem -> destination.stampOpening(epoch, userId)

@@ -112,8 +112,7 @@ class SeriesDetailsFragment : DetailPageFragment() {
         viewModel.kidPage
     }
 
-    override fun hasInitialContent(): Boolean =
-        viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
 
     override fun onViewCreated(
         view: View,

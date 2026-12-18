@@ -36,7 +36,6 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.UserPolicy
-import kotlin.math.roundToInt
 import timber.log.Timber
 import java.io.File
 import java.nio.ByteBuffer
@@ -46,6 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.days
 
 /**

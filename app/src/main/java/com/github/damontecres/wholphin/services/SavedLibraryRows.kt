@@ -564,7 +564,8 @@ class SavedLibraryRows
                 return digest.digest().toHexString()
             }
 
-            private fun checksum(bytes: ByteArray): Int = CRC32().apply { update(bytes, PREFIX_BYTES, bytes.size - PREFIX_BYTES) }.value.toInt()
+            private fun checksum(bytes: ByteArray): Int =
+                CRC32().apply { update(bytes, PREFIX_BYTES, bytes.size - PREFIX_BYTES) }.value.toInt()
 
             internal fun encode(saved: Saved): ByteArray {
                 val payload = json.encodeToString(saved).encodeToByteArray()

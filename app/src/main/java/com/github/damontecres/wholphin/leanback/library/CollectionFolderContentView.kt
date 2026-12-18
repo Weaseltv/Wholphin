@@ -874,7 +874,8 @@ class CollectionFolderContentView(
             collectionAppearance = config.collectionHomeOptions.cardAppearance,
             streamingAppearance = streamingAppearance,
             watchlistLibraries = config.watchlistLibraries,
-            hideTypeBadge = neon && (item?.data?.collectionType ?: collectionTypeHint) in listOf(CollectionType.MOVIES, CollectionType.TVSHOWS),
+            hideTypeBadge =
+                neon && (item?.data?.collectionType ?: collectionTypeHint) in listOf(CollectionType.MOVIES, CollectionType.TVSHOWS),
         )
 
     private fun showItems(

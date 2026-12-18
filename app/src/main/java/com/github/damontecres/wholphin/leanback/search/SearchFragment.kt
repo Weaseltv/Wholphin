@@ -266,7 +266,9 @@ class SearchFragment : DestinationFragment() {
                 pageStyle = { pageStyle },
                 preserveSelection = PerfFeatures.search,
                 presenter =
-                    cardPresenter<BaseItem, GridCardView>({ ctx -> warmGridCards.removeFirstOrNull() ?: GridCardView(ctx) }) { card, item, _, w ->
+                    cardPresenter<BaseItem, GridCardView>(
+                        { ctx -> warmGridCards.removeFirstOrNull() ?: GridCardView(ctx) },
+                    ) { card, item, _, w ->
                         card.bind(item, pageStyle, w)
                     },
                 callbacks =
@@ -346,6 +348,7 @@ class SearchFragment : DestinationFragment() {
                 }
                 render()
             }
+
         fun onSearchState(
             snapshot: SearchState,
             active: Boolean,

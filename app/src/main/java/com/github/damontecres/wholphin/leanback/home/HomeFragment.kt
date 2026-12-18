@@ -367,7 +367,8 @@ class HomeFragment : DestinationFragment() {
 
     private fun stampDestination(destination: Destination): Destination {
         val owner = homeState.settings.owner
-        val epoch = owner?.epoch ?: ((viewModel.serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long) ?: -1L
+        val epoch =
+            owner?.epoch ?: ((viewModel.serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long) ?: -1L
         val userId = owner?.userId ?: viewModel.serverRepository.currentUser?.id
         when (destination) {
             is Destination.MediaItem -> destination.stampOpening(epoch, userId)

@@ -475,13 +475,19 @@ class KidHomeViewModelTest {
             val vm = viewModel()
             vm.init()
             advanceUntilIdle()
-            val before = vm.state.value.homeRows.filterIsInstance<HomeRowLoadingState.Success>().filter { it.items.isNotEmpty() }
+            val before =
+                vm.state.value.homeRows
+                    .filterIsInstance<HomeRowLoadingState.Success>()
+                    .filter { it.items.isNotEmpty() }
             assertTrue(before.isNotEmpty())
             rowFailure = dnsError
             libraryFailure = dnsError
             vm.init(reload = true)
             advanceUntilIdle()
-            assertTrue(vm.state.value.homeRows.containsAll(before))
+            assertTrue(
+                vm.state.value.homeRows
+                    .containsAll(before),
+            )
             assertEquals(LoadingState.Success, vm.state.value.loadingState)
             assertTrue(vm.state.value.refreshState is LoadingState.Error)
             libraryFailure = null

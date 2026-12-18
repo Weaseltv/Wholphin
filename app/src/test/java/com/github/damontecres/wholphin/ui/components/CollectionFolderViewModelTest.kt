@@ -1759,13 +1759,21 @@ class CollectionFolderViewModelTest {
 
             // Disk snapshot published immediately with openingGroup=false and NO firstGroup extra query.
             assertFalse(vm.state.value.openingGroup)
-            assertEquals(listOf(cachedCard.id), vm.state.value.items.successValue?.map { it?.id })
+            assertEquals(
+                listOf(cachedCard.id),
+                vm.state.value.items.successValue
+                    ?.map { it?.id },
+            )
             assertTrue(calls.all { it.tags.isNullOrEmpty() })
 
             // Background SWR finishes and updates to the live list + persists to disk.
             liveRefresh.complete(Unit)
             advanceUntilIdle()
-            assertEquals(listOf(refreshedCard.id), vm.state.value.items.successValue?.map { it?.id })
+            assertEquals(
+                listOf(refreshedCard.id),
+                vm.state.value.items.successValue
+                    ?.map { it?.id },
+            )
 
             // A kid profile on the same server never reads the adult's disk snapshot.
             epoch.value++

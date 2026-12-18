@@ -127,7 +127,12 @@ class StreamingServicesCache {
         if (session?.rules != null) {
             kept = null
             val ctx = context
-            val serverId = serverRepository?.current?.value?.server?.id
+            val serverId =
+                serverRepository
+                    ?.current
+                    ?.value
+                    ?.server
+                    ?.id
             if (ctx != null && serverId != null) {
                 withContext(WholphinDispatchers.IO) { purgeUser(ctx, serverId, userId) }
             }
@@ -292,9 +297,10 @@ class StreamingServicesCache {
                 if (nonEmptyOrdered.isEmpty()) return@withContext null
                 val known = saved.knownIds.mapNotNullTo(HashSet(nonEmptyOrdered)) { it.toUUIDOrNull() }
                 val counts =
-                    saved.childCounts.entries.mapNotNull { (k, v) ->
-                        k.toUUIDOrNull()?.let { it to v }
-                    }.toMap()
+                    saved.childCounts.entries
+                        .mapNotNull { (k, v) ->
+                            k.toUUIDOrNull()?.let { it to v }
+                        }.toMap()
                 ParsedInventory(knownIds = known, nonEmptyOrdered = nonEmptyOrdered, childCounts = counts)
             } catch (ex: CancellationException) {
                 throw ex

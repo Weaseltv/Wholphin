@@ -36,7 +36,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttp
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
 import org.acra.ACRA
 import org.acra.ReportField
 import org.acra.collector.CustomDataCollector
@@ -57,6 +56,7 @@ import org.acra.startup.UnapprovedStartupProcessor
 import org.jellyfin.sdk.Jellyfin
 import org.jellyfin.sdk.model.ServerVersion
 import timber.log.Timber
+import java.io.IOException
 import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -283,7 +283,12 @@ class WholphinApplication :
                     .readTimeout(5, TimeUnit.SECONDS)
                     .callTimeout(6, TimeUnit.SECONDS)
                     .build()
-            val request = Request.Builder().url(pingUrl).get().build()
+            val request =
+                Request
+                    .Builder()
+                    .url(pingUrl)
+                    .get()
+                    .build()
             client.newCall(request).execute().use { /* connection now pooled */ }
         } catch (_: Exception) {
             // Best-effort warmup only; real requests handle offline/error states.
@@ -333,7 +338,11 @@ class WholphinApplication :
         if (!allowBackgroundWarmup || !coilWarmupStarted.compareAndSet(false, true)) return
         applicationIO.launch {
             runCatching {
-                SingletonImageLoader.get(this@WholphinApplication).diskCache?.openSnapshot("__wp_warmup__")?.close()
+                SingletonImageLoader
+                    .get(this@WholphinApplication)
+                    .diskCache
+                    ?.openSnapshot("__wp_warmup__")
+                    ?.close()
             }
         }
     }

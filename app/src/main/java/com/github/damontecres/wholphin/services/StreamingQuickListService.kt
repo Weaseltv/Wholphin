@@ -676,42 +676,46 @@ class StreamingQuickListService
                 activePrevalidation = entry
                 entry.settleJob =
                     scope.launch {
-                    val outcome =
-                        runCatching {
-                            val hasSnap = avail.await()
-                            val checked = countDeferred.await()
-                            val hdr = headerDeferred.await()
-                            Triple(hasSnap, checked, hdr)
-                        }.getOrNull()
-                    synchronized(openChecks) {
-                        if (activePrevalidation === entry) activePrevalidation = null
-                        if (outcome != null) {
-                            val (hasSnap, checked, hdr) = outcome
-                            val stillFresh =
-                                hdr != null &&
-                                    (!hasSnap || checked?.total != null) &&
-                                    currentAdultPrevalidationSession() == session &&
-                                    nanoTime() - now in 0 until PREVALIDATE_TTL_NANOS
-                            if (stillFresh) {
-                                prevalidatedCache[collectionId] =
-                                    CompletedPrevalidation(
-                                        collectionId = collectionId,
-                                        session = session,
-                                        startedAtNanos = now,
-                                        hasSnapshot = hasSnap,
-                                        count = checked,
-                                        header = hdr,
-                                    )
-                                while (prevalidatedCache.size > MAX_PREVALIDATED_CACHE) {
-                                    val eldest = prevalidatedCache.entries.iterator().next().key
-                                    prevalidatedCache.remove(eldest)
+                        val outcome =
+                            runCatching {
+                                val hasSnap = avail.await()
+                                val checked = countDeferred.await()
+                                val hdr = headerDeferred.await()
+                                Triple(hasSnap, checked, hdr)
+                            }.getOrNull()
+                        synchronized(openChecks) {
+                            if (activePrevalidation === entry) activePrevalidation = null
+                            if (outcome != null) {
+                                val (hasSnap, checked, hdr) = outcome
+                                val stillFresh =
+                                    hdr != null &&
+                                        (!hasSnap || checked?.total != null) &&
+                                        currentAdultPrevalidationSession() == session &&
+                                        nanoTime() - now in 0 until PREVALIDATE_TTL_NANOS
+                                if (stillFresh) {
+                                    prevalidatedCache[collectionId] =
+                                        CompletedPrevalidation(
+                                            collectionId = collectionId,
+                                            session = session,
+                                            startedAtNanos = now,
+                                            hasSnapshot = hasSnap,
+                                            count = checked,
+                                            header = hdr,
+                                        )
+                                    while (prevalidatedCache.size > MAX_PREVALIDATED_CACHE) {
+                                        val eldest =
+                                            prevalidatedCache.entries
+                                                .iterator()
+                                                .next()
+                                                .key
+                                        prevalidatedCache.remove(eldest)
+                                    }
                                 }
+                            } else {
+                                entry.epochWatcher.cancel()
                             }
-                        } else {
-                            entry.epochWatcher.cancel()
                         }
                     }
-                }
             }
         }
 
@@ -2140,7 +2144,11 @@ class StreamingQuickListService
                     val buf = ByteArray(readLen)
                     raf.readFully(buf)
                     val tail = String(buf, Charsets.UTF_8)
-                    SAVED_COUNT_REGEX.find(tail)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    SAVED_COUNT_REGEX
+                        .find(tail)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull()
                 }
             }.getOrNull()
         }

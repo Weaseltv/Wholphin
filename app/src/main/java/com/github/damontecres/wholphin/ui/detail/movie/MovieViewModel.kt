@@ -289,7 +289,8 @@ class MovieViewModel
             val currentMovieBefore = state.value.movie
             val key = memoryKey
             val remembered =
-                key?.takeIf { (state.value.loading is DataLoadingState.Pending || reopen) && currentSession }
+                key
+                    ?.takeIf { (state.value.loading is DataLoadingState.Pending || reopen) && currentSession }
                     ?.let { memory.get(it, changes, trackMark) }
             val preview =
                 if (remembered == null && !reopen && state.value.loading is DataLoadingState.Pending) {

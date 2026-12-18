@@ -143,8 +143,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
         viewModel.kidPage
     }
 
-    override fun hasInitialContent(): Boolean =
-        viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
 
     override fun onViewCreated(
         view: View,
@@ -305,9 +304,11 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
         private val title = TitleOrLogoView(context)
         private val episodeHeader = FocusedEpisodeHeaderView(context, kid)
+
         // Explicit firstRowHeightDp (120dp episode card + 2x focus clearance) eliminates DetailPageLayout's 100ms alpha timeout
         private val episodeRowHeightDp: Float =
-            120f + 2f * (focusClearancePx(context, pageStyle.homeCardAppearance, context.dp(120f)) / context.resources.displayMetrics.density)
+            120f +
+                2f * (focusClearancePx(context, pageStyle.homeCardAppearance, context.dp(120f)) / context.resources.displayMetrics.density)
         private val fitted =
             FittedDetailHeaderLayout(
                 context,
@@ -707,7 +708,8 @@ class SeriesOverviewFragment : DetailPageFragment() {
             val ep = focusedEpisode()
             val epStreams = state.chosenStreams?.takeIf { it.itemId == ep?.id }
             val epStreamsPending = ep != null && epStreams == null && (ep.data.mediaSourceCount ?: 0) > 0
-            val epChanged = seriesChanged || prefsChanged || ep !== lastEp || epStreams != lastEpStreams || epStreamsPending != lastEpPending
+            val epChanged =
+                seriesChanged || prefsChanged || ep !== lastEp || epStreams != lastEpStreams || epStreamsPending != lastEpPending
             if (epChanged) {
                 episodeHeader.bind(ep, epStreams, preferences, series.data.officialRating, pending = epStreamsPending) {
                     ep?.let { showOverviewDialog(ItemDetailsDialogInfo(it), isAdmin) }

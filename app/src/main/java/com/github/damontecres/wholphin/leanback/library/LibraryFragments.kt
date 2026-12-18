@@ -683,8 +683,7 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                 content.pageStyle = pageStyle
             }
 
-            override fun canReuseFromMenu(): Boolean =
-                PerfFeatures.navigation && viewModel.state.value.items is DataLoadingState.Success
+            override fun canReuseFromMenu(): Boolean = PerfFeatures.navigation && viewModel.state.value.items is DataLoadingState.Success
         }
     }
 

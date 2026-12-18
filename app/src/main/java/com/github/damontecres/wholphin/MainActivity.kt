@@ -1091,6 +1091,7 @@ class MainActivityViewModel
                 }
             }
         }
+
         companion object {
             private const val UPGRADE_CHECK_DELAY_MS = 2_500L
         }

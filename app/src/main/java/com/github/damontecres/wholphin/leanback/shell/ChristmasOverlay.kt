@@ -170,7 +170,12 @@ internal class ChristmasOverlay(
         invalidate()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    override fun onSizeChanged(
+        w: Int,
+        h: Int,
+        oldw: Int,
+        oldh: Int,
+    ) {
         if (w != snowWidth || h != snowHeight) {
             snowJob?.cancel()
             snowJob = null

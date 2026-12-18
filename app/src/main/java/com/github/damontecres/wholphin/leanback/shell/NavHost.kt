@@ -698,7 +698,11 @@ internal class NavHost(
         }
         // A retained or popped-to view may still carry an old animator's alpha.
         if (reopening != null || pop) {
-            entries.lastOrNull()?.fragment?.view?.alpha = 1f
+            entries
+                .lastOrNull()
+                ?.fragment
+                ?.view
+                ?.alpha = 1f
         }
 
         val trip = NavTiming.current()

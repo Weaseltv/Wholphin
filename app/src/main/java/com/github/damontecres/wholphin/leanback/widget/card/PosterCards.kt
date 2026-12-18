@@ -308,14 +308,15 @@ class BannerCardView(
     }
 
     private fun fallbackView(): AppCompatTextView =
-        fallbackText ?: AppCompatTextView(context).apply {
-            gravity = Gravity.CENTER
-            val pad = context.dp(16)
-            setPadding(pad, pad, pad, pad)
-        }.also {
-            fallbackText = it
-            frame.content.addView(it, 1, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
-        }
+        fallbackText ?: AppCompatTextView(context)
+            .apply {
+                gravity = Gravity.CENTER
+                val pad = context.dp(16)
+                setPadding(pad, pad, pad, pad)
+            }.also {
+                fallbackText = it
+                frame.content.addView(it, 1, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
+            }
 
     private fun typeBadgeView(): NeonBadgeView =
         typeBadge ?: NeonBadgeView(context).also {
@@ -325,14 +326,15 @@ class BannerCardView(
         }
 
     private fun topEndView(): LinearLayout =
-        topEnd ?: LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }.also {
-            topEnd = it
-            val index = 1 + (if (fallbackText != null) 1 else 0) + (if (typeBadge != null) 1 else 0)
-            frame.content.addView(it, index, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END))
-        }
+        topEnd ?: LinearLayout(context)
+            .apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }.also {
+                topEnd = it
+                val index = 1 + (if (fallbackText != null) 1 else 0) + (if (typeBadge != null) 1 else 0)
+                frame.content.addView(it, index, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END))
+            }
 
     private fun watchedView(): WatchedIconView =
         watched ?: WatchedIconView(context).also {
@@ -687,7 +689,9 @@ class DiscoverItemCardView(
         val insetX = context.dp(appearance?.badgeHorizontalInsetDp ?: 6)
         val insetY = context.dp(appearance?.badgeVerticalInsetDp ?: 6)
         val badgeLp = badge.layoutParams as FrameLayout.LayoutParams
-        if (badgeLp.leftMargin != insetX || badgeLp.topMargin != insetY || badgeLp.rightMargin != insetX || badgeLp.bottomMargin != insetY) {
+        if (badgeLp.leftMargin != insetX || badgeLp.topMargin != insetY || badgeLp.rightMargin != insetX ||
+            badgeLp.bottomMargin != insetY
+        ) {
             badgeLp.setMargins(insetX, insetY, insetX, insetY)
             badge.requestLayout()
         }
