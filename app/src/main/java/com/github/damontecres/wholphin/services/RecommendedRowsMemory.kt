@@ -98,6 +98,15 @@ class RecommendedRowsMemory
             pages.put(key, page)
         }
 
+        fun putIfAbsent(
+            key: String,
+            page: Page,
+        ): Boolean {
+            if (pages.getIfPresent(key) != null) return false
+            pages.put(key, page)
+            return true
+        }
+
         companion object {
             internal const val REUSE_NANOS = 30_000_000_000L
             internal const val KEEP_VIEW_NANOS = 90_000_000_000L

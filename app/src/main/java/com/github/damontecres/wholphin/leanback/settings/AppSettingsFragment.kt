@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.datastore.core.DataStore
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
@@ -36,9 +37,11 @@ import com.github.damontecres.wholphin.preferences.basicPreferences
 import com.github.damontecres.wholphin.preferences.experimentalPreferences
 import com.github.damontecres.wholphin.preferences.kidHiddenPreferences
 import com.github.damontecres.wholphin.preferences.updatePlaybackPreferences
+import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.Release
 import com.github.damontecres.wholphin.services.RequestStatusRepository
 import com.github.damontecres.wholphin.services.SeerrConnectionStatus
+import com.github.damontecres.wholphin.services.SeerrServerRepository
 import com.github.damontecres.wholphin.services.UpdateChecker
 import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -52,10 +55,13 @@ import com.github.damontecres.wholphin.ui.setup.userGuideUrl
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.Version
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.util.Locale
@@ -87,11 +93,19 @@ class AppSettingsFragment : SettingsPageFragment() {
 
     @Inject lateinit var requestStatus: RequestStatusRepository
 
-    @Inject lateinit var coachMarkTour: CoachMarkTour
+    @Inject lateinit var coachMarkTour: dagger.Lazy<CoachMarkTour>
 
-    @Inject lateinit var userGuideLinkApi: UserGuideLinkApi
+    @Inject lateinit var userGuideLinkApi: dagger.Lazy<UserGuideLinkApi>
 
     @Inject lateinit var serverRepository: ServerRepository
+
+    @Inject lateinit var navigationManager: NavigationManager
+
+    @Inject lateinit var preferenceDataStore: DataStore<AppPreferences>
+
+    @Inject lateinit var updateChecker: UpdateChecker
+
+    @Inject lateinit var seerrServerRepository: SeerrServerRepository
 
     private val option: PreferenceScreenOption get() = requireDestination<Destination.Settings>().screen
 
@@ -104,6 +118,40 @@ class AppSettingsFragment : SettingsPageFragment() {
     private var notesPane: View? = null
     private var notesText: TextView? = null
     private val dialogs = mutableListOf<Dialog>()
+    private var refreshPosted = false
+    private var initialSideEffectsPosted = false
+    private var collectingExternalPlayers = false
+    private var collectingLocale = false
+    private var wantProfileCollectors = false
+    private var collectingProfile = false
+    private var wantReleaseNotesCollector = false
+    private var collectingReleaseNotes = false
+    private var wantSeerrConnectionCollector = false
+    private var collectingSeerrConnection = false
+    private var wantSeerrLoginCollector = false
+    private var collectingSeerrLogin = false
+    private var wantQuickConnectCollector = false
+    private var collectingQuickConnect = false
+    private var wantUpdateCollector = false
+    private var collectingUpdate = false
+    private var updateVmReady = false
+    private val runRefreshScreens =
+        Runnable {
+            refreshPosted = false
+            if (isAdded && view != null) refreshScreens()
+        }
+    private val runInitialSideEffects =
+        Runnable {
+            initialSideEffectsPosted = false
+            if (isAdded && view != null) prefs?.let(::onPreferences)
+        }
+
+    private fun scheduleRefreshScreens() {
+        val v = view ?: return
+        if (refreshPosted) return
+        refreshPosted = true
+        v.post(runRefreshScreens)
+    }
 
     override val rootScreenKey: String = ROOT
     override val wrapAroundRows: Boolean = true
@@ -146,11 +194,20 @@ class AppSettingsFragment : SettingsPageFragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = initialAppPreferences
+        kidSession = kidSessionGate.isKidSession.value
     }
 
-    private val installedVersion get() = updateViewModel.currentVersion
+    private val installedVersion: Version get() = cachedInstalledVersion
 
-    private val release: Release? get() = updateViewModel.state.value.release
+    private val release: Release?
+        get() =
+            (if (updateVmReady) updateViewModel.state.value.release else null)
+                ?: updateChecker.prompt.value
+                ?: cachedUpdateCheck
+                    ?.takeIf {
+                        it.updateUrl == prefs?.updateUrl.orEmpty() &&
+                            System.currentTimeMillis() - it.checkedAtMs in 0 until UPDATE_CACHE_TTL_MS
+                    }?.release
 
     private val updateAvailable: Boolean
         get() = release?.version?.isGreaterThan(installedVersion) ?: false
@@ -184,9 +241,9 @@ class AppSettingsFragment : SettingsPageFragment() {
                 accent = accent,
                 current = { prefs },
                 update = { transform ->
-                    pageScope.launch(ExceptionHandler()) { viewModel.preferenceDataStore.updateData { transform(it) } }
+                    pageScope.launch(ExceptionHandler()) { preferenceDataStore.updateData { transform(it) } }
                 },
-                navigate = viewModel.navigationManager::navigateTo,
+                navigate = navigationManager::navigateTo,
                 onClickable = {},
                 hidden = ::hidden,
             )
@@ -199,16 +256,18 @@ class AppSettingsFragment : SettingsPageFragment() {
         fragment: SettingsListFragment,
         screen: PreferenceScreen,
     ) {
+        ensureProfileCollectors()
         val ctx = fragment.preferenceManager.context
         val binder = newBinder(fragment)
         if (option == PreferenceScreenOption.BASIC && UpdateChecker.ACTIVE) {
+            ensureUpdateCollector()
             // The release found by the update check, above the groups
             val install =
                 SettingsClickPreference(ctx).apply {
                     key = INSTALL_ROW
                     accent = this@AppSettingsFragment.accent
                     title = getString(R.string.install_update)
-                    onClick = { viewModel.navigationManager.navigateTo(Destination.UpdateApp()) }
+                    onClick = { navigationManager.navigateTo(Destination.UpdateApp()) }
                     onFocusChange = ::onUpdateRowFocus
                 }
             screen.addPreference(install)
@@ -257,7 +316,7 @@ class AppSettingsFragment : SettingsPageFragment() {
                         title = getString(R.string.install_update)
                         hubIcon = SettingsIcons.REFRESH
                         chevron = true
-                        onClick = { viewModel.navigationManager.navigateTo(Destination.UpdateApp()) }
+                        onClick = { navigationManager.navigateTo(Destination.UpdateApp()) }
                     }
                 updates.addPreference(install)
                 fragment.onRefresh {
@@ -304,12 +363,14 @@ class AppSettingsFragment : SettingsPageFragment() {
                 key: String,
                 title: CharSequence,
                 icon: Int,
+                trailing: CharSequence? = null,
                 onClick: () -> Unit,
             ) = SettingsClickPreference(ctx).also { row ->
                 row.key = key
                 row.accent = accent
                 row.title = title
                 row.hubIcon = icon
+                row.trailingText = trailing
                 row.chevron = true
                 row.onClick = onClick
                 categories.addPreference(row)
@@ -324,14 +385,17 @@ class AppSettingsFragment : SettingsPageFragment() {
                 hubRow("hub.profile", getString(R.string.profile), SettingsIcons.PROFILE) { openScreen(CAT_PROFILE) }
             }
             if (basicGroup(R.string.about) != null) {
-                hubRow("hub.about", getString(R.string.about), SettingsIcons.ABOUT) { openScreen(CAT_ABOUT) }.apply {
-                    trailingText = installedVersion.toString()
-                }
+                hubRow(
+                    "hub.about",
+                    getString(R.string.about),
+                    SettingsIcons.ABOUT,
+                    trailing = installedVersion.toString(),
+                ) { openScreen(CAT_ABOUT) }
             }
             val more = basicGroup(R.string.more)?.preferences.orEmpty()
             if (AppPreference.AdvancedSettings in more) {
                 hubRow("hub.advanced", getString(R.string.settings_advanced), SettingsIcons.ADVANCED) {
-                    viewModel.navigationManager.navigateTo(AppPreference.AdvancedSettings.destination)
+                    navigationManager.navigateTo(AppPreference.AdvancedSettings.destination)
                 }
             }
             // Request notifications (and, where it shows, the Seerr server)
@@ -361,6 +425,7 @@ class AppSettingsFragment : SettingsPageFragment() {
         key: String,
         screen: PreferenceScreen,
     ) {
+        if (key == CAT_INTERFACE || key == CAT_PROFILE) ensureProfileCollectors()
         val groups =
             when (key) {
                 CAT_INTERFACE -> {
@@ -388,6 +453,8 @@ class AppSettingsFragment : SettingsPageFragment() {
         fragment: SettingsListFragment,
         screen: PreferenceScreen,
     ) {
+        ensureReleaseNotesCollector()
+        if (UpdateChecker.ACTIVE) ensureUpdateCollector()
         if (fragment.column == 0) {
             newBinder(fragment).addGroups(screen, listOfNotNull(basicGroup(R.string.about)), keyPrefix = "$CAT_ABOUT.")
             return
@@ -473,20 +540,23 @@ class AppSettingsFragment : SettingsPageFragment() {
                     title = getString(R.string.installed_version)
                     summary = installedVersion.toString()
                     onClick = ::showVersionDialog
-                    onLongClick = { viewModel.navigationManager.navigateTo(Destination.Debug) }
+                    onLongClick = { navigationManager.navigateTo(Destination.Debug) }
                 }
             }
 
             AppPreference.Update -> {
+                ensureUpdateCollector()
                 SettingsClickPreference(ctx).also { row ->
                     row.onClick = {
                         if (release != null && updateAvailable) {
-                            viewModel.navigationManager.navigateTo(Destination.UpdateApp())
+                            navigationManager.navigateTo(Destination.UpdateApp())
                         } else {
+                            cachedUpdateCheck = null
+                            ensureUpdateCollector()
                             updateViewModel.init()
                         }
                     }
-                    row.onLongClick = { viewModel.navigationManager.navigateTo(Destination.UpdateApp()) }
+                    row.onLongClick = { navigationManager.navigateTo(Destination.UpdateApp()) }
                     row.onFocusChange = ::onUpdateRowFocus
                     fragment.onRefresh {
                         row.title =
@@ -515,22 +585,26 @@ class AppSettingsFragment : SettingsPageFragment() {
                     title = getString(pref.title)
                     summary = pref.summary(ctx, null)
                     onClick = {
-                        coachMarkTour.start()
-                        viewModel.navigationManager.goToHome()
+                        coachMarkTour.get().start()
+                        navigationManager.goToHome()
                     }
                 }
             }
 
             AppPreference.ClearImageCache -> {
+                updateCacheUsage()
                 SettingsClickPreference(ctx).also { row ->
                     row.title = getString(pref.title)
                     row.onClick = {
-                        SingletonImageLoader.get(requireContext()).let {
-                            it.memoryCache?.clear()
-                            it.diskCache?.clear()
+                        val appContext = requireContext().applicationContext
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            val loader = SingletonImageLoader.get(appContext)
+                            loader.memoryCache?.clear()
+                            withContext(WholphinDispatchers.IO) {
+                                loader.diskCache?.clear()
+                            }
+                            updateCacheUsage()
                         }
-                        updateCacheUsage()
-                        refreshScreens()
                     }
                     fragment.onRefresh { row.summary = cacheSummary }
                 }
@@ -569,13 +643,14 @@ class AppSettingsFragment : SettingsPageFragment() {
             }
 
             AppPreference.SeerrIntegration -> {
+                ensureSeerrConnectionCollector()
                 SettingsClickPreference(ctx).also { row ->
                     row.title = getString(pref.title)
                     row.onClick = ::onSeerrClick
                     fragment.onRefresh {
                         row.summary =
                             getString(
-                                when (viewModel.seerrConnection.value) {
+                                when (seerrServerRepository.connection.value) {
                                     is SeerrConnectionStatus.Error -> R.string.voice_error_server
                                     SeerrConnectionStatus.NotConfigured -> R.string.requests_not_connected
                                     is SeerrConnectionStatus.Expired -> R.string.pending
@@ -591,7 +666,8 @@ class AppSettingsFragment : SettingsPageFragment() {
                     title = getString(pref.title)
                     summary = pref.summary(ctx, null)
                     onClick = {
-                        if (viewModel.currentUser.value != null) {
+                        if (serverRepository.currentUser != null) {
+                            ensureQuickConnectCollector()
                             viewModel.resetQuickConnectStatus()
                             openOverlay(QuickConnectPage())
                         }
@@ -763,6 +839,11 @@ class AppSettingsFragment : SettingsPageFragment() {
         binder: AppPreferenceBinder<AppPreferences>,
         pref: AppPreference<AppPreferences, *>,
     ): Preference {
+        viewModel.loadExternalPlayersIfNeeded()
+        if (!collectingExternalPlayers && view != null) {
+            collectingExternalPlayers = true
+            viewModel.externalPlayers.collectWhileStarted { scheduleRefreshScreens() }
+        }
         val ctx = fragment.preferenceManager.context
 
         @Suppress("UNCHECKED_CAST")
@@ -805,6 +886,11 @@ class AppSettingsFragment : SettingsPageFragment() {
 
     /** The interface language: the app's locales by their own name, with the English name below */
     private fun languageRow(fragment: SettingsListFragment): Preference {
+        localeViewModel.loadAvailableLocalesIfNeeded()
+        if (!collectingLocale && view != null) {
+            collectingLocale = true
+            localeViewModel.state.collectWhileStarted { scheduleRefreshScreens() }
+        }
         val ctx = fragment.preferenceManager.context
         return SettingsListPreference(ctx).also { row ->
             row.title = getString(R.string.user_interface_language)
@@ -884,8 +970,9 @@ class AppSettingsFragment : SettingsPageFragment() {
     }
 
     private fun onSeerrClick() {
+        ensureSeerrLoginCollector()
         val ctx = requireContext()
-        when (val conn = viewModel.seerrConnection.value) {
+        when (val conn = seerrServerRepository.connection.value) {
             is SeerrConnectionStatus.Error -> {
                 val body = "${conn.server.url}\n\n${ctx.getString(R.string.voice_error_server)}: ${conn.ex.localizedMessage}"
                 track(
@@ -924,6 +1011,7 @@ class AppSettingsFragment : SettingsPageFragment() {
         fragment: SettingsListFragment,
         screen: PreferenceScreen,
     ) {
+        ensureSeerrLoginCollector()
         val ctx = fragment.preferenceManager.context
         listOf(
             R.string.api_key to SeerrServerPage.METHOD_API_KEY,
@@ -977,11 +1065,11 @@ class AppSettingsFragment : SettingsPageFragment() {
     private fun openUserGuide(guideUrl: String) {
         val dialog = UserGuideDialog(requireContext())
         track(dialog).show()
-        val token = viewModel.currentUser.value?.accessToken
+        val token = serverRepository.currentUser?.accessToken
         val appContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch {
             val warmUp = async(WholphinDispatchers.IO) { warmUpWebView(appContext) }
-            val link = token?.let { userGuideLinkApi.signedInLink(it) }
+            val link = token?.let { userGuideLinkApi.get().signedInLink(it) }
             warmUp.await()
             if (dialog.isShowing) dialog.load(link ?: guideUrl)
         }
@@ -1025,50 +1113,52 @@ class AppSettingsFragment : SettingsPageFragment() {
         }
     }
 
-    override fun onViewCreated(
-        view: View,
-        savedInstanceState: Bundle?,
-    ) {
-        super.onViewCreated(view, savedInstanceState)
-        val ctx = requireContext()
-        // The full page has no side pane: About shows the notes beside its rows
-        if (!isFullScreen) addNotesPane(ctx)
-        updateCacheUsage()
-
-        viewModel.preferenceDataStore.data.collectWhileStarted { latest ->
-            prefs = latest
-            onPreferences(latest)
-            refreshScreens()
-        }
+    private fun ensureProfileCollectors() {
+        wantProfileCollectors = true
+        if (collectingProfile || view == null) return
+        collectingProfile = true
         viewModel.currentUser.collectWhileStarted {
             viewModel.refreshKidProtection()
-            refreshScreens()
+            scheduleRefreshScreens()
         }
-        if (isFullScreen) {
-            serverRepository.current.collectWhileStarted { refreshScreens() }
-            viewModel.releaseNotes.collectWhileStarted { refreshScreens() }
-        }
-        kidSessionGate.isKidSession.collectWhileStarted {
-            kidSession = it
-            refreshScreens()
-        }
-        viewModel.multiProfile.collectWhileStarted { refreshScreens() }
-        viewModel.deviceProtected.collectWhileStarted { refreshScreens() }
-        viewModel.canTurnOffProtection.collectWhileStarted { refreshScreens() }
-        viewModel.seerrConnection.collectWhileStarted { refreshScreens() }
-        viewModel.externalPlayers.collectWhileStarted { refreshScreens() }
-        localeViewModel.state.collectWhileStarted { refreshScreens() }
-        requestStatus.state.collectWhileStarted { refreshScreens() }
-        updateViewModel.state.collectWhileStarted {
-            val before = topList?.selectedKey
-            refreshScreens()
-            renderNotes()
-            // The update row appeared: take focus only if the user hasn't moved from the first row
-            if (showUpdate && before == firstRowKey) {
-                // After the list has added the row (Preference visibility changes apply on the next frame)
-                view.post { listWith(INSTALL_ROW)?.selectPreference(INSTALL_ROW) }
+        viewModel.multiProfile.collectWhileStarted { scheduleRefreshScreens() }
+        viewModel.deviceProtected.collectWhileStarted { scheduleRefreshScreens() }
+        viewModel.canTurnOffProtection.collectWhileStarted { scheduleRefreshScreens() }
+    }
+
+    private fun ensureReleaseNotesCollector() {
+        wantReleaseNotesCollector = true
+        if (collectingReleaseNotes || view == null) return
+        collectingReleaseNotes = true
+        viewModel.releaseNotes.collectWhileStarted { scheduleRefreshScreens() }
+    }
+
+    private fun ensureSeerrConnectionCollector() {
+        wantSeerrConnectionCollector = true
+        if (collectingSeerrConnection || view == null) return
+        collectingSeerrConnection = true
+        seerrServerRepository.connection.drop(1).collectWhileStarted { scheduleRefreshScreens() }
+    }
+
+    private fun ensureSeerrLoginCollector() {
+        wantSeerrLoginCollector = true
+        if (collectingSeerrLogin || view == null) return
+        collectingSeerrLogin = true
+        seerrViewModel.serverConnectionStatus.collectWhileStarted { status ->
+            (topFragment as? SeerrServerPage)?.onStatus(status)
+            if (status == LoadingState.Success && topFragment is SeerrServerPage) {
+                toast(getString(R.string.seerr_server_added))
+                // Back to the settings list: the form and the sign-in choice close
+                closePanel()
+                closePanel()
             }
         }
+    }
+
+    private fun ensureQuickConnectCollector() {
+        wantQuickConnectCollector = true
+        if (collectingQuickConnect || view == null) return
+        collectingQuickConnect = true
         viewModel.quickConnectStatus.collectWhileStarted { status ->
             when (status) {
                 LoadingState.Success -> {
@@ -1083,15 +1173,73 @@ class AppSettingsFragment : SettingsPageFragment() {
                 else -> {}
             }
         }
-        seerrViewModel.serverConnectionStatus.collectWhileStarted { status ->
-            (topFragment as? SeerrServerPage)?.onStatus(status)
-            if (status == LoadingState.Success && topFragment is SeerrServerPage) {
-                toast(getString(R.string.seerr_server_added))
-                // Back to the settings list: the form and the sign-in choice close
-                closePanel()
-                closePanel()
+    }
+
+    private fun ensureUpdateCollector() {
+        if (!UpdateChecker.ACTIVE) return
+        wantUpdateCollector = true
+        if (collectingUpdate || view == null) return
+        collectingUpdate = true
+        updateVmReady = true
+        updateViewModel.state.collectWhileStarted { updateState ->
+            if (updateState.loading == LoadingState.Success) {
+                cachedUpdateCheck =
+                    CachedUpdateCheck(
+                        updateUrl = prefs?.updateUrl.orEmpty(),
+                        checkedAtMs = System.currentTimeMillis(),
+                        release = updateState.release,
+                    )
+            }
+            val before = topList?.selectedKey
+            scheduleRefreshScreens()
+            renderNotes()
+            // The update row appeared: take focus only if the user hasn't moved from the first row
+            if (showUpdate && before == firstRowKey) {
+                // After the list has added the row (Preference visibility changes apply on the next frame)
+                view?.post { listWith(INSTALL_ROW)?.selectPreference(INSTALL_ROW) }
             }
         }
+    }
+
+    override fun onViewCreated(
+        view: View,
+        savedInstanceState: Bundle?,
+    ) {
+        super.onViewCreated(view, savedInstanceState)
+        val ctx = requireContext()
+        // The full page has no side pane: About shows the notes beside its rows
+        if (!isFullScreen) addNotesPane(ctx)
+
+        preferenceDataStore.data.collectWhileStarted { latest ->
+            val changed = latest != prefs
+            prefs = latest
+            if (changed) scheduleRefreshScreens()
+            if (lastBackend == null && lastUpdateKey == null) {
+                if (!initialSideEffectsPosted) {
+                    initialSideEffectsPosted = true
+                    view.post(runInitialSideEffects)
+                }
+            } else {
+                onPreferences(latest)
+            }
+        }
+        if (isFullScreen) {
+            serverRepository.current.drop(1).collectWhileStarted { scheduleRefreshScreens() }
+        }
+        kidSessionGate.isKidSession.collectWhileStarted {
+            if (it != kidSession) {
+                kidSession = it
+                scheduleRefreshScreens()
+            }
+        }
+        requestStatus.state.drop(1).collectWhileStarted { scheduleRefreshScreens() }
+
+        if (wantProfileCollectors) ensureProfileCollectors()
+        if (wantReleaseNotesCollector) ensureReleaseNotesCollector()
+        if (wantSeerrConnectionCollector) ensureSeerrConnectionCollector()
+        if (wantSeerrLoginCollector) ensureSeerrLoginCollector()
+        if (wantQuickConnectCollector) ensureQuickConnectCollector()
+        if (wantUpdateCollector) ensureUpdateCollector()
     }
 
     /** The side pane's release notes, shown beside a focused "Install update" row */
@@ -1133,7 +1281,18 @@ class AppSettingsFragment : SettingsPageFragment() {
         val updateKey = latest.updateUrl to latest.autoCheckForUpdates
         if (updateKey != lastUpdateKey) {
             lastUpdateKey = updateKey
-            if (UpdateChecker.ACTIVE && latest.autoCheckForUpdates) updateViewModel.init()
+            if (UpdateChecker.ACTIVE && latest.autoCheckForUpdates) {
+                val prompted = updateChecker.prompt.value
+                val cached = cachedUpdateCheck
+                val freshCache =
+                    cached != null &&
+                        cached.updateUrl == latest.updateUrl &&
+                        System.currentTimeMillis() - cached.checkedAtMs in 0 until UPDATE_CACHE_TTL_MS
+                if (prompted == null && !freshCache) {
+                    ensureUpdateCollector()
+                    updateViewModel.init()
+                }
+            }
         }
     }
 
@@ -1146,7 +1305,7 @@ class AppSettingsFragment : SettingsPageFragment() {
             Timber.w(ex, "Could not load libmpv")
             toast("MPV is not supported on this device")
             pageScope.launch(ExceptionHandler()) {
-                viewModel.preferenceDataStore.updateData {
+                preferenceDataStore.updateData {
                     it.updatePlaybackPreferences { playerBackend = PlayerBackend.EXO_PLAYER }
                 }
             }
@@ -1154,14 +1313,35 @@ class AppSettingsFragment : SettingsPageFragment() {
     }
 
     private fun updateCacheUsage() {
-        val loader = SingletonImageLoader.get(requireContext())
-        val disk = (loader.diskCache?.size ?: 0L) / AppPreference.MEGA_BIT
-        val used = (loader.memoryCache?.size ?: 0L) / AppPreference.MEGA_BIT
-        val max = (loader.memoryCache?.maxSize ?: 0L) / AppPreference.MEGA_BIT
-        cacheSummary = "Disk: ${disk}mb, Memory: ${used}mb/${max}mb"
+        val appContext = context?.applicationContext ?: return
+        val lifecycleOwner = viewLifecycleOwnerLiveData.value ?: return
+        lifecycleOwner.lifecycleScope.launch {
+            val summary =
+                withContext(WholphinDispatchers.IO) {
+                    val loader = SingletonImageLoader.get(appContext)
+                    val disk = (loader.diskCache?.size ?: 0L) / AppPreference.MEGA_BIT
+                    val used = (loader.memoryCache?.size ?: 0L) / AppPreference.MEGA_BIT
+                    val max = (loader.memoryCache?.maxSize ?: 0L) / AppPreference.MEGA_BIT
+                    "Disk: ${disk}mb, Memory: ${used}mb/${max}mb"
+                }
+            cacheSummary = summary
+            scheduleRefreshScreens()
+        }
     }
 
     override fun onDestroyView() {
+        view?.removeCallbacks(runRefreshScreens)
+        view?.removeCallbacks(runInitialSideEffects)
+        refreshPosted = false
+        initialSideEffectsPosted = false
+        collectingExternalPlayers = false
+        collectingLocale = false
+        collectingProfile = false
+        collectingReleaseNotes = false
+        collectingSeerrConnection = false
+        collectingSeerrLogin = false
+        collectingQuickConnect = false
+        collectingUpdate = false
         dialogs.forEach { if (it.isShowing) it.dismiss() }
         dialogs.clear()
         notesPane = null
@@ -1169,6 +1349,12 @@ class AppSettingsFragment : SettingsPageFragment() {
         updateRowsFocused = 0
         super.onDestroyView()
     }
+
+    private class CachedUpdateCheck(
+        val updateUrl: String,
+        val checkedAtMs: Long,
+        val release: Release?,
+    )
 
     companion object {
         const val ROOT = "root"
@@ -1183,6 +1369,14 @@ class AppSettingsFragment : SettingsPageFragment() {
         private const val HUB_HELP_ROW = "hub.help."
         private const val INSTALL_ROW = "installUpdate"
         private const val CROSSFADE_MS = 300L
+        private const val UPDATE_CACHE_TTL_MS = 15L * 60L * 1000L
+
+        @Volatile
+        private var cachedUpdateCheck: CachedUpdateCheck? = null
+
+        private val cachedInstalledVersion: Version by lazy {
+            Version.fromStringLenient(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0)
+        }
 
         /** The old literal summary of the request notifications switch */
         private const val REQUEST_NOTIFICATIONS_SUMMARY = "Show request updates while browsing"

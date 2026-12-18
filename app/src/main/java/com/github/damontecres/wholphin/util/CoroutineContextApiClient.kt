@@ -105,8 +105,10 @@ class CoroutineContextApiClient(
         requestBody: Any?,
     ): RawResponse =
         withContext(coroutineContext) {
-            // Anything but a read may change what Home shows (speed plan step 16)
-            val changes = method != HttpMethod.GET
+            // Anything but a read may change what Home shows (speed plan step 16), except capability
+            // reporting (/Sessions/Capabilities*) and approved Home layout sync (home_settings), which
+            // never mutate watched/favorite/library items and otherwise invalidate post-Home caches 2s into startup.
+            val changes = method != HttpMethod.GET && !isNonContentMutation(pathTemplate, pathParameters)
             if (changes) HomeFreshness.changed()
             try {
                 requestNow(method, pathTemplate, pathParameters, queryParameters, requestBody)
@@ -114,6 +116,20 @@ class CoroutineContextApiClient(
                 if (changes) HomeFreshness.changed()
             }
         }
+
+    private fun isNonContentMutation(
+        pathTemplate: String,
+        pathParameters: Map<String, Any?>,
+    ): Boolean {
+        if (pathTemplate.startsWith("/Sessions/Capabilities", ignoreCase = true)) return true
+        if (pathTemplate.startsWith("/DisplayPreferences/", ignoreCase = true)) {
+            val prefId = pathParameters["displayPreferencesId"]?.toString()
+            if (prefId == com.github.damontecres.wholphin.services.HomeSettingsService.CUSTOM_PREF_ID) {
+                return true
+            }
+        }
+        return false
+    }
 
     private suspend fun requestNow(
         method: HttpMethod,

@@ -108,35 +108,51 @@ internal object SettingsLook {
             else -> withAlpha(AppTheme.palette.inverseOnSurface, .8f)
         }
 
-    /** Label colours; [accent] picks the bold look's dark label on the focused row */
-    fun titleColors(accent: Int? = null): ColorStateList =
-        ColorStateList(
-            arrayOf(
-                intArrayOf(-android.R.attr.state_enabled),
-                intArrayOf(android.R.attr.state_focused),
-                intArrayOf(android.R.attr.state_pressed),
-                intArrayOf(),
-            ),
-            (if (bold(accent)) ON_FILL else focusedTextColor).let { focused ->
-                intArrayOf(withAlpha(textColor, NeonColors.DISABLED_ALPHA), focused, focused, textColor)
-            },
+    private val rowStates =
+        arrayOf(
+            intArrayOf(-android.R.attr.state_enabled),
+            intArrayOf(android.R.attr.state_focused),
+            intArrayOf(android.R.attr.state_pressed),
+            intArrayOf(),
         )
+    private val titleColorCache = java.util.concurrent.ConcurrentHashMap<Long, ColorStateList>()
+    private val summaryColorCache = java.util.concurrent.ConcurrentHashMap<Long, ColorStateList>()
+    private val onFillColorCache = java.util.concurrent.ConcurrentHashMap<Int, ColorStateList>()
 
-    fun summaryColors(accent: Int): ColorStateList =
-        ColorStateList(
-            arrayOf(
-                intArrayOf(-android.R.attr.state_enabled),
-                intArrayOf(android.R.attr.state_focused),
-                intArrayOf(android.R.attr.state_pressed),
-                intArrayOf(),
-            ),
-            intArrayOf(
-                withAlpha(summaryColor(accent), NeonColors.DISABLED_ALPHA),
-                focusedSummaryColor(accent),
-                focusedSummaryColor(accent),
-                summaryColor(accent),
-            ),
-        )
+    private data class FontHeightKey(
+        val typeface: android.graphics.Typeface?,
+        val sizeBits: Int,
+    )
+
+    private val fontHeightCache = java.util.concurrent.ConcurrentHashMap<FontHeightKey, Int>()
+
+    /** Label colours; [accent] picks the bold look's dark label on the focused row */
+    fun titleColors(accent: Int? = null): ColorStateList {
+        val isBold = bold(accent)
+        val key = (AppTheme.theme.ordinal.toLong() shl 1) or if (isBold) 1L else 0L
+        return titleColorCache.getOrPut(key) {
+            val focused = if (isBold) ON_FILL else focusedTextColor
+            ColorStateList(
+                rowStates,
+                intArrayOf(withAlpha(textColor, NeonColors.DISABLED_ALPHA), focused, focused, textColor),
+            )
+        }
+    }
+
+    fun summaryColors(accent: Int): ColorStateList {
+        val key = (AppTheme.theme.ordinal.toLong() shl 32) or (accent.toLong() and 0xFFFFFFFFL)
+        return summaryColorCache.getOrPut(key) {
+            ColorStateList(
+                rowStates,
+                intArrayOf(
+                    withAlpha(summaryColor(accent), NeonColors.DISABLED_ALPHA),
+                    focusedSummaryColor(accent),
+                    focusedSummaryColor(accent),
+                    summaryColor(accent),
+                ),
+            )
+        }
+    }
 
     /** A row's label: Neon `settingsLabel` (Exo 2 17 / 500 / 1.3), otherwise `titleSmall` */
     fun styleTitle(
@@ -200,15 +216,12 @@ internal object SettingsLook {
 
     /** [color] at rest, [ON_FILL] on the focused (solid accent) row, faded when disabled */
     fun onFillColors(color: Int): ColorStateList =
-        ColorStateList(
-            arrayOf(
-                intArrayOf(-android.R.attr.state_enabled),
-                intArrayOf(android.R.attr.state_focused),
-                intArrayOf(android.R.attr.state_pressed),
-                intArrayOf(),
-            ),
-            intArrayOf(withAlpha(color, NeonColors.DISABLED_ALPHA), ON_FILL, ON_FILL, color),
-        )
+        onFillColorCache.getOrPut(color) {
+            ColorStateList(
+                rowStates,
+                intArrayOf(withAlpha(color, NeonColors.DISABLED_ALPHA), ON_FILL, ON_FILL, color),
+            )
+        }
 
     /**
      * A group heading: Neon `titleMedium` at 22 / 28 bold, otherwise `titleMedium`. The bold look's headings are
@@ -246,9 +259,11 @@ internal object SettingsLook {
         weight: Int,
         lineHeight: Float,
     ) {
-        typeface = AppFonts.body(context, weight)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        letterSpacing = 0f
+        val tf = AppFonts.body(context, weight)
+        if (typeface !== tf) typeface = tf
+        val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp, context.resources.displayMetrics)
+        if (textSize != px) setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
+        if (letterSpacing != 0f) letterSpacing = 0f
         setLineHeightPx(context, sizeSp * lineHeight)
     }
 
@@ -257,8 +272,12 @@ internal object SettingsLook {
         lineHeightSp: Float,
     ) {
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, lineHeightSp, context.resources.displayMetrics)
-        val fontHeight = paint.getFontMetricsInt(null)
-        if (px.toInt() != fontHeight) setLineSpacing(px - fontHeight, 1f)
+        val fontHeight =
+            fontHeightCache.getOrPut(FontHeightKey(typeface, java.lang.Float.floatToIntBits(textSize))) {
+                paint.getFontMetricsInt(null)
+            }
+        val extra = if (px.toInt() != fontHeight) px - fontHeight else 0f
+        if (lineSpacingExtra != extra || lineSpacingMultiplier != 1f) setLineSpacing(extra, 1f)
     }
 
     /** [title] after a Font Awesome [glyph] (the leading icons of the old rows) */
@@ -387,9 +406,10 @@ internal interface SettingsCardEdges {
  */
 internal class SettingsRowBackground(
     context: Context,
-    private val accent: Int,
+    internal val accent: Int,
 ) : Drawable(),
     SettingsCardEdges {
+    internal val theme = AppTheme.theme
     private val neon = SettingsLook.neon
     private val bold = SettingsLook.bold(accent)
     private val density = context.resources.displayMetrics.density
@@ -535,7 +555,7 @@ internal class SettingsRowBackground(
         val glow = SettingsLook.glowFor(accent)
         val scale = pulseScale
         val spread = glowSpread * scale
-        val steps = (spread / density).toInt().coerceAtLeast(1) * 2
+        val steps = 10
         val step = spread / steps
         stroke.strokeWidth = step + .5f
         for (i in 0 until steps) {

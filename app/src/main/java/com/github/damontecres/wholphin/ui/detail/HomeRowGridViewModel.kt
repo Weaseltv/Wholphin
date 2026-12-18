@@ -97,17 +97,34 @@ class HomeRowGridViewModel
                 ?.takeIf {
                     it.first == serverRepository.sessionEpoch.value && !isKidOrUnknown(serverRepository.currentUser)
                 }?.second
-        private val _state = MutableStateFlow(initialRow?.let { HomeRowGridState(it, true) } ?: HomeRowGridState())
+        private val initialState = initialRow?.let { HomeRowGridState(it, true) } ?: HomeRowGridState()
+        private val _state = MutableStateFlow(initialState)
 
         /** Recently Added TV Shows' page: its Season and Series cards' badges as in the row (owner 2026-12-09) */
         private val showsRow = RecentlyAddedShows.isShowsRow(rowConfig)
 
+        private val initialShown: HomeRowGridState =
+            if (showsRow) {
+                val loaded = recentlyAddedShows.loaded.value
+                if (loaded.isEmpty()) {
+                    initialState
+                } else {
+                    initialState.copy(loading = recentlyAddedShows.withExtras(listOf(initialState.loading), loaded).single())
+                }
+            } else {
+                initialState
+            }
+
         val state: StateFlow<HomeRowGridState> =
             if (showsRow) {
                 combine(_state, recentlyAddedShows.loaded) { state, loaded ->
-                    state.copy(loading = recentlyAddedShows.withExtras(listOf(state.loading), loaded).single())
+                    if (loaded.isEmpty()) {
+                        state
+                    } else {
+                        state.copy(loading = recentlyAddedShows.withExtras(listOf(state.loading), loaded).single())
+                    }
                 }.flowOn(WholphinDispatchers.Default)
-                    .stateIn(viewModelScope, SharingStarted.Eagerly, HomeRowGridState())
+                    .stateIn(viewModelScope, SharingStarted.Eagerly, initialShown)
             } else {
                 _state
             }
@@ -176,7 +193,12 @@ class HomeRowGridViewModel
                         // Latest and combined Next Up do not support stable offsets. Grow the globally sorted
                         // prefix as the viewer reaches it, keeping the current grid usable during expansion.
                         var limit = if (combined) (from + 36).coerceIn(60, 1000) else 1000
-                        val libraries = if (combined) emptyList() else navDrawerService.getAllUserLibraries(userDto.id)
+                        val libraries =
+                            if (combined) {
+                                emptyList()
+                            } else {
+                                navDrawerService.state.value.allLibraries.ifEmpty { navDrawerService.getAllUserLibraries(userDto.id) }
+                            }
                         var labels: Job? = null
                         while (epoch == serverRepository.sessionEpoch.value) {
                             val result =
@@ -204,7 +226,10 @@ class HomeRowGridViewModel
                                 labels =
                                     launch(WholphinDispatchers.IO) {
                                         try {
-                                            val available = navDrawerService.getAllUserLibraries(userDto.id)
+                                            val available =
+                                                navDrawerService.state.value.allLibraries.ifEmpty {
+                                                    navDrawerService.getAllUserLibraries(userDto.id)
+                                                }
                                             val cards =
                                                 homeSettingsService.resolveItemLibraries(
                                                     result.items.filterNotNull(),
@@ -296,7 +321,7 @@ class HomeRowGridViewModel
                         (items as? BlockingList<BaseItem?>)?.randomBlocking()
                             ?: items.filterNotNull().randomOrNull()
                     Timber.d("Got random item: %s", random?.id)
-                    random?.let { navigateTo(it.destination()) }
+                    random?.let { navigateTo(stampDestination(it.destination())) }
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
@@ -304,6 +329,17 @@ class HomeRowGridViewModel
                     showToast(context, "Error: ${ex.localizedMessage}")
                 }
             }
+        }
+
+        fun stampDestination(destination: Destination): Destination {
+            val epoch = serverRepository.sessionEpoch.value
+            val userId = serverRepository.currentUser?.id
+            when (destination) {
+                is Destination.MediaItem -> destination.stampOpening(epoch, userId)
+                is Destination.SeriesOverview -> destination.stampOpening(epoch, userId)
+                else -> Unit
+            }
+            return destination
         }
 
         override fun isAdministrator(): Boolean = serverRepository.currentUserDto?.policy?.isAdministrator == true

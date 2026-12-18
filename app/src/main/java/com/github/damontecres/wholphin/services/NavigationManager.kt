@@ -31,11 +31,23 @@ class NavigationManager
             set(value) {
                 val list = observable(value.toList())
                 field = list
-                _backStackFlow.value = list.snapshot()
+                publishStack(list.snapshot())
             }
 
         private fun observable(initial: Collection<Destination>): ObservableBackStack<Destination> =
-            ObservableBackStack(initial) { _backStackFlow.value = it }
+            ObservableBackStack(initial) { publishStack(it) }
+
+        /**
+         * Start [NavTiming] / [PerfTrace] BEFORE publishing to [backStackFlow] so collectors on
+         * `Dispatchers.Main.immediate` (like [AppShell]'s `NavHost.apply`) always execute under
+         * the new navigation's [NavTiming.Trip] and `PerfTrace` run.
+         */
+        private fun publishStack(snapshot: List<Destination>) {
+            if (snapshot.isNotEmpty() && snapshot != _backStackFlow.value) {
+                NavTiming.navigated(snapshot.lastOrNull())
+            }
+            _backStackFlow.value = snapshot
+        }
 
         /**
          * Goes up each time the app is sent back to Home ([goToHome]): from the side menu, or on the way to another
@@ -87,12 +99,8 @@ class NavigationManager
          */
         fun goToHome() {
             homeVisit++
-            while (backStack.size > 1) {
-                backStack.removeLastOrNull()
-            }
-            if (backStack[0] !is Destination.Home) {
-                backStack[0] = Destination.Home()
-            }
+            val home = backStack.firstOrNull() as? Destination.Home ?: Destination.Home()
+            backStack = mutableListOf(home)
             log()
         }
 
@@ -100,9 +108,9 @@ class NavigationManager
          * Go all the way back to the home page, and reload it from scratch
          */
         fun reloadHome() {
-            goToHome()
-            val id = (backStack[0] as Destination.Home).id + 1
-            backStack[0] = Destination.Home(id)
+            homeVisit++
+            val nextId = ((backStack.firstOrNull() as? Destination.Home)?.id ?: 0) + 1
+            backStack = mutableListOf(Destination.Home(nextId))
             log()
         }
 
@@ -124,20 +132,12 @@ class NavigationManager
          * Resets the backstack to the specified destination
          */
         fun replace(destination: Destination) {
-            while (backStack.size > 1) {
-                backStack.removeLastOrNull()
-            }
-            if (backStack.isEmpty()) {
-                backStack.add(0, destination)
-            } else {
-                backStack[0] = destination
-            }
+            backStack = mutableListOf(destination)
             log()
         }
 
         private fun log() {
             val dest = backStack.lastOrNull().toString()
-            NavTiming.navigated(backStack.lastOrNull())
             Timber.i("Current Destination: %s", dest)
             ACRA.errorReporter.putCustomData("destination", dest)
         }

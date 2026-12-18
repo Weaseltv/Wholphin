@@ -7,6 +7,7 @@ import org.jellyfin.sdk.model.UUID
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageFormat
 import org.jellyfin.sdk.model.api.ImageType
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,8 +29,26 @@ class ImageUrlService
     constructor(
         private val api: ApiClient,
     ) {
+        private data class UrlCacheKey(
+            val baseUrl: String,
+            val itemId: UUID,
+            val imageType: ImageType,
+            val tag: String?,
+            val fillWidth: Int?,
+            val fillHeight: Int?,
+            val quality: Int?,
+        )
+
         // Exact tagged URLs only. Parent/series artwork can differ from the item’s own primary.
         private val previews = android.util.LruCache<String, String>(512)
+
+        @Volatile
+        private var cachedBaseUrl: String? = null
+        private val urlCache = ConcurrentHashMap<UrlCacheKey, String>(256)
+
+        fun clearUrlCache() {
+            urlCache.clear()
+        }
 
         fun previewHash(url: String): String? = previews.get(url)
 
@@ -165,7 +184,7 @@ class ImageUrlService
                     parentThumbTag = item.data.parentThumbImageTag,
                     parentBackdropTag = item.data.parentBackdropImageTags?.firstOrNull(),
                 )?.also { url ->
-                    if (imageType != ImageType.LOGO && item.data.imageBlurHashes != null) {
+                    if (imageType != ImageType.LOGO && item.data.imageBlurHashes != null && previews.get(url) == null) {
                         val tag = url.substringAfter("tag=", "").substringBefore('&')
                         if (tag.isNotEmpty()) {
                             item.data.imageBlurHashes
@@ -198,7 +217,49 @@ class ImageUrlService
             foregroundLayer: String? = null,
             imageIndex: Int? = null,
         ): String? {
-            if (api.baseUrl.isNullOrBlank()) return null
+            val baseUrl = api.baseUrl
+            if (baseUrl.isNullOrBlank()) return null
+            if (cachedBaseUrl != baseUrl) {
+                synchronized(urlCache) {
+                    if (cachedBaseUrl != baseUrl) {
+                        urlCache.clear()
+                        cachedBaseUrl = baseUrl
+                    }
+                }
+            }
+            val normalizedFillWidth = fillWidth?.takeIf { it > 0 }
+            val normalizedFillHeight = fillHeight?.takeIf { it > 0 }
+            val cacheable =
+                maxWidth == null && maxHeight == null && width == null && height == null &&
+                    format == null && percentPlayed == null && unplayedCount == null &&
+                    blur == null && backgroundColor == null && foregroundLayer == null && imageIndex == null
+            if (cacheable) {
+                val key = UrlCacheKey(baseUrl, itemId, imageType, tag, normalizedFillWidth, normalizedFillHeight, quality)
+                urlCache[key]?.let { return it }
+                val built =
+                    api.imageApi.getItemImageUrl(
+                        itemId = itemId,
+                        imageType = imageType,
+                        maxWidth = null,
+                        maxHeight = null,
+                        width = null,
+                        height = null,
+                        quality = quality,
+                        fillWidth = normalizedFillWidth,
+                        fillHeight = normalizedFillHeight,
+                        tag = tag,
+                        format = null,
+                        percentPlayed = null,
+                        unplayedCount = null,
+                        blur = null,
+                        backgroundColor = null,
+                        foregroundLayer = null,
+                        imageIndex = null,
+                    )
+                if (urlCache.size >= MAX_URL_CACHE_ENTRIES) urlCache.clear()
+                if (cachedBaseUrl == baseUrl) urlCache[key] = built
+                return built
+            }
             return api.imageApi.getItemImageUrl(
                 itemId = itemId,
                 imageType = imageType,
@@ -207,8 +268,8 @@ class ImageUrlService
                 width = width?.takeIf { it > 0 },
                 height = height?.takeIf { it > 0 },
                 quality = quality,
-                fillWidth = fillWidth?.takeIf { it > 0 },
-                fillHeight = fillHeight?.takeIf { it > 0 },
+                fillWidth = normalizedFillWidth,
+                fillHeight = normalizedFillHeight,
                 tag = tag,
                 format = format,
                 percentPlayed = percentPlayed,
@@ -224,5 +285,6 @@ class ImageUrlService
 
         companion object {
             private const val QUALITY = 96
+            private const val MAX_URL_CACHE_ENTRIES = 2_000
         }
     }

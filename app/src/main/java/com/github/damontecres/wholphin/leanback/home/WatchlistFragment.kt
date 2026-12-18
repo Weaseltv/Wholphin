@@ -99,7 +99,7 @@ class WatchlistFragment : DestinationFragment() {
                 defaultViewOptions = ViewOptionsPoster
                 pageStyle = this@WatchlistFragment.pageStyle
                 onSendLogs = errorViewModel::sendLogs
-                onClickItem = { _, item -> viewModel.navigateTo(item.destination()) }
+                onClickItem = { _, item -> viewModel.navigateTo(viewModel.stamped(item.destination())) }
                 onPosition = { columns, index -> filters.showIf(index < columns) }
                 focusOnEmpty = { typeButtons.getOrNull(selectedIndex()) }
             }
@@ -118,18 +118,28 @@ class WatchlistFragment : DestinationFragment() {
             collectionsOptions = ApprovedHomeLayout.apply(HomeRowViewOptions()),
         )
         typeRow.preferred = { typeButtons.getOrNull(selectedIndex()) }
-        viewModel.state.collectWhileStarted { folder.bind(it) }
+        if (!isHidden) viewModel.restoreFromCacheSync()
+        folder.watchlistLibraries = viewModel.libraries.value
+        folder.resolvedLibraryIds = viewModel.resolvedLibraries.value
         viewModel.libraries.collectWhileStarted { folder.watchlistLibraries = it }
+        viewModel.resolvedLibraries.collectWhileStarted { folder.resolvedLibraryIds = it }
+        viewModel.state.collectWhileStarted { folder.bind(it) }
+    }
+
+    internal override fun canReuseFromMenu(): Boolean = viewModel.canReuseFromMenu()
+
+    internal override fun onKeptFromMenu() {
+        viewModel.pauseOffStack()
     }
 
     override fun onStart() {
         super.onStart()
-        if (!isHidden) viewModel.refresh()
+        if (!isHidden && !viewModel.isFreshForCurrentSession()) viewModel.refresh()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden) viewModel.refresh()
+        if (!hidden && !viewModel.isFreshForCurrentSession()) viewModel.refresh()
     }
 
     override fun onPageStyleChanged(style: PageStyle) {

@@ -24,7 +24,6 @@ import com.github.damontecres.wholphin.ui.formatBytes
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import com.github.damontecres.wholphin.ui.toLocalDate
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.firstOrNull
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
@@ -199,24 +198,30 @@ class SeerrService
                 null
             }
 
-        suspend fun createImageUrl(
+        private fun currentSeerr(): CurrentSeerr? =
+            when (val status = seerrServerRepository.connection.value) {
+                is SeerrConnectionStatus.Success -> status.current
+                is SeerrConnectionStatus.Expired -> status.current
+                else -> null
+            }
+
+        internal fun createImageUrlSync(
             imageType: ImageType,
             path: String?,
             mediaInfo: MediaInfo?,
             backdropHeight: Int = 1080,
             backdropWidth: Int = 1920,
         ): String? {
-            if (mediaInfo != null) {
-                val itemId = mediaInfo.jellyfinId
-                if (itemId != null) {
-                    return imageUrlService.getItemImageUrl(
-                        itemId = itemId,
-                        imageType = imageType,
-                    )
-                }
+            val itemId = mediaInfo?.jellyfinId
+            if (itemId != null) {
+                return imageUrlService.getItemImageUrl(
+                    itemId = itemId,
+                    imageType = imageType,
+                )
             }
+            if (imageType == ImageType.LOGO) return null
             return path?.takeIf { it.isNotNullOrBlank() }?.let {
-                val current = seerrServerRepository.current.firstOrNull() ?: return null
+                val current = currentSeerr() ?: return null
                 val cacheImages = current.serverConfig.cacheImages == true
                 val base =
                     if (cacheImages) {
@@ -230,14 +235,22 @@ class SeerrService
                         ImageType.BACKDROP -> "/t/p/w${backdropWidth}_and_h${backdropHeight}_multi_faces"
                         else -> throw IllegalArgumentException("Image type not supported: $imageType")
                     }
-                return "${base}${prefix}$path"
+                "${base}${prefix}$it"
             }
         }
+
+        suspend fun createImageUrl(
+            imageType: ImageType,
+            path: String?,
+            mediaInfo: MediaInfo?,
+            backdropHeight: Int = 1080,
+            backdropWidth: Int = 1920,
+        ): String? = createImageUrlSync(imageType, path, mediaInfo, backdropHeight, backdropWidth)
 
         /** The quality profiles and folders of the default non-4K Radarr or Sonarr; requests are never 4K (owner, 2026-11-23) */
         suspend fun getProfilesAndFolders(type: SeerrItemType): SeerrRequestData {
             var result = SeerrRequestData()
-            val current = seerrServerRepository.current.firstOrNull()
+            val current = currentSeerr()
             if (current != null && current.config.hasPermission(SeerrPermission.REQUEST_ADVANCED)) {
                 if (type == SeerrItemType.MOVIE) {
                     val radarrs = api.serviceApi.serviceRadarrGet()
@@ -329,8 +342,9 @@ class SeerrService
                 else -> throw IllegalArgumentException("Unsupported type ${item::class.qualifiedName}")
             }
 
-        suspend fun createDiscoverItem(movie: MovieResult): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(movie: MovieResult): DiscoverItem {
+            val jellyfinId = movie.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = movie.id,
                 type = SeerrItemType.MOVIE,
                 title = movie.title,
@@ -340,14 +354,16 @@ class SeerrService
                     SeerrAvailability.from(movie.mediaInfo?.status)
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(movie.releaseDate),
-                posterUrl = createImageUrl(ImageType.PRIMARY, movie.posterPath, movie.mediaInfo),
-                backDropUrl = createImageUrl(ImageType.BACKDROP, movie.backdropPath, movie.mediaInfo),
-                logoUrl = createImageUrl(ImageType.LOGO, null, movie.mediaInfo),
-                jellyfinItemId = movie.mediaInfo?.jellyfinId,
+                posterUrl = createImageUrlSync(ImageType.PRIMARY, movie.posterPath, movie.mediaInfo),
+                backDropUrl = createImageUrlSync(ImageType.BACKDROP, movie.backdropPath, movie.mediaInfo),
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
 
-        suspend fun createDiscoverItem(movie: MovieDetails): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(movie: MovieDetails): DiscoverItem {
+            val jellyfinId = movie.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = movie.id ?: -1,
                 type = SeerrItemType.MOVIE,
                 title = movie.title,
@@ -357,14 +373,16 @@ class SeerrService
                     SeerrAvailability.from(movie.mediaInfo?.status)
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(movie.releaseDate),
-                posterUrl = createImageUrl(ImageType.PRIMARY, movie.posterPath, movie.mediaInfo),
-                backDropUrl = createImageUrl(ImageType.BACKDROP, movie.backdropPath, movie.mediaInfo),
-                logoUrl = createImageUrl(ImageType.LOGO, null, movie.mediaInfo),
-                jellyfinItemId = movie.mediaInfo?.jellyfinId,
+                posterUrl = createImageUrlSync(ImageType.PRIMARY, movie.posterPath, movie.mediaInfo),
+                backDropUrl = createImageUrlSync(ImageType.BACKDROP, movie.backdropPath, movie.mediaInfo),
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
 
-        suspend fun createDiscoverItem(tv: TvResult): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(tv: TvResult): DiscoverItem {
+            val jellyfinId = tv.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = tv.id!!,
                 type = SeerrItemType.TV,
                 title = tv.name,
@@ -374,14 +392,16 @@ class SeerrService
                     SeerrAvailability.from(tv.mediaInfo?.status)
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(tv.firstAirDate),
-                posterUrl = createImageUrl(ImageType.PRIMARY, tv.posterPath, tv.mediaInfo),
-                backDropUrl = createImageUrl(ImageType.BACKDROP, tv.backdropPath, tv.mediaInfo),
-                logoUrl = createImageUrl(ImageType.LOGO, null, tv.mediaInfo),
-                jellyfinItemId = tv.mediaInfo?.jellyfinId,
+                posterUrl = createImageUrlSync(ImageType.PRIMARY, tv.posterPath, tv.mediaInfo),
+                backDropUrl = createImageUrlSync(ImageType.BACKDROP, tv.backdropPath, tv.mediaInfo),
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
 
-        suspend fun createDiscoverItem(tv: TvDetails): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(tv: TvDetails): DiscoverItem {
+            val jellyfinId = tv.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = tv.id!!,
                 type = SeerrItemType.TV,
                 title = tv.name,
@@ -391,14 +411,16 @@ class SeerrService
                     SeerrAvailability.from(tv.mediaInfo?.status)
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(tv.firstAirDate),
-                posterUrl = createImageUrl(ImageType.PRIMARY, tv.posterPath, tv.mediaInfo),
-                backDropUrl = createImageUrl(ImageType.BACKDROP, tv.backdropPath, tv.mediaInfo),
-                logoUrl = createImageUrl(ImageType.LOGO, null, tv.mediaInfo),
-                jellyfinItemId = tv.mediaInfo?.jellyfinId,
+                posterUrl = createImageUrlSync(ImageType.PRIMARY, tv.posterPath, tv.mediaInfo),
+                backDropUrl = createImageUrlSync(ImageType.BACKDROP, tv.backdropPath, tv.mediaInfo),
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
 
-        suspend fun createDiscoverItem(search: SeerrSearchResult): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(search: SeerrSearchResult): DiscoverItem {
+            val jellyfinId = search.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = search.id,
                 type = SeerrItemType.fromString(search.mediaType),
                 title = search.title ?: search.name,
@@ -408,14 +430,16 @@ class SeerrService
                     SeerrAvailability.from(search.mediaInfo?.status)
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(search.releaseDate ?: search.firstAirDate),
-                posterUrl = createImageUrl(ImageType.PRIMARY, search.posterPath, search.mediaInfo),
-                backDropUrl = createImageUrl(ImageType.BACKDROP, search.backdropPath, search.mediaInfo),
-                logoUrl = createImageUrl(ImageType.LOGO, null, search.mediaInfo),
-                jellyfinItemId = search.mediaInfo?.jellyfinId,
+                posterUrl = createImageUrlSync(ImageType.PRIMARY, search.posterPath, search.mediaInfo),
+                backDropUrl = createImageUrlSync(ImageType.BACKDROP, search.backdropPath, search.mediaInfo),
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
 
-        suspend fun createDiscoverItem(credit: CreditCast): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(credit: CreditCast): DiscoverItem {
+            val jellyfinId = credit.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = credit.id!!,
                 type = SeerrItemType.fromString(credit.mediaType, SeerrItemType.PERSON),
                 title = credit.name ?: credit.title,
@@ -426,23 +450,25 @@ class SeerrService
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(credit.releaseDate ?: credit.firstAirDate),
                 posterUrl =
-                    createImageUrl(
+                    createImageUrlSync(
                         ImageType.PRIMARY,
                         credit.posterPath ?: credit.profilePath,
                         credit.mediaInfo,
                     ),
                 backDropUrl =
-                    createImageUrl(
+                    createImageUrlSync(
                         ImageType.BACKDROP,
                         credit.backdropPath,
                         credit.mediaInfo,
                     ),
-                logoUrl = createImageUrl(ImageType.LOGO, null, credit.mediaInfo),
-                jellyfinItemId = credit.mediaInfo?.jellyfinId,
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
 
-        suspend fun createDiscoverItem(credit: CreditCrew): DiscoverItem =
-            DiscoverItem(
+        suspend fun createDiscoverItem(credit: CreditCrew): DiscoverItem {
+            val jellyfinId = credit.mediaInfo?.jellyfinId
+            return DiscoverItem(
                 id = credit.id!!,
                 type = SeerrItemType.fromString(credit.mediaType, SeerrItemType.PERSON),
                 title = credit.name ?: credit.title,
@@ -453,20 +479,21 @@ class SeerrService
                         ?: SeerrAvailability.UNKNOWN,
                 releaseDate = toLocalDate(credit.releaseDate ?: credit.firstAirDate),
                 posterUrl =
-                    createImageUrl(
+                    createImageUrlSync(
                         ImageType.PRIMARY,
                         credit.posterPath ?: credit.profilePath,
                         credit.mediaInfo,
                     ),
                 backDropUrl =
-                    createImageUrl(
+                    createImageUrlSync(
                         ImageType.BACKDROP,
                         credit.backdropPath,
                         credit.mediaInfo,
                     ),
-                logoUrl = createImageUrl(ImageType.LOGO, null, credit.mediaInfo),
-                jellyfinItemId = credit.mediaInfo?.jellyfinId,
+                logoUrl = jellyfinId?.let { imageUrlService.getItemImageUrl(itemId = it, imageType = ImageType.LOGO) },
+                jellyfinItemId = jellyfinId,
             )
+        }
     }
 
 val MediaInfo.jellyfinId: UUID?

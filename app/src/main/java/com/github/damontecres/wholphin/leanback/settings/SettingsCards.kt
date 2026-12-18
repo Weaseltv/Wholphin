@@ -76,6 +76,9 @@ private class CardDecoration(
 
     /** The offsets each row view was last given, to notice rows whose place in a card changed since */
     private val given = WeakHashMap<View, Rect>()
+    private val rowViews = ArrayList<View>(16)
+    private val rowPositions = ArrayList<Int>(16)
+    private val members = ArrayList<View>(12)
     private var refreshPosted = false
 
     private fun accentOf(pref: Preference): Int =
@@ -156,12 +159,33 @@ private class CardDecoration(
         state: RecyclerView.State,
     ) {
         val adapter = parent.adapter as? PreferenceGroupAdapter ?: return
-        val children =
-            (0 until parent.childCount)
-                .map { parent.getChildAt(it) }
-                .map { it to parent.getChildAdapterPosition(it) }
-                .filter { it.second != RecyclerView.NO_POSITION }
-                .sortedBy { it.second }
+        rowViews.clear()
+        rowPositions.clear()
+        var sorted = true
+        var prevPos = Int.MIN_VALUE
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i)
+            val pos = parent.getChildAdapterPosition(child)
+            if (pos == RecyclerView.NO_POSITION) continue
+            if (pos < prevPos) sorted = false
+            prevPos = pos
+            rowViews.add(child)
+            rowPositions.add(pos)
+        }
+        if (!sorted) {
+            for (i in 1 until rowPositions.size) {
+                val pos = rowPositions[i]
+                val view = rowViews[i]
+                var j = i - 1
+                while (j >= 0 && rowPositions[j] > pos) {
+                    rowPositions[j + 1] = rowPositions[j]
+                    rowViews[j + 1] = rowViews[j]
+                    j--
+                }
+                rowPositions[j + 1] = pos
+                rowViews[j + 1] = view
+            }
+        }
         var stale = false
         var cardStart = -1
         var cardLeft = 0f
@@ -170,7 +194,7 @@ private class CardDecoration(
         var cardBottom = 0f
         var cardAccent = fallbackAccent
         var lastPosition = -2
-        val members = mutableListOf<View>()
+        members.clear()
 
         fun drawCard() {
             if (cardStart < 0) return
@@ -179,7 +203,8 @@ private class CardDecoration(
             canvas.drawRoundRect(rect, radius, radius, fill)
             // The 1dp dividers between the rows, across the card inside its border
             fill.color = withAlpha(cardAccent, SettingsLook.CARD_DIVIDER_ALPHA)
-            members.drop(1).forEach { row ->
+            for (m in 1 until members.size) {
+                val row = members[m]
                 val top = row.top + row.translationY
                 canvas.drawRect(cardLeft + border, top - border, cardRight - border, top, fill)
             }
@@ -191,7 +216,9 @@ private class CardDecoration(
             members.clear()
         }
 
-        for ((child, position) in children) {
+        for (i in 0 until rowViews.size) {
+            val child = rowViews[i]
+            val position = rowPositions[i]
             offsetsFor(adapter, position, offsets)
             if (given[child]?.equals(offsets) == false) stale = true
             val pref = adapter.getItem(position)
@@ -257,16 +284,51 @@ internal object SettingsIcons {
     val CHEVRON_LEFT = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_chevron_left
     val CHECK = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_check
 
+    private val iconStates = java.util.concurrent.ConcurrentHashMap<Int, Drawable.ConstantState>()
+
+    /** A fresh mutable copy of the stroke icon [res], reusing its cached [Drawable.ConstantState] */
+    fun drawable(
+        context: Context,
+        res: Int,
+    ): Drawable? {
+        iconStates[res]?.let { return it.newDrawable(context.resources).mutate() }
+        val loaded = ContextCompat.getDrawable(context, res) ?: return null
+        loaded.constantState?.let { iconStates.putIfAbsent(res, it) }
+        return loaded.mutate()
+    }
+
     /** A mutable copy of the icon [res], tinted [color] */
     fun tinted(
         context: Context,
         res: Int,
         color: Int,
-    ): Drawable? = ContextCompat.getDrawable(context, res)?.mutate()?.also { it.setTint(color) }
+    ): Drawable? = drawable(context, res)?.also { it.setTint(color) }
+
+    @Volatile
+    private var crestResId: Int = -1
+
+    @Volatile
+    private var crestState: Drawable.ConstantState? = null
+
+    private fun resolveCrestResId(context: Context): Int {
+        var id = crestResId
+        if (id == -1) {
+            id = context.resources.getIdentifier("weaselplex_mascot", "drawable", context.packageName)
+            crestResId = id
+        }
+        return id
+    }
+
+    /** Whether this flavor includes the WeaselPlex mascot crest, without decoding its bitmap */
+    fun hasCrest(context: Context): Boolean = resolveCrestResId(context) != 0
 
     /** The WeaselPlex mascot crest beside the Settings heading (weaselfin flavor only, so resolved by name) */
     fun crest(context: Context): Drawable? {
-        val id = context.resources.getIdentifier("weaselplex_mascot", "drawable", context.packageName)
-        return if (id != 0) ContextCompat.getDrawable(context, id) else null
+        val id = resolveCrestResId(context)
+        if (id == 0) return null
+        crestState?.let { return it.newDrawable(context.resources) }
+        val loaded = ContextCompat.getDrawable(context, id) ?: return null
+        loaded.constantState?.let { crestState = it }
+        return loaded
     }
 }

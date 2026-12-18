@@ -18,6 +18,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.jumpToPosition
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
 import com.github.damontecres.wholphin.ui.components.Genre
 import com.github.damontecres.wholphin.ui.components.GenreGridState
@@ -70,7 +71,7 @@ abstract class NameCardGridContentView(
             DataLoadingState.Pending, DataLoadingState.Loading -> {
                 if (kind != KIND_LOADING) {
                     kind = KIND_LOADING
-                    showOverlay(LoadingPageView(context))
+                    showOverlay(LoadingPageView(context, focusEnabled = false))
                 }
             }
 
@@ -115,6 +116,8 @@ abstract class NameCardGridContentView(
     override fun onBackPressed(): Boolean = grid.onBackPressed()
 
     override fun onPageStyleChanged() = grid.refresh()
+
+    override fun canReuseFromMenu(): Boolean = PerfFeatures.navigation && kind == KIND_SUCCESS
 
     protected companion object {
         const val KIND_LOADING = 0

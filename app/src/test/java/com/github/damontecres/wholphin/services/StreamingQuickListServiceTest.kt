@@ -30,13 +30,16 @@ import org.jellyfin.sdk.api.operations.ItemsApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.UserPolicy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -85,11 +88,23 @@ class StreamingQuickListServiceTest {
     /** Requests for the member count only */
     private val counts = AtomicInteger()
 
+    /** Requests for the lightweight streaming header */
+    private val headerFetches = AtomicInteger()
+
+    @Volatile
+    private var lastBulkRequest: GetItemsRequest? = null
+
+    @Volatile
+    private var lastHeaderRequest: GetItemsRequest? = null
+
     @Volatile
     private var onCount: suspend () -> Unit = {}
 
     @Volatile
     private var onFetch: suspend () -> Unit = {}
+
+    @Volatile
+    private var onHeader: suspend () -> Unit = {}
 
     @Before
     fun setUp() {
@@ -97,9 +112,28 @@ class StreamingQuickListServiceTest {
         coEvery { guard.sessionOf(any<ApiClient>()) } answers { kid }
         every { guard.sessionOf(any<Map<String, List<String>>>()) } answers { kid }
         every { guard.epoch() } answers { kid?.epoch ?: 0L }
+        coEvery { guard.currentPolicy() } answers { kid?.rules?.let { KidContentGuard.Policy("kid", 10) } }
         coEvery { guard.visibleIds(any(), any(), any()) } answers { secondArg<Collection<UUID>>().toSet() }
         coEvery { itemsApi.getItems(any<GetItemsRequest>()) } coAnswers {
             val request = firstArg<GetItemsRequest>()
+            if (request.tags == listOf(StreamingCollections.TAG)) {
+                assertEquals(userId, request.userId)
+                lastHeaderRequest = request
+                headerFetches.incrementAndGet()
+                onHeader()
+                val headerDto =
+                    BaseItemDto(
+                        id = collectionId,
+                        name = "Netflix",
+                        type = BaseItemKind.BOX_SET,
+                        tags = listOf(StreamingCollections.TAG),
+                    )
+                return@coAnswers Response(
+                    content = BaseItemDtoQueryResult(items = listOf(headerDto), totalRecordCount = 1, startIndex = 0),
+                    status = 200,
+                    headers = emptyMap(),
+                )
+            }
             assertEquals(collectionId, request.parentId)
             assertEquals(userId, request.userId)
             val counting = request.enableTotalRecordCount == true
@@ -110,6 +144,7 @@ class StreamingQuickListServiceTest {
                 counts.incrementAndGet()
                 onCount()
             } else {
+                lastBulkRequest = request
                 fetches.incrementAndGet()
                 onFetch()
             }
@@ -138,14 +173,24 @@ class StreamingQuickListServiceTest {
         }
     }
 
-    private fun service(rows: JustWatchRowService = mockk()) =
-        StreamingQuickListService(
-            mockk<Context> { every { cacheDir } returns tmp.root },
-            api,
-            mockk(),
-            rows,
-            guard,
-        )
+    private fun emptyRepository(): ServerRepository =
+        mockk {
+            every { currentUser } returns null
+            every { currentUserDto } returns null
+            every { sessionEpoch } returns MutableStateFlow(0L)
+        }
+
+    private fun service(
+        rows: JustWatchRowService = mockk(),
+        serverRepository: ServerRepository = emptyRepository(),
+    ) = StreamingQuickListService(
+        mockk<Context> { every { cacheDir } returns tmp.root },
+        api,
+        mockk(),
+        rows,
+        guard,
+        serverRepository,
+    )
 
     /** Opens the collection's page as [CollectionViewModel] does and returns its NEW list */
     private suspend fun open(service: StreamingQuickListService): List<UUID> {
@@ -1214,6 +1259,186 @@ class StreamingQuickListServiceTest {
                     )
                 }
             }
+            assertEquals(1, fetches.get())
+            assertEquals(0, counts.get())
+        }
+
+    @Test
+    fun `Bulk fetch omits OVERVIEW and Progress exposes pre-partitioned byType with shared references`() =
+        runBlocking {
+            members = titles(4) + titles(3).map { it.copy(type = BaseItemKind.SERIES) }
+            val service = service()
+            open(service)
+            val bulkFields = requireNotNull(lastBulkRequest?.fields)
+            assertFalse(ItemFields.OVERVIEW in bulkFields)
+            assertTrue(ItemFields.PROVIDER_IDS in bulkFields)
+            val progress = service.newest(userId, collectionId).last()
+            val byType = requireNotNull(progress.byType)
+            assertEquals(4, byType[BaseItemKind.MOVIE]?.size)
+            assertEquals(3, byType[BaseItemKind.SERIES]?.size)
+            assertSame(progress.items[0], byType[BaseItemKind.MOVIE]?.first())
+            assertSame(progress.items[4], byType[BaseItemKind.SERIES]?.first())
+        }
+
+    @Test
+    fun `Opening preflights lightweight streaming header for verified adult with trimmed fields`() =
+        runBlocking {
+            seedAdultTile()
+            val repo = repository()
+            val service = service(serverRepository = repo)
+            val handle = service.opening(userId, collectionId) as StreamingQuickListService.Opening
+            val header = withTimeout(5_000) { requireNotNull(handle.header).await() }
+            assertNotNull(header)
+            assertEquals(collectionId, header?.id)
+            assertNull(header?.data?.childCount)
+            val req = requireNotNull(lastHeaderRequest)
+            assertTrue(ItemFields.TAGS in req.fields.orEmpty())
+            assertTrue(ItemFields.GENRES in req.fields.orEmpty())
+            assertTrue(ItemFields.TAGLINES in req.fields.orEmpty())
+            assertTrue(ItemFields.OVERVIEW in req.fields.orEmpty())
+            assertFalse(ItemFields.CHILD_COUNT in req.fields.orEmpty())
+            assertFalse(ItemFields.SORT_NAME in req.fields.orEmpty())
+            assertFalse(ItemFields.ETAG in req.fields.orEmpty())
+            assertFalse(ItemFields.PROVIDER_IDS in req.fields.orEmpty())
+            assertEquals(1, headerFetches.get())
+            assertEquals(members.map { it.id }, newest(service))
+            handle.close()
+        }
+
+    @Test
+    fun `prevalidateFocused joins in-flight calls and caches for 12s while enforcing cooldown and freshness`() =
+        runBlocking {
+            seedAdultTile()
+            val repo = repository()
+            var clockNanos = 1_000_000_000L
+            val service = service(serverRepository = repo).apply { nanoTime = { clockNanos } }
+
+            // 1) In-flight join: clicking OK while prevalidation is running shares the exact calls (0 duplicates).
+            val countStarted = CompletableDeferred<Unit>()
+            val headerStarted = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            onCount = {
+                countStarted.complete(Unit)
+                release.await()
+            }
+            onHeader = {
+                headerStarted.complete(Unit)
+                release.await()
+            }
+            try {
+                service.prevalidateFocused(collectionId)
+                withTimeout(5_000) {
+                    countStarted.await()
+                    headerStarted.await()
+                }
+                val joinedHandle = service.opening(userId, collectionId) as StreamingQuickListService.Opening
+                val page = async(start = CoroutineStart.UNDISPATCHED) { newest(service) }
+                release.complete(Unit)
+                assertEquals(collectionId, withTimeout(5_000) { joinedHandle.header?.await()?.id })
+                assertEquals(members.map { it.id }, page.await())
+                joinedHandle.close()
+                service.awaitPrevalidation()
+                assertEquals(1, counts.get())
+                assertEquals(1, headerFetches.get())
+                assertEquals(0, fetches.get())
+            } finally {
+                release.complete(Unit)
+            }
+
+            // 2) Within 12s: repeat prevalidateFocused respects cooldown (0 extra HTTP), and opening hits cache (0 HTTP)!
+            onCount = {}
+            onHeader = {}
+            clockNanos += 5_000_000_000L
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(1, counts.get())
+            assertEquals(1, headerFetches.get())
+            val cachedHandle = service.opening(userId, collectionId) as StreamingQuickListService.Opening
+            assertEquals(collectionId, withTimeout(5_000) { cachedHandle.header?.await()?.id })
+            assertEquals(members.map { it.id }, newest(service))
+            cachedHandle.close()
+            assertEquals(1, counts.get())
+            assertEquals(1, headerFetches.get())
+            assertEquals(0, fetches.get())
+
+            // 3) HomeFreshness change invalidates cached prevalidation immediately.
+            HomeFreshness.changed()
+            val freshHandle = service.opening(userId, collectionId) as StreamingQuickListService.Opening
+            assertEquals(collectionId, withTimeout(5_000) { freshHandle.header?.await()?.id })
+            assertEquals(members.map { it.id }, newest(service))
+            freshHandle.close()
+            assertEquals(2, counts.get())
+            assertEquals(2, headerFetches.get())
+        }
+
+    @Test
+    fun `prevalidateFocused is a strict no-op for kids, unknown profiles and controlServiceCache`() =
+        runBlocking {
+            seedAdultTile()
+            val repo = repository()
+            val user = requireNotNull(repo.currentUser)
+            val service = service(serverRepository = repo)
+
+            for (state in listOf(PolicyState.KID, PolicyState.UNKNOWN)) {
+                every { repo.currentUser } returns user.copy(policyState = state)
+                service.prevalidateFocused(collectionId)
+                service.awaitPrevalidation()
+            }
+            every { repo.currentUser } returns user.copy(maxParentalRating = 10)
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+
+            every { repo.currentUser } returns user
+            PerfTrace.controlServiceCache = true
+            try {
+                service.prevalidateFocused(collectionId)
+                service.awaitPrevalidation()
+            } finally {
+                PerfTrace.controlServiceCache = false
+            }
+
+            assertEquals(0, counts.get())
+            assertEquals(0, headerFetches.get())
+            assertEquals(0, fetches.get())
+        }
+
+    @Test
+    fun `cancelPrevalidation cancels an in-flight unclaimed prevalidation immediately`() =
+        runBlocking {
+            seedAdultTile()
+            val repo = repository()
+            val service = service(serverRepository = repo)
+            val started = CompletableDeferred<Unit>()
+            val stopped = CompletableDeferred<Unit>()
+            onCount = {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    stopped.complete(Unit)
+                }
+            }
+            service.prevalidateFocused(collectionId)
+            withTimeout(5_000) { started.await() }
+            service.cancelPrevalidation()
+            withTimeout(5_000) { stopped.await() }
+            assertEquals(1, counts.get())
+        }
+
+    @Test
+    fun `prebuildRankings builds POPULAR, TRENDING and TOP_10 from resident snapshot without extra bulk calls`() =
+        runBlocking {
+            val rows = mockk<JustWatchRowService>()
+            val provider = requireNotNull(StreamingCollections.justWatch("Netflix"))
+            members = titles(5) + titles(5).map { it.copy(type = BaseItemKind.SERIES) }
+            val reversed = members.map { it.id }.reversed()
+            coEvery { rows.serviceRanking(userId, provider.code, any()) } returns
+                JustWatchRowService.ServiceRanking(reversed) { true }
+            val service = service(rows = rows)
+            open(service)
+            val built = service.prebuildRankings(userId, collectionId, provider)
+            assertEquals(setOf(StreamingQuickList.POPULAR, StreamingQuickList.TRENDING, StreamingQuickList.TOP_10), built.keys)
+            assertEquals(reversed, built[StreamingQuickList.POPULAR]?.items?.map { it.id })
             assertEquals(1, fetches.get())
             assertEquals(0, counts.get())
         }

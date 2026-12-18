@@ -5,6 +5,7 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.core.view.doOnPreDraw
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.HomeCardAppearance
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
@@ -69,10 +70,12 @@ class DetailViewport(
     widthPx: Int,
     private val density: Float,
 ) {
-    var heightPx: Int = heightPx
+    private var _heightPx: Int = heightPx
+    var heightPx: Int
+        get() = _heightPx
         internal set(value) {
-            if (field != value) {
-                field = value
+            if (_heightPx != value) {
+                _heightPx = value
                 notifyChanged()
             }
         }
@@ -97,6 +100,8 @@ class DetailViewport(
         private set
     var needsActionBar = false
         private set
+    internal var hasHeader = false
+        private set
 
     private val listeners = mutableListOf<() -> Unit>()
 
@@ -110,25 +115,41 @@ class DetailViewport(
 
     private fun notifyChanged() = listeners.toList().forEach { it() }
 
+    internal fun setSizeSilently(
+        widthPx: Int,
+        heightPx: Int,
+    ) {
+        this.widthPx = widthPx
+        this._heightPx = heightPx
+    }
+
     /** A row ([key]) measured [heightPx]; the highest priority (lowest number) row is the first row */
     fun reportRow(
         key: Any,
         heightPx: Int,
         priority: Int = Int.MAX_VALUE,
     ) {
+        if (isLocked) return
+        var changed = !rowReported
         if (firstRow == null || priority < firstRowPriority) {
             firstRow = key
             firstRowPriority = priority
+            changed = true
         }
-        if (firstRow === key) firstRowHeightPx = heightPx
+        if (firstRow === key && firstRowHeightPx != heightPx) {
+            firstRowHeightPx = heightPx
+            changed = true
+        }
         rowReported = true
-        notifyChanged()
+        if (changed) notifyChanged()
     }
 
     fun reportActionBar(heightPx: Int) {
+        if (isLocked) return
+        val changed = !actionBarReported || actionBarHeightPx != heightPx
         actionBarHeightPx = heightPx
         actionBarReported = true
-        notifyChanged()
+        if (changed) notifyChanged()
     }
 
     val isLocked: Boolean get() = lockedRowHeightPx != null
@@ -137,11 +158,19 @@ class DetailViewport(
         row: Boolean,
         actionBar: Boolean,
     ) {
+        hasHeader = true
         if (row) needsRow = true
         if (actionBar) needsActionBar = true
     }
 
     val measurementsReady: Boolean get() = (!needsRow || rowReported) && (!needsActionBar || actionBarReported)
+
+    internal fun lockSilently() {
+        if (lockedRowHeightPx == null) {
+            lockedRowHeightPx = firstRowHeightPx
+            lockedActionBarHeightPx = actionBarHeightPx
+        }
+    }
 
     fun lock() {
         if (lockedRowHeightPx == null) {
@@ -191,13 +220,12 @@ class DetailPageLayout(
     /** Exists from the start (Neon only), so the header and rows inside find it when they attach */
     private val viewport: DetailViewport? =
         if (neon) DetailViewport(0, 0, context.resources.displayMetrics.density) else null
-    private val revealCheck: () -> Unit = { if (viewport?.measurementsReady == true) reveal() }
+    private val revealCheck: () -> Unit = { if (!revealed && viewport?.measurementsReady == true) reveal() }
     private val timeout = Runnable { reveal() }
     private var revealed = !neon
 
     init {
         clipChildren = false
-        if (neon) alpha = 0f
         viewport?.let {
             setTag(R.id.lb_widget_ctl_detail_viewport, it)
             it.addListener(revealCheck)
@@ -209,6 +237,21 @@ class DetailPageLayout(
         if (!revealed) postDelayed(timeout, HEADER_MEASURE_TIMEOUT_MS)
     }
 
+    override fun onMeasure(
+        widthMeasureSpec: Int,
+        heightMeasureSpec: Int,
+    ) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        viewport?.let { vp ->
+            vp.setSizeSilently(w, h)
+            if (!revealed && vp.hasHeader && !vp.needsRow && !vp.needsActionBar && h > 0) {
+                revealImmediately(vp)
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     override fun onSizeChanged(
         w: Int,
         h: Int,
@@ -216,9 +259,14 @@ class DetailPageLayout(
         oldh: Int,
     ) {
         super.onSizeChanged(w, h, oldw, oldh)
-        viewport?.let {
-            it.widthPx = w
-            it.heightPx = h
+        viewport?.let { vp ->
+            if (!vp.needsRow && !vp.needsActionBar) {
+                vp.setSizeSilently(w, h)
+                if (!revealed && vp.hasHeader && h > 0) revealImmediately(vp)
+            } else {
+                vp.widthPx = w
+                vp.heightPx = h
+            }
         }
     }
 
@@ -231,7 +279,26 @@ class DetailPageLayout(
     ) {
         super.onLayout(changed, left, top, right, bottom)
         // Headers registered what they need when they attached; rows reported while being laid out
-        if (!revealed && viewport?.measurementsReady == true) reveal()
+        val vp = viewport ?: return
+        if (!revealed) {
+            if (!vp.needsRow && !vp.needsActionBar) {
+                revealImmediately(vp)
+            } else if (vp.measurementsReady) {
+                alpha = 0f
+                reveal()
+            } else {
+                alpha = 0f
+            }
+        }
+    }
+
+    private fun revealImmediately(vp: DetailViewport) {
+        if (revealed) return
+        revealed = true
+        removeCallbacks(timeout)
+        vp.lockSilently()
+        if (alpha != 1f) alpha = 1f
+        doOnPreDraw { NavTiming.mark("page revealed", once = true) }
     }
 
     private fun reveal() {

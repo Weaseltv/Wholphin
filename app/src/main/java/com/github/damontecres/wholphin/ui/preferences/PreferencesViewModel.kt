@@ -37,6 +37,7 @@ import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.Version
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -51,6 +52,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import timber.log.Timber
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 @HiltViewModel
@@ -174,20 +176,21 @@ class PreferencesViewModel
 
         val externalPlayers = MutableStateFlow<List<ExternalPlayerApp>>(emptyList())
 
-        init {
+        private var externalPlayersLoaded = false
+
+        /** Lazily query installed external video players only when the Advanced screen is actually opened. */
+        fun loadExternalPlayersIfNeeded() {
+            if (externalPlayersLoaded) return
+            externalPlayersLoaded = true
             viewModelScope.launchIO {
-                val fakeIntent =
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType("https://damontecres.com/video.mp4".toUri(), "video/*")
-                    }
-                val externalPlayers = getExternalPlayers(context)
+                val players = getExternalPlayers(context)
                 val systemDefault =
                     ExternalPlayerApp(
                         name = context.getString(R.string.system_default),
                         icon = null,
                         identifier = "",
                     )
-                this@PreferencesViewModel.externalPlayers.update { listOf(systemDefault) + externalPlayers }
+                this@PreferencesViewModel.externalPlayers.update { listOf(systemDefault) + players }
             }
         }
 
@@ -305,11 +308,17 @@ class PreferencesViewModel
         }
 
         fun fetchReleaseNotes() {
+            val installed = updateChecker.getInstalledVersion()
+            cachedReleaseNotes[installed]?.let { cached ->
+                releaseNotes.value = DataLoadingState.Success(cached)
+                return
+            }
             viewModelScope.launchIO {
                 releaseNotes.update { DataLoadingState.Loading }
                 try {
-                    val release = updateChecker.getRelease(updateChecker.getInstalledVersion())
+                    val release = updateChecker.getRelease(installed)
                     if (release != null) {
+                        cachedReleaseNotes[installed] = release
                         releaseNotes.update { DataLoadingState.Success(release) }
                     } else {
                         releaseNotes.update { DataLoadingState.Error("Release not found") }
@@ -322,6 +331,8 @@ class PreferencesViewModel
         }
 
         companion object {
+            private val cachedReleaseNotes = ConcurrentHashMap<Version, Release>()
+
             suspend fun resetSubtitleSettings(appPreferences: DataStore<AppPreferences>) {
                 appPreferences.updateData {
                     it.updateSubtitlePreferences {

@@ -141,6 +141,8 @@ data class CardRowStyle(
     val contentInsetEndPx: Int = 0,
     /** The cards' clipping edge moves into the start gutter (ItemRow on WeaselTV); other rows clip at the content edge */
     val stripBleedStart: Boolean = true,
+    /** Known card height in dp when titles are off, so [CardStripView] precomputes focus clearance on its first measure */
+    val expectedCardHeightDp: Float? = null,
 ) {
     /** The card padding in effect */
     fun resolvedPadding(): CardPadding =
@@ -181,6 +183,7 @@ data class CardRowStyle(
                     },
                 contentInsetStartPx = contentInsetStartPx,
                 contentInsetEndPx = contentInsetEndPx,
+                expectedCardHeightDp = if (!viewOptions.showTitles) viewOptions.heightDp.toFloat() else null,
             )
         }
 
@@ -410,6 +413,8 @@ class CardStripView(
     private var baseTop = 0
     private var baseEnd = 0
     private var baseBottom = 0
+    internal var expectedContentHeightPx = 0
+    private var lastContentHeightPx = 0
     private val clip = Rect()
 
     init {
@@ -491,7 +496,7 @@ class CardStripView(
         }
     }
 
-    /** Padding before focus clearance, in px */
+    /** Padding before focus clearance, in px; precomputes clearance so [onMeasure] stays single-pass */
     fun setBasePadding(
         start: Int,
         top: Int,
@@ -502,8 +507,15 @@ class CardStripView(
         baseTop = top
         baseEnd = end
         baseBottom = bottom
-        setPaddingRelative(start, top, end, bottom)
-        requestLayout()
+        val contentHeight = if (lastContentHeightPx > 0) lastContentHeightPx else expectedContentHeightPx
+        val clearance = if (AppTheme.isNeon) context.cardRowClearancePx(contentHeight, focusAppearance) else 0
+        val resolvedTop = max(top, clearance)
+        val resolvedBottom = max(bottom, clearance)
+        val resolvedEnd = if (AppTheme.isNeon && scrollMode == RowScrollMode.KEEP_VISIBLE) max(end, clearance) else end
+        if (paddingStart != start || paddingTop != resolvedTop || paddingEnd != resolvedEnd || paddingBottom != resolvedBottom) {
+            setPaddingRelative(start, resolvedTop, resolvedEnd, resolvedBottom)
+            requestLayout()
+        }
     }
 
     override fun onMeasure(
@@ -513,6 +525,7 @@ class CardStripView(
         super.onMeasure(widthSpec, heightSpec)
         if (!AppTheme.isNeon) return
         val content = (measuredHeight - paddingTop - paddingBottom).coerceAtLeast(0)
+        if (content > 0) lastContentHeightPx = content
         val clearance = context.cardRowClearancePx(content, focusAppearance)
         val top = max(baseTop, clearance)
         val bottom = max(baseBottom, clearance)
@@ -593,6 +606,7 @@ class CardRowView(
         val insetEnd = style.contentInsetEndPx
         strip.focusAppearance = pageStyle.homeCardAppearance
         strip.scrollMode = style.scrollMode
+        strip.expectedContentHeightPx = style.expectedCardHeightDp?.let { context.dpRound(it) } ?: 0
         strip.setHorizontalSpacing(context.dp(style.spacingDp))
         val bleed = style.stripBleedStart && neon
         strip.setBasePadding(
@@ -601,12 +615,15 @@ class CardRowView(
             context.dp(padding.endDp),
             context.dp(padding.bottomDp),
         )
-        (strip.layoutParams as LayoutParams).apply {
-            marginStart = if (bleed) 0 else insetStart
-            marginEnd = insetEnd
-            topMargin = context.dp(style.dividerGapDp)
+        val lp = strip.layoutParams as LayoutParams
+        val targetStart = if (bleed) 0 else insetStart
+        val targetTop = context.dp(style.dividerGapDp)
+        if (lp.marginStart != targetStart || lp.marginEnd != insetEnd || lp.topMargin != targetTop) {
+            lp.marginStart = targetStart
+            lp.marginEnd = insetEnd
+            lp.topMargin = targetTop
+            strip.requestLayout()
         }
-        strip.requestLayout()
         bindTitle()
     }
 
@@ -681,11 +698,12 @@ class CardRowView(
         accent: Int = pageStyle.sectionAccent,
     ) {
         setup(title, titleAccent, pageStyle, style)
-        val presenter =
-            cardPresenter<DiscoverItem, PersonCardView>(::PersonCardView) { card, item, _, _ ->
-                card.bind(item?.title, item?.subtitle, item?.posterUrl, false, pageStyle, accent = accent)
-            }
-        val adapter = CardRowAdapter(presenter, CardCallbacks(onClick = { _, p -> onClick(p) }, onLongClick = onLongClick))
+        @Suppress("UNCHECKED_CAST")
+        val adapter =
+            (strip.adapter as? CardRowAdapter<DiscoverItem>)?.takeIf { it.presenter is DiscoverPersonPresenter }
+                ?: CardRowAdapter(DiscoverPersonPresenter())
+        (adapter.presenter as DiscoverPersonPresenter).set(pageStyle, accent)
+        adapter.callbacks = CardCallbacks(onClick = { _, p -> onClick(p) }, onLongClick = onLongClick)
         setCards(adapter, people)
     }
 
@@ -700,15 +718,12 @@ class CardRowView(
         accent: Int = pageStyle.sectionAccent,
     ) {
         setup(context.getString(R.string.chapters), titleAccent, pageStyle, style)
-        val presenter =
-            cardPresenter<Chapter, ChapterCardView>(::ChapterCardView) { card, item, _, _ ->
-                if (item != null) card.bind(item, pageStyle, accent = accent)
-            }
+        @Suppress("UNCHECKED_CAST")
         val adapter =
-            CardRowAdapter(
-                presenter,
-                CardCallbacks(onClick = { _, c -> onClick(c) }, onLongClick = onLongClick?.let { l -> { _, c -> l(c) } }),
-            )
+            (strip.adapter as? CardRowAdapter<Chapter>)?.takeIf { it.presenter is ChapterPresenter }
+                ?: CardRowAdapter(ChapterPresenter())
+        (adapter.presenter as ChapterPresenter).set(pageStyle, accent)
+        adapter.callbacks = CardCallbacks(onClick = { _, c -> onClick(c) }, onLongClick = onLongClick?.let { l -> { _, c -> l(c) } })
         setCards(adapter, chapters)
     }
 
@@ -723,26 +738,12 @@ class CardRowView(
         accent: Int = pageStyle.sectionAccent,
     ) {
         setup(context.getString(R.string.extras_title), titleAccent, pageStyle, style)
-        val presenter =
-            cardPresenter<ExtrasItem, SeasonCardView>(::SeasonCardView) { card, item, _, _ ->
-                card.bind(
-                    title = item?.title,
-                    subtitle = item?.subtitle,
-                    name = null,
-                    imageUrl = item?.imageUrl,
-                    isFavorite = false,
-                    isPlayed = item?.isPlayed == true,
-                    unplayedItemCount = -1,
-                    playedPercentage = item?.playedPercentage ?: 0.0,
-                    numberOfVersions = -1,
-                    style = pageStyle,
-                    imageHeightDp = CardDimens.HEIGHT_EPISODE_DP.toFloat(),
-                    accent = accent,
-                    showImageOverlay = true,
-                    aspectRatio = item?.aspectRatio ?: AspectRatios.WIDE,
-                )
-            }
-        val adapter = CardRowAdapter(presenter, CardCallbacks(onClick = onClickItem, onLongClick = onLongClickItem))
+        @Suppress("UNCHECKED_CAST")
+        val adapter =
+            (strip.adapter as? CardRowAdapter<ExtrasItem>)?.takeIf { it.presenter is ExtrasPresenter }
+                ?: CardRowAdapter(ExtrasPresenter())
+        (adapter.presenter as ExtrasPresenter).set(pageStyle, accent)
+        adapter.callbacks = CardCallbacks(onClick = onClickItem, onLongClick = onLongClickItem)
         setCards(adapter, extras)
     }
 
@@ -771,6 +772,105 @@ class CardRowView(
             cellWidthPx: Int,
         ) {
             if (item != null) (card as PersonCardView).bind(item, style, accent = accent)
+        }
+    }
+
+    /** Binds [PersonCardView]s for [showDiscoverPeople] */
+    private class DiscoverPersonPresenter : CardPresenter<DiscoverItem>() {
+        private var style = PageStyle()
+        private var accent = 0
+
+        fun set(
+            style: PageStyle,
+            accent: Int,
+        ) {
+            this.style = style
+            this.accent = accent
+        }
+
+        override fun create(
+            parent: android.view.ViewGroup,
+            viewType: Int,
+        ): BaseCardView = PersonCardView(parent.context)
+
+        override fun bind(
+            card: BaseCardView,
+            item: DiscoverItem?,
+            position: Int,
+            cellWidthPx: Int,
+        ) {
+            (card as PersonCardView).bind(item?.title, item?.subtitle, item?.posterUrl, false, style, accent = accent)
+        }
+    }
+
+    /** Binds [ChapterCardView]s for [showChapters] */
+    private class ChapterPresenter : CardPresenter<Chapter>() {
+        private var style = PageStyle()
+        private var accent = 0
+
+        fun set(
+            style: PageStyle,
+            accent: Int,
+        ) {
+            this.style = style
+            this.accent = accent
+        }
+
+        override fun create(
+            parent: android.view.ViewGroup,
+            viewType: Int,
+        ): BaseCardView = ChapterCardView(parent.context)
+
+        override fun bind(
+            card: BaseCardView,
+            item: Chapter?,
+            position: Int,
+            cellWidthPx: Int,
+        ) {
+            if (item != null) (card as ChapterCardView).bind(item, style, accent = accent)
+        }
+    }
+
+    /** Binds [SeasonCardView]s for [showExtras] */
+    private class ExtrasPresenter : CardPresenter<ExtrasItem>() {
+        private var style = PageStyle()
+        private var accent = 0
+
+        fun set(
+            style: PageStyle,
+            accent: Int,
+        ) {
+            this.style = style
+            this.accent = accent
+        }
+
+        override fun create(
+            parent: android.view.ViewGroup,
+            viewType: Int,
+        ): BaseCardView = SeasonCardView(parent.context)
+
+        override fun bind(
+            card: BaseCardView,
+            item: ExtrasItem?,
+            position: Int,
+            cellWidthPx: Int,
+        ) {
+            (card as SeasonCardView).bind(
+                title = item?.title,
+                subtitle = item?.subtitle,
+                name = null,
+                imageUrl = item?.imageUrl,
+                isFavorite = false,
+                isPlayed = item?.isPlayed == true,
+                unplayedItemCount = -1,
+                playedPercentage = item?.playedPercentage ?: 0.0,
+                numberOfVersions = -1,
+                style = style,
+                imageHeightDp = CardDimens.HEIGHT_EPISODE_DP.toFloat(),
+                accent = accent,
+                showImageOverlay = true,
+                aspectRatio = item?.aspectRatio ?: AspectRatios.WIDE,
+            )
         }
     }
 }

@@ -84,63 +84,89 @@ internal open class FractionColumn(
 class LibraryItemHeaderView(
     context: Context,
 ) : FrameLayout(context) {
-    private val normal = FractionColumn(context)
-    private val compact = FractionColumn(context)
-    private val provider = StreamingProviderHeaderView(context)
+    private class NormalViews(
+        context: Context,
+    ) {
+        val root = FractionColumn(context)
+        val eyebrow = TextView(context)
+        val titleOrLogo = TitleOrLogoView(context)
+        val titleBox = MaxHeightScaleFrame(context).apply { addView(titleOrLogo, LayoutParams(MATCH, WRAP)) }
+        val details = FractionColumn(context)
+        val episodeName = episodeNameView(context)
+        val quickDetails = QuickDetailsView(context)
+        val overview = TextView(context)
+        val overviewSpace = Space(context)
 
-    // Normal form
-    private val eyebrow = TextView(context)
-    private val titleOrLogo = TitleOrLogoView(context)
-    private val titleBox = MaxHeightScaleFrame(context).apply { addView(titleOrLogo, LayoutParams(MATCH, WRAP)) }
-    private val details = FractionColumn(context)
-    private val episodeName = episodeNameView(context)
-    private val quickDetails = QuickDetailsView(context)
-    private val overview = TextView(context)
-    private val overviewSpace = Space(context)
+        init {
+            // Normal: Column(spacing 4) { eyebrow; TitleOrLogo (75 %); Column(spacing 8, 92 % / 60 %) { … } }
+            root.addView(eyebrow, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = context.dp(4) })
+            root.addFraction(titleBox, .75f, LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(4) })
+            details.addView(episodeName, LinearLayout.LayoutParams(MATCH, WRAP))
+            details.addView(quickDetails, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(8) })
+            details.addView(overview, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(8) })
+            details.addView(overviewSpace, LinearLayout.LayoutParams(MATCH, 0).apply { topMargin = context.dp(8) })
+            root.addFraction(
+                details,
+                if (AppTheme.isNeon) .92f else .6f,
+                LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(4) },
+            )
+        }
+    }
 
-    // Compact form
-    private val compactEyebrow = TextView(context)
-    private val compactRow = LinearLayout(context)
-    private val compactLogoView = TitleOrLogoView(context)
-    private val compactTitle = TextView(context)
-    private val compactEpisode = episodeNameView(context)
-    private val compactQuick = QuickDetailsView(context)
-    private val compactOverview = TextView(context)
+    private class CompactViews(
+        context: Context,
+    ) {
+        val root = FractionColumn(context)
+        val eyebrow = TextView(context)
+        val row = LinearLayout(context)
+        val logoView = TitleOrLogoView(context)
+        val title = TextView(context)
+        val episode = episodeNameView(context)
+        val quick = QuickDetailsView(context)
+        val overview = TextView(context)
+
+        init {
+            // Compact: Column(spacing 2) { eyebrow; Row(spacing 12, 92 %) { logo / title; episode }; QuickDetails; overview (92 %) }
+            root.addView(eyebrow, LinearLayout.LayoutParams(WRAP, WRAP))
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            logoView.small = true
+            row.addView(logoView, LinearLayout.LayoutParams(context.dp(160), context.dp(28)).apply { marginEnd = context.dp(12) })
+            row.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = context.dp(12) })
+            row.addView(episode, LinearLayout.LayoutParams(0, WRAP, 1f))
+            root.addFraction(row, .92f, LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(2) })
+            root.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(2) })
+            root.addFraction(overview, .92f, LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(2) })
+        }
+    }
+
+    // Lazily inflated on first bind() that uses each presentation mode.
+    private var normalViews: NormalViews? = null
+    private var compactViews: CompactViews? = null
+    private var providerView: StreamingProviderHeaderView? = null
 
     init {
         clipChildren = false
         clipToPadding = false
-        // Normal: Column(spacing 4) { eyebrow; TitleOrLogo (75 %); Column(spacing 8, 92 % / 60 %) { … } }
-        normal.addView(eyebrow, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = context.dp(4) })
-        normal.addFraction(titleBox, .75f, LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(4) })
-        details.addView(episodeName, LinearLayout.LayoutParams(MATCH, WRAP))
-        details.addView(quickDetails, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(8) })
-        details.addView(overview, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(8) })
-        details.addView(overviewSpace, LinearLayout.LayoutParams(MATCH, 0).apply { topMargin = context.dp(8) })
-        normal.addFraction(
-            details,
-            if (AppTheme.isNeon) .92f else .6f,
-            LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(4) },
-        )
-        addView(normal, LayoutParams(MATCH, WRAP))
-
-        // Compact: Column(spacing 2) { eyebrow; Row(spacing 12, 92 %) { logo / title; episode }; QuickDetails; overview (92 %) }
-        compact.addView(compactEyebrow, LinearLayout.LayoutParams(WRAP, WRAP))
-        compactRow.orientation = LinearLayout.HORIZONTAL
-        compactRow.gravity = Gravity.CENTER_VERTICAL
-        compactLogoView.small = true
-        compactRow.addView(compactLogoView, LinearLayout.LayoutParams(context.dp(160), context.dp(28)).apply { marginEnd = context.dp(12) })
-        compactRow.addView(compactTitle, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = context.dp(12) })
-        compactRow.addView(compactEpisode, LinearLayout.LayoutParams(0, WRAP, 1f))
-        compact.addFraction(compactRow, .92f, LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(2) })
-        compact.addView(compactQuick, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(2) })
-        compact.addFraction(compactOverview, .92f, LinearLayout.LayoutParams(0, WRAP).apply { topMargin = context.dp(2) })
-        addView(compact, LayoutParams(MATCH, WRAP))
-
-        addView(provider, LayoutParams(MATCH, WRAP))
-        provider.visibility = GONE
-        compact.visibility = GONE
     }
+
+    private fun ensureNormal(): NormalViews =
+        normalViews ?: NormalViews(context).also {
+            normalViews = it
+            addView(it.root, LayoutParams(MATCH, WRAP))
+        }
+
+    private fun ensureCompact(): CompactViews =
+        compactViews ?: CompactViews(context).also {
+            compactViews = it
+            addView(it.root, LayoutParams(MATCH, WRAP))
+        }
+
+    private fun ensureProvider(): StreamingProviderHeaderView =
+        providerView ?: StreamingProviderHeaderView(context).also {
+            providerView = it
+            addView(it, LayoutParams(MATCH, WRAP))
+        }
 
     /** The item [bind] shows, and that bind again (for a show's overview that came in after) */
     private var shownItem: BaseItem? = null
@@ -162,13 +188,14 @@ class LibraryItemHeaderView(
         rebind = { bind(item, style, showLogo, compactLogo, compactDetails, toggles) }
         val neon = AppTheme.isNeon
         if (neon && item != null && StreamingCollections.isStreamingCollection(item.data)) {
-            normal.visibility = GONE
-            compact.visibility = GONE
+            normalViews?.root?.visibility = GONE
+            compactViews?.root?.visibility = GONE
+            val provider = ensureProvider()
             provider.visibility = VISIBLE
             provider.bind(item, style, toggles)
             return
         }
-        provider.visibility = GONE
+        providerView?.visibility = GONE
         val dto = item?.data
         val isEpisode = item?.type == BaseItemKind.EPISODE
         val eyebrowText =
@@ -191,71 +218,103 @@ class LibraryItemHeaderView(
             showOverviews(context).headerOverview(item) { if (shownItem === item) rebind?.invoke() }
         val palette = AppTheme.palette
         if (compactDetails) {
-            normal.visibility = GONE
-            compact.visibility = VISIBLE
-            compactEyebrow.visibility = if (eyebrowText != null) VISIBLE else GONE
-            eyebrowText?.let { compactEyebrow.applyNeonEyebrow(it, accent) }
+            normalViews?.root?.visibility = GONE
+            val c = ensureCompact()
+            c.root.visibility = VISIBLE
+            c.eyebrow.visibility = if (eyebrowText != null) VISIBLE else GONE
+            eyebrowText?.let { c.eyebrow.applyNeonEyebrow(it, accent) }
             // spacedBy(2): no gap above the title row without the eyebrow
-            (compactRow.layoutParams as LinearLayout.LayoutParams).topMargin = if (eyebrowText != null) context.dp(2) else 0
-            if (showLogo && logoUrl != null) {
-                compactLogoView.visibility = VISIBLE
-                compactTitle.visibility = GONE
-                compactLogoView.bind(title, logoUrl, showLogo = true)
-            } else {
-                compactLogoView.visibility = GONE
-                compactTitle.visibility = VISIBLE
-                compactTitle.applyTextStyle(NeonType.hero(20f))
-                compactTitle.setTextColor(palette.onSurface)
-                compactTitle.maxLines = 1
-                compactTitle.ellipsize = android.text.TextUtils.TruncateAt.END
-                compactTitle.text = title.orEmpty().uppercase()
+            val rowLp = c.row.layoutParams as LinearLayout.LayoutParams
+            val rowTop = if (eyebrowText != null) context.dp(2) else 0
+            if (rowLp.topMargin != rowTop) {
+                rowLp.topMargin = rowTop
+                c.row.layoutParams = rowLp
             }
-            compactEpisode.visibility = if (subtitle != null) VISIBLE else GONE
-            compactEpisode.text = subtitle.orEmpty()
+            if (showLogo && logoUrl != null) {
+                c.logoView.visibility = VISIBLE
+                c.title.visibility = GONE
+                c.logoView.bind(title, logoUrl, showLogo = true)
+            } else {
+                c.logoView.visibility = GONE
+                c.title.visibility = VISIBLE
+                c.title.applyTextStyle(NeonType.hero(20f))
+                c.title.setTextColor(palette.onSurface)
+                c.title.maxLines = 1
+                c.title.ellipsize = android.text.TextUtils.TruncateAt.END
+                c.title.text = title.orEmpty().uppercase()
+            }
+            c.episode.visibility = if (subtitle != null) VISIBLE else GONE
+            c.episode.text = subtitle.orEmpty()
             // spacedBy(12) only between shown pieces
-            (compactTitle.layoutParams as LinearLayout.LayoutParams).marginEnd = if (subtitle != null) context.dp(12) else 0
-            (compactLogoView.layoutParams as LinearLayout.LayoutParams).marginEnd = if (subtitle != null) context.dp(12) else 0
-            compactQuick.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, dto?.endDate, toggles)
-            compactOverview.visibility = if (overviewText.isNotNullOrBlank()) VISIBLE else GONE
-            compactOverview.applyTextStyle(NeonType.body())
-            compactOverview.setTextColor(0xFFFFFFFF.toInt())
-            compactOverview.maxLines = 1
-            compactOverview.ellipsize = android.text.TextUtils.TruncateAt.END
-            compactOverview.text = overviewText.orEmpty()
+            val endMargin = if (subtitle != null) context.dp(12) else 0
+            val titleLp = c.title.layoutParams as LinearLayout.LayoutParams
+            if (titleLp.marginEnd != endMargin) {
+                titleLp.marginEnd = endMargin
+                c.title.layoutParams = titleLp
+            }
+            val logoLp = c.logoView.layoutParams as LinearLayout.LayoutParams
+            if (logoLp.marginEnd != endMargin) {
+                logoLp.marginEnd = endMargin
+                c.logoView.layoutParams = logoLp
+            }
+            c.quick.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, dto?.endDate, toggles)
+            c.overview.visibility = if (overviewText.isNotNullOrBlank()) VISIBLE else GONE
+            c.overview.applyTextStyle(NeonType.body())
+            c.overview.setTextColor(0xFFFFFFFF.toInt())
+            c.overview.maxLines = 1
+            c.overview.ellipsize = android.text.TextUtils.TruncateAt.END
+            c.overview.text = overviewText.orEmpty()
             return
         }
-        compact.visibility = GONE
-        normal.visibility = VISIBLE
-        eyebrow.visibility = if (neon && eyebrowText != null) VISIBLE else GONE
-        eyebrowText?.let { eyebrow.applyNeonEyebrow(it, accent) }
+        compactViews?.root?.visibility = GONE
+        val n = ensureNormal()
+        n.root.visibility = VISIBLE
+        n.eyebrow.visibility = if (neon && eyebrowText != null) VISIBLE else GONE
+        eyebrowText?.let { n.eyebrow.applyNeonEyebrow(it, accent) }
         // spacedBy(4): no gap above the title without the eyebrow
-        (titleBox.layoutParams as LinearLayout.LayoutParams).topMargin = if (eyebrow.visibility == VISIBLE) context.dp(4) else 0
-        titleOrLogo.bind(title, logoUrl, showLogo)
-        titleBox.maxHeightPx = if (compactLogo && showLogo && logoUrl != null) context.dp(40) else null
-        episodeName.visibility = if (subtitle != null) VISIBLE else GONE
-        episodeName.text = subtitle.orEmpty()
-        (quickDetails.layoutParams as LinearLayout.LayoutParams).topMargin = if (subtitle != null) context.dp(8) else 0
-        quickDetails.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, dto?.endDate, toggles)
-        if (overviewText.isNotNullOrBlank()) {
-            overview.visibility = VISIBLE
-            overviewSpace.visibility = GONE
-            if (neon) overview.applyTextStyle(NeonType.body()) else overview.applyTextRole(TextRole.BODY_MEDIUM)
-            overview.setTextColor(if (neon) 0xFFFFFFFF.toInt() else palette.onSurface)
-            overview.maxLines = if (isEpisode) 2 else 3
-            overview.ellipsize = android.text.TextUtils.TruncateAt.END
-            overview.text = overviewText
-            overview.layoutParams =
-                (overview.layoutParams as LinearLayout.LayoutParams).apply { width = if (neon) MATCH else context.dp(400) }
-        } else {
-            overview.visibility = GONE
-            overviewSpace.visibility = VISIBLE
-            overviewSpace.layoutParams =
-                (overviewSpace.layoutParams as LinearLayout.LayoutParams).apply {
-                    height = context.dp(48f + if (!isEpisode) 12f else 0f)
-                    width = if (neon) MATCH else context.dp(400)
-                }
+        val titleLp = n.titleBox.layoutParams as LinearLayout.LayoutParams
+        val titleTop = if (n.eyebrow.visibility == VISIBLE) context.dp(4) else 0
+        if (titleLp.topMargin != titleTop) {
+            titleLp.topMargin = titleTop
+            n.titleBox.layoutParams = titleLp
         }
-        requestLayout()
+        n.titleOrLogo.bind(title, logoUrl, showLogo)
+        n.titleBox.maxHeightPx = if (compactLogo && showLogo && logoUrl != null) context.dp(40) else null
+        n.episodeName.visibility = if (subtitle != null) VISIBLE else GONE
+        n.episodeName.text = subtitle.orEmpty()
+        val quickLp = n.quickDetails.layoutParams as LinearLayout.LayoutParams
+        val quickTop = if (subtitle != null) context.dp(8) else 0
+        if (quickLp.topMargin != quickTop) {
+            quickLp.topMargin = quickTop
+            n.quickDetails.layoutParams = quickLp
+        }
+        n.quickDetails.bind(item?.ui?.quickDetailsText, item?.timeRemainingOrRuntime, dto?.endDate, toggles)
+        if (overviewText.isNotNullOrBlank()) {
+            n.overview.visibility = VISIBLE
+            n.overviewSpace.visibility = GONE
+            if (neon) n.overview.applyTextStyle(NeonType.body()) else n.overview.applyTextRole(TextRole.BODY_MEDIUM)
+            n.overview.setTextColor(if (neon) 0xFFFFFFFF.toInt() else palette.onSurface)
+            n.overview.maxLines = if (isEpisode) 2 else 3
+            n.overview.ellipsize = android.text.TextUtils.TruncateAt.END
+            n.overview.text = overviewText
+            val targetWidth = if (neon) MATCH else context.dp(400)
+            val ovLp = n.overview.layoutParams as LinearLayout.LayoutParams
+            if (ovLp.width != targetWidth) {
+                ovLp.width = targetWidth
+                n.overview.layoutParams = ovLp
+            }
+        } else {
+            n.overview.visibility = GONE
+            n.overviewSpace.visibility = VISIBLE
+            val targetHeight = context.dp(48f + if (!isEpisode) 12f else 0f)
+            val targetWidth = if (neon) MATCH else context.dp(400)
+            val spaceLp = n.overviewSpace.layoutParams as LinearLayout.LayoutParams
+            if (spaceLp.height != targetHeight || spaceLp.width != targetWidth) {
+                spaceLp.height = targetHeight
+                spaceLp.width = targetWidth
+                n.overviewSpace.layoutParams = spaceLp
+            }
+        }
     }
 
     private companion object {
@@ -375,6 +434,7 @@ internal class MaxHeightScaleFrame(
 ) : FrameLayout(context) {
     var maxHeightPx: Int? = null
         set(value) {
+            if (field == value) return
             field = value
             requestLayout()
         }

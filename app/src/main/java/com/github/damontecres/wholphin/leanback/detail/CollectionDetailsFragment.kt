@@ -11,6 +11,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
@@ -32,6 +35,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardImageScale
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
+import com.github.damontecres.wholphin.leanback.widget.card.CardViewHolder
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.GridScrollMode
 import com.github.damontecres.wholphin.leanback.widget.card.HiddenFocusView
@@ -45,6 +49,7 @@ import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.detailViewport
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailRowHeight
+import com.github.damontecres.wholphin.preferences.AppThemeColors
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.AspectRatio
@@ -62,6 +67,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemSortBy
+import java.lang.ref.WeakReference
 
 /**
  * A collection (box set) page (CollectionDetails.kt): the collection's header (title or logo, quick details, genres,
@@ -143,6 +149,24 @@ class CollectionDetailsFragment : DetailPageFragment() {
         super.onHiddenChanged(hidden)
     }
 
+    override fun canReuseOnPop(): Boolean =
+        PerfFeatures.navigation && page != null && viewModel.canReuseOnPop()
+
+    override fun onKeptOnPop() {
+        viewModel.onKeptOnPop()
+        page?.onKeptOnPop()
+    }
+
+    override fun preparePopReopen(destination: Destination): Boolean {
+        val incoming = destination as? Destination.MediaItem ?: return false
+        val current = destinationOrNull as? Destination.MediaItem ?: return false
+        if (incoming.itemId != current.itemId || incoming.type != BaseItemKind.BOX_SET) return false
+        if (page == null || !viewModel.canReuseOnPop()) return false
+        if (!viewModel.onReopened(incoming)) return false
+        page?.prepareReopen()
+        return true
+    }
+
     override fun onScreenFocus(restoring: Boolean) {
         if (!restoring) page?.firstFocus()?.let { if (it.isAttachedToWindow && it.requestFocus()) return }
         super.onScreenFocus(restoring)
@@ -162,7 +186,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 var created: CollectionPage? = null
                 val first =
                     showContent {
-                        CollectionPage(requireContext())
+                        CollectionPage(requireContext(), state)
                             .also {
                                 created = it
                                 page = it
@@ -204,6 +228,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
 
     private inner class CollectionPage(
         context: Context,
+        initialState: CollectionState,
     ) {
         val viewport =
             com.github.damontecres.wholphin.leanback.widget.text
@@ -223,11 +248,40 @@ class CollectionDetailsFragment : DetailPageFragment() {
         private var itemsContentHasFocus = false
         private var focusedItem: BaseItem? = null
         private var backdropItem: BaseItem? = null
+        private var reopenedPendingBind = false
+
+        // Deterministic header budget for grid pages on Neon so DetailPageLayout reveals synchronously at alpha = 1f
+        // on Frame 1 with zero postOnAnimation delay, 80ms fade, or 2nd layout pass.
+        private val deterministicBudget: Pair<Float, Float>? =
+            if (AppTheme.isNeon && !initialState.viewOptions.separateTypes) {
+                val options = initialState.viewOptions.cardViewOptions
+                val widthPx =
+                    root.width.takeIf { it > 0 }
+                        ?: (context.resources.displayMetrics.widthPixels - context.dp(104))
+                val rowHeightPx =
+                    CardGridView.rowHeightPx(
+                        context,
+                        widthPx,
+                        options.columns,
+                        options.spacing.toFloat(),
+                        options.aspectRatio.ratio,
+                        options.showTitles,
+                        collectionGridTopPaddingDp(),
+                    )
+                val firstRowDp = rowHeightPx / context.resources.displayMetrics.density
+                (COLLECTION_ACTION_BAR_DP + 32f) to firstRowDp
+            } else {
+                null
+            }
 
         // The collection's header and buttons
         private val collectionHeader = CollectionHeaderView(context)
         private val collectionFitted =
-            FittedDetailHeaderLayout(context).apply {
+            FittedDetailHeaderLayout(
+                context,
+                reservedHeightDp = deterministicBudget?.first,
+                firstRowHeightDp = deterministicBudget?.second,
+            ).apply {
                 // The wrapper keeps the header's fixed height (other themes), which the fitting would otherwise ignore
                 addView(FrameLayout(context).apply { addView(collectionHeader) })
                 onCompactChanged = { collectionHeader.compact = it }
@@ -254,66 +308,39 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 addView(buttons, LinearLayout.LayoutParams(MATCH, WRAP))
             }
 
-        // The focused item's header: an invisible focus target above the items brings the collection header back
-        private val hiddenFocus = HiddenFocusView(context) { viewport.post { showCollectionHeader() } }
+        // Lazily inflated focused-item header (never needed until focus actually enters the grid, and itemHeader/itemFitted
+        // are only created when showDetails is enabled).
+        private var itemBlock: LinearLayout? = null
+        private var itemHeader: HomeHeaderView? = null
+        private var itemFitted: FittedDetailHeaderLayout? = null
 
-        // HOME's `HomePageHeader` port, in the old box: 8dp in, the detail top padding, 8dp below; 180dp tall off WeaselTV
-        private val itemHeader =
-            HomeHeaderView(
-                context,
-                showLogo = preferences.appPreferences.interfacePreferences.showLogos,
-                box =
-                    HeaderDimens.HeaderBox(
-                        HeaderDimens.START_PADDING,
-                        HeaderDimens.detailTopPadding(),
-                        0f,
-                        8f,
-                        if (AppTheme.isNeon) null else HeaderDimens.HEIGHT,
-                    ),
-            )
-        private val itemFitted =
-            FittedDetailHeaderLayout(context).apply {
-                addView(FrameLayout(context).apply { addView(itemHeader) })
-            }
-        private val itemBlock =
-            LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                clipChildren = false
-                addView(hiddenFocus)
-                addView(itemFitted, LinearLayout.LayoutParams(MATCH, WRAP))
-                visibility = View.GONE
-            }
         private val headerSwitcher =
             FrameLayout(context).apply {
                 clipChildren = false
                 clipToPadding = false
                 addView(collectionBlock, FrameLayout.LayoutParams(MATCH, WRAP))
-                addView(itemBlock, FrameLayout.LayoutParams(MATCH, WRAP))
             }
 
-        // The items
+        // The items (rows and pendingGrid are lazily inflated only when needed)
         private val contentBox =
             FrameLayout(context).apply {
                 clipChildren = false
                 clipToPadding = false
             }
-        private val pendingGrid = LoadingPageView(context, focusEnabled = false)
+        private var pendingGrid: LoadingPageView? = null
         private val grid = CardGridView(context)
         private var boundStyle: PageStyle? = null
         private var boundTheme = AppTheme.theme
-        private val rows = DetailPageList(context, spacingDp = 0f)
+        private var rows: DetailPageList? = null
         private val rowViews = mutableMapOf<BaseItemKind, View>()
         private val rowAdapters = mutableMapOf<BaseItemKind, CardRowAdapter<BaseItem>>()
 
-        /** Poster cards made while a streaming page waits for its titles, so the first titles bind without making cards */
-        private val spareCards = ArrayDeque<GridCardView>()
-        private var spareWanted = 0
         private var warming = false
         private var gridBound = false
         private var released = false
         private val gridPresenter =
             cardPresenter<BaseItem, GridCardView>(
-                { ctx -> spareCards.removeFirstOrNull() ?: GridCardView(ctx) },
+                { ctx -> sharedCardPoolFor(ctx).acquire(ctx) ?: GridCardView(ctx) },
             ) { card, item, _, cellWidthPx ->
                 val options = state?.viewOptions?.cardViewOptions
                 if (options != null) {
@@ -328,6 +355,18 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     )
                 }
             }
+        private val gridCallbacks =
+            CardGridCallbacks<BaseItem>(
+                onClick = { _, item -> viewModel.navigateTo(item.destination()) },
+                onLongClick = { index, item -> onLongClickItem(RowColumn(0, index), item, grid.findFocus()) },
+                onClickPlay = { _, item -> viewModel.navigateTo(Destination.Playback(item = item)) },
+                letterPosition = viewModel::letterPosition,
+                onPosition = { _, position ->
+                    viewModel.focusedPosition = position
+                    onFocusItem(this.state?.items?.getOrNull(position))
+                },
+            )
+        private var cachedGridConfig: CardGridConfig? = null
         private val rowKey = Any()
 
         private val focusListener =
@@ -339,46 +378,140 @@ class CollectionDetailsFragment : DetailPageFragment() {
         init {
             column.addView(headerSwitcher, LinearLayout.LayoutParams(MATCH, WRAP))
             contentBox.addView(grid, FrameLayout.LayoutParams(MATCH, MATCH))
-            rows.setPadding(0, context.dp(8), 0, 0)
-            contentBox.addView(
-                rows,
-                FrameLayout.LayoutParams(MATCH, MATCH).apply {
-                    marginStart = -context.neonGutterStartPx()
-                    marginEnd = -context.neonGutterEndPx()
-                },
-            )
-            contentBox.addView(pendingGrid, FrameLayout.LayoutParams(MATCH, MATCH))
             column.addView(contentBox, LinearLayout.LayoutParams(MATCH, 0, 1f))
             viewport.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
             viewport.observeGlobalFocusWhileAttached(focusListener)
             // Size the header for the grid's first row up front, so it doesn't shrink once items load
-            viewport.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) reportGridRow() }
+            if (deterministicBudget == null) {
+                viewport.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) reportGridRow() }
+            }
+        }
+
+        private fun ensurePendingGrid(): LoadingPageView =
+            pendingGrid ?: LoadingPageView(viewport.context, focusEnabled = false).also {
+                pendingGrid = it
+                contentBox.addView(it, FrameLayout.LayoutParams(MATCH, MATCH))
+            }
+
+        private fun ensureRows(): DetailPageList =
+            rows ?: DetailPageList(viewport.context, spacingDp = 0f).also {
+                val ctx = viewport.context
+                it.setPadding(0, ctx.dp(8), 0, 0)
+                contentBox.addView(
+                    it,
+                    FrameLayout.LayoutParams(MATCH, MATCH).apply {
+                        marginStart = -ctx.neonGutterStartPx()
+                        marginEnd = -ctx.neonGutterEndPx()
+                    },
+                )
+                rows = it
+            }
+
+        private fun ensureItemBlock(needDetails: Boolean): LinearLayout {
+            val existing = itemBlock
+            if (existing != null) {
+                if (needDetails && itemFitted == null) attachItemHeaderDetails(existing)
+                return existing
+            }
+            val ctx = viewport.context
+            val hiddenFocus = HiddenFocusView(ctx) { viewport.post { showCollectionHeader() } }
+            val block =
+                LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    clipChildren = false
+                    addView(hiddenFocus)
+                    visibility = View.GONE
+                }
+            if (needDetails) attachItemHeaderDetails(block)
+            itemBlock = block
+            headerSwitcher.addView(block, FrameLayout.LayoutParams(MATCH, WRAP))
+            return block
+        }
+
+        private fun attachItemHeaderDetails(block: LinearLayout) {
+            val ctx = viewport.context
+            // HOME's `HomePageHeader` port, in the old box: 8dp in, the detail top padding, 8dp below; 180dp tall off WeaselTV
+            val header =
+                HomeHeaderView(
+                    ctx,
+                    showLogo = preferences.appPreferences.interfacePreferences.showLogos,
+                    box =
+                        HeaderDimens.HeaderBox(
+                            HeaderDimens.START_PADDING,
+                            HeaderDimens.detailTopPadding(),
+                            0f,
+                            8f,
+                            if (AppTheme.isNeon) null else HeaderDimens.HEIGHT,
+                        ),
+                )
+            val fitted =
+                FittedDetailHeaderLayout(ctx).apply {
+                    addView(FrameLayout(ctx).apply { addView(header) })
+                }
+            itemHeader = header
+            itemFitted = fitted
+            block.addView(fitted, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+
+        fun onKeptOnPop() {
+            warming = false
+        }
+
+        fun prepareReopen() {
+            reopenedPendingBind = true
+            focusedItem = null
+            backdropItem = null
+            if (itemsContentHasFocus) {
+                itemsContentHasFocus = false
+                collectionBlock.animate().cancel()
+                collectionBlock.alpha = 1f
+                collectionBlock.scaleX = 1f
+                collectionBlock.scaleY = 1f
+                collectionBlock.visibility = View.VISIBLE
+                itemBlock?.visibility = View.GONE
+            }
+            buttons.resetFocusMemory()
+            if (grid.selectedIndex != 0) {
+                grid.grid.selectedPosition = 0
+            }
         }
 
         fun release() {
             released = true
-            spareCards.clear()
+            warming = false
+            val pool = sharedCardPoolFor(viewport.context)
+            val recyclerPool = grid.grid.recycledViewPool
+            grid.grid.adapter = null
+            while (pool.cards.size < SHARED_CARD_POOL_SIZE) {
+                val holder = recyclerPool.getRecycledView(0) as? CardViewHolder ?: break
+                val card = holder.card as? GridCardView ?: continue
+                pool.release(card)
+            }
+            recyclerPool.clear()
         }
 
         /**
-         * While a streaming page shows its pending grid, make poster cards for about three rows when the main thread
-         * is idle (two at a time, between the spinner's frames), so the first titles do not make them in their frame.
+         * While a collection page shows its pending grid, pre-warm poster cards into the shared
+         * pool when the main thread is idle (two at a time, between spinner frames), so the first
+         * titles bind without inflating cards in their frame. Enabled for both streaming and
+         * non-streaming grid collections.
          */
         private fun warmCards(state: CollectionState) {
             if (!PerfFeatures.streaming || warming || gridBound || released) return
-            if (!state.isStreaming || state.viewOptions.separateTypes) return
-            spareWanted = state.viewOptions.cardViewOptions.columns * 3
-            if (spareCards.size >= spareWanted) return
+            if (state.viewOptions.separateTypes) return
+            val pool = sharedCardPoolFor(viewport.context)
+            val target = minOf(maxOf(state.viewOptions.cardViewOptions.columns * 3, 18), SHARED_CARD_POOL_SIZE)
+            if (pool.cards.size >= target) return
             warming = true
             Looper.myQueue().addIdleHandler {
                 repeat(2) {
-                    if (!gridBound && !released && spareCards.size < spareWanted) {
+                    if (!gridBound && !released && pool.cards.size < target) {
                         val card = GridCardView(viewport.context)
                         if (PerfFeatures.cards && AppTheme.isNeon && !pageStyle.hidePosterTypeBadge) card.image.prepareTypeBadge()
-                        spareCards.addLast(card)
+                        pool.cards.addLast(card)
                     }
                 }
-                warming = !gridBound && !released && spareCards.size < spareWanted
+                warming = !gridBound && !released && pool.cards.size < target
                 warming
             }
         }
@@ -451,10 +584,12 @@ class CollectionDetailsFragment : DetailPageFragment() {
         private fun showItemHeader() {
             itemsContentHasFocus = true
             prepareContentMove()
+            val details = state?.viewOptions?.cardViewOptions?.showDetails == true
+            val block = ensureItemBlock(details)
             collectionBlock.visibility = View.GONE
-            itemBlock.visibility = View.VISIBLE
-            itemFitted.visibility = if (state?.viewOptions?.cardViewOptions?.showDetails == true) View.VISIBLE else View.GONE
-            swapIn(itemBlock)
+            block.visibility = View.VISIBLE
+            itemFitted?.visibility = if (details) View.VISIBLE else View.GONE
+            swapIn(block)
             bindItemHeader()
         }
 
@@ -465,7 +600,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
             // Focus moves to the buttons before the item header (holding the focus target) goes away
             collectionBlock.visibility = View.VISIBLE
             buttons.restoreTarget?.requestFocus()
-            itemBlock.visibility = View.GONE
+            itemBlock?.visibility = View.GONE
             swapIn(collectionBlock)
             focusedItem = state?.collection
             state?.collection?.let { setBackdrop(it) }
@@ -497,13 +632,18 @@ class CollectionDetailsFragment : DetailPageFragment() {
         private fun bindItemHeader() {
             val s = state ?: return
             val details = s.viewOptions.cardViewOptions.showDetails
-            itemFitted.visibility = if (details) View.VISIBLE else View.GONE
             // Without details the item header never shows: binding it anyway laid the whole page out on every move
             if (details) {
-                itemHeader.pageStyle = pageStyle
-                itemHeader.displayToggles = enabledDisplayToggles(preferences.appPreferences)
-                itemHeader.showLogo = preferences.appPreferences.interfacePreferences.showLogos
-                itemHeader.bind(focusedItem)
+                ensureItemBlock(needDetails = true)
+                itemFitted?.visibility = View.VISIBLE
+                itemHeader?.let { header ->
+                    header.pageStyle = pageStyle
+                    header.displayToggles = enabledDisplayToggles(preferences.appPreferences)
+                    header.showLogo = preferences.appPreferences.interfacePreferences.showLogos
+                    header.bind(focusedItem)
+                }
+            } else {
+                itemFitted?.visibility = View.GONE
             }
             focusedItem?.let { setBackdrop(it) }
         }
@@ -537,30 +677,33 @@ class CollectionDetailsFragment : DetailPageFragment() {
 
             // Items
             if (state.loadingState != LoadingState.Success) {
-                pendingGrid.visibility = View.VISIBLE
+                ensurePendingGrid().visibility = View.VISIBLE
                 grid.visibility = View.GONE
-                rows.visibility = View.GONE
+                rows?.visibility = View.GONE
                 warmCards(state)
             } else if (state.viewOptions.separateTypes) {
-                pendingGrid.visibility = View.GONE
+                pendingGrid?.visibility = View.GONE
                 grid.visibility = View.GONE
-                rows.visibility = View.VISIBLE
+                ensureRows().visibility = View.VISIBLE
                 bindRows(state)
             } else {
-                pendingGrid.visibility = View.GONE
-                rows.visibility = View.GONE
+                pendingGrid?.visibility = View.GONE
+                rows?.visibility = View.GONE
                 grid.visibility = View.VISIBLE
+                val forceReopenBind = reopenedPendingBind
+                if (forceReopenBind) reopenedPendingBind = false
                 val sameGrid =
-                    PerfFeatures.streaming && streaming && state.quickList != null &&
-                        old?.loadingState == LoadingState.Success && old.viewOptions == state.viewOptions &&
-                        old.quickList == state.quickList && old.sortAndDirection == state.sortAndDirection &&
+                    PerfFeatures.streaming && streaming && old?.quickList != null && state.quickList != null &&
+                        old.loadingState == LoadingState.Success && old.viewOptions == state.viewOptions &&
+                        old.sortAndDirection == state.sortAndDirection &&
                         boundStyle == pageStyle && boundTheme == AppTheme.theme
-                if (!sameGrid || old?.items !== state.items) {
+                if (forceReopenBind || !sameGrid || old?.items !== state.items) {
+                    val retain = sameGrid || (forceReopenBind && gridBound && boundStyle == pageStyle && boundTheme == AppTheme.theme)
                     boundStyle = pageStyle
                     boundTheme = AppTheme.theme
-                    bindGrid(state, retainPrefix = sameGrid)
+                    bindGrid(state, retainPrefix = retain, forceRebindTop = forceReopenBind)
                     if (streaming && state.items.isNotEmpty() &&
-                        (old?.loadingState != LoadingState.Success || old.items !== state.items)
+                        (forceReopenBind || old?.loadingState != LoadingState.Success || old.items !== state.items)
                     ) {
                         PerfTrace.streamingToken(state.items.size)?.let { trace ->
                             PerfTrace.stage("streaming_grid_bound", trace)
@@ -569,40 +712,47 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     }
                 }
             }
-            if (old?.viewOptions != state.viewOptions) reportGridRow()
+            if (deterministicBudget == null && old?.viewOptions != state.viewOptions) reportGridRow()
+        }
+
+        private fun gridConfigFor(state: CollectionState): CardGridConfig {
+            val options = state.viewOptions.cardViewOptions
+            val showLetters = state.quickList == null && state.sortAndDirection.sort == ItemSortBy.SORT_NAME
+            val topPad = collectionGridTopPaddingDp()
+            val scrollMode = if (options.showDetails) GridScrollMode.Top(options.spacing.toFloat()) else GridScrollMode.Pivot
+            val current = cachedGridConfig
+            if (current != null &&
+                current.columns == options.columns &&
+                current.spacingDp == options.spacing.toFloat() &&
+                current.topPaddingDp == topPad &&
+                current.showLetterButtons == showLetters &&
+                current.scrollMode == scrollMode
+            ) {
+                return current
+            }
+            return CardGridConfig(
+                columns = options.columns,
+                spacingDp = options.spacing.toFloat(),
+                topPaddingDp = topPad,
+                showLetterButtons = showLetters,
+                initialPosition = 0,
+                scrollMode = scrollMode,
+            ).also { cachedGridConfig = it }
         }
 
         private fun bindGrid(
             state: CollectionState,
             retainPrefix: Boolean,
+            forceRebindTop: Boolean = false,
         ) {
             gridBound = true
-            val options = state.viewOptions.cardViewOptions
             grid.setCards(
                 items = state.items,
                 presenter = gridPresenter,
                 retainPrefix = retainPrefix,
-                rebindTop = retainPrefix && buttons.hasFocus(),
-                callbacks =
-                    CardGridCallbacks(
-                        onClick = { _, item -> viewModel.navigateTo(item.destination()) },
-                        onLongClick = { index, item -> onLongClickItem(RowColumn(0, index), item, grid.findFocus()) },
-                        onClickPlay = { _, item -> viewModel.navigateTo(Destination.Playback(item = item)) },
-                        letterPosition = viewModel::letterPosition,
-                        onPosition = { _, position ->
-                            viewModel.focusedPosition = position
-                            onFocusItem(state.items.getOrNull(position))
-                        },
-                    ),
-                config =
-                    CardGridConfig(
-                        columns = options.columns,
-                        spacingDp = options.spacing.toFloat(),
-                        topPaddingDp = collectionGridTopPaddingDp(),
-                        showLetterButtons = state.quickList == null && state.sortAndDirection.sort == ItemSortBy.SORT_NAME,
-                        initialPosition = 0,
-                        scrollMode = if (options.showDetails) GridScrollMode.Top(options.spacing.toFloat()) else GridScrollMode.Pivot,
-                    ),
+                rebindTop = retainPrefix && (forceRebindTop || buttons.hasFocus()),
+                callbacks = gridCallbacks,
+                config = gridConfigFor(state),
                 pageStyle = pageStyle,
             )
             watchPager("items", state.items) { grid.refresh() }
@@ -693,7 +843,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     }
                 }
             }
-            rows.listAdapter.submit(specs)
+            ensureRows().listAdapter.submit(specs)
         }
 
         private fun collectionRowView(context: Context): FrameLayout =
@@ -839,6 +989,63 @@ class CollectionDetailsFragment : DetailPageFragment() {
                 accent = pageStyle.sectionAccent,
                 onChange = viewModel::changeViewOptions,
             ).show(childFragmentManager)
+        }
+    }
+
+    private class SharedGridCardPool(
+        val activityRef: WeakReference<Context>,
+        val theme: AppThemeColors,
+    ) {
+        val cards = ArrayDeque<GridCardView>(SHARED_CARD_POOL_SIZE)
+
+        fun acquire(context: Context): GridCardView? {
+            if (activityRef.get() !== context || theme != AppTheme.theme) {
+                cards.clear()
+                return null
+            }
+            while (cards.isNotEmpty()) {
+                val card = cards.removeFirst()
+                if (card.parent == null) return card
+            }
+            return null
+        }
+
+        fun release(card: GridCardView) {
+            if (cards.size >= SHARED_CARD_POOL_SIZE || card.parent != null) return
+            card.recycle()
+            card.caption.bind(null, null)
+            card.frame.contentDescription = null
+            card.frame.setOnClickListener(null)
+            card.frame.setOnLongClickListener(null)
+            card.frame.setOnFocusChangeListener(null)
+            card.frame.setOnKeyListener(null)
+            cards.addLast(card)
+        }
+    }
+
+    companion object {
+        private const val SHARED_CARD_POOL_SIZE = 24
+        private const val COLLECTION_ACTION_BAR_DP = 112f
+
+        private var sharedPool: SharedGridCardPool? = null
+
+        private fun sharedCardPoolFor(activity: Context): SharedGridCardPool {
+            val current = sharedPool
+            val theme = AppTheme.theme
+            if (current != null && current.activityRef.get() === activity && current.theme == theme) {
+                return current
+            }
+            val next = SharedGridCardPool(WeakReference(activity), theme)
+            sharedPool = next
+            (activity as? LifecycleOwner)?.lifecycle?.addObserver(
+                LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_DESTROY && sharedPool === next) {
+                        next.cards.clear()
+                        sharedPool = null
+                    }
+                },
+            )
+            return next
         }
     }
 }

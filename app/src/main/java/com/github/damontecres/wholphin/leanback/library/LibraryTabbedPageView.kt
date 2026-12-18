@@ -3,6 +3,7 @@ package com.github.damontecres.wholphin.leanback.library
 import android.content.Context
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.github.damontecres.wholphin.leanback.shell.PageContainer
@@ -26,6 +27,9 @@ interface LibraryTabContent {
 
     /** The page's style or theme changed: rebind the cards */
     fun onPageStyleChanged() {}
+
+    /** Whether this tab's content is ready to be reused when returning from the navigation drawer */
+    fun canReuseFromMenu(): Boolean = false
 }
 
 /**
@@ -48,6 +52,7 @@ class LibraryTabbedPageView(
     tabBottomPaddingDp: Float = 16f,
     tabContentBottomPaddingDp: Float = 20f,
     clockEndPaddingDp: Float = 0f,
+    initialSelectedIndex: Int = -1,
 ) : LinearLayout(context) {
     val tabRow = AppTabRow(context)
     private val tabFrame = CollapsibleFrame(context)
@@ -77,13 +82,15 @@ class LibraryTabbedPageView(
         contentFrame.clipChildren = false
         contentFrame.clipToPadding = false
         addView(contentFrame, LayoutParams(MATCH, 0, 1f))
-        // DelayedLoadingPage(focusEnabled = false) until the remembered tab is read
-        loading =
-            LoadingPageView(
-                context,
-                focusEnabled = false,
-                delayMs = 300,
-            ).also { contentFrame.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
+        if (initialSelectedIndex !in titles.indices) {
+            // DelayedLoadingPage(focusEnabled = false) until the remembered tab is read
+            loading =
+                LoadingPageView(
+                    context,
+                    focusEnabled = false,
+                    delayMs = 300,
+                ).also { contentFrame.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
+        }
     }
 
     /** Show tab [index] (the ViewModel's selection) */
@@ -97,7 +104,12 @@ class LibraryTabbedPageView(
         loading = null
         selectedIndex = index
         tabRow.selectedIndex = index
-        contents.forEach { (i, content) -> content.view.visibility = if (i == index) VISIBLE else GONE }
+        contents.forEach { (i, content) ->
+            val active = i == index
+            content.view.visibility = if (active) VISIBLE else INVISIBLE
+            (content.view as? ViewGroup)?.descendantFocusability =
+                if (active) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
         var firstTime = false
         val content =
             contents.getOrPut(index) {
@@ -105,12 +117,15 @@ class LibraryTabbedPageView(
                 createContent(index).also { contentFrame.addView(it.view, FrameLayout.LayoutParams(MATCH, MATCH)) }
             }
         content.view.visibility = VISIBLE
+        (content.view as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         content.onShown(firstTime)
     }
 
     /** Room kept free at the row's end for the clock (184dp while it shows) */
     fun setClockEndPaddingDp(dp: Float) {
-        tabFrame.setPaddingRelative(tabFrame.paddingStart, tabFrame.paddingTop, context.dp(dp), tabFrame.paddingBottom)
+        val endPx = context.dp(dp)
+        if (tabFrame.paddingEnd == endPx) return
+        tabFrame.setPaddingRelative(tabFrame.paddingStart, tabFrame.paddingTop, endPx, tabFrame.paddingBottom)
     }
 
     /** `showTabs`: the tab row shows (true) or collapses */
@@ -120,6 +135,9 @@ class LibraryTabbedPageView(
 
     /** The content of the selected tab */
     val selectedContent: LibraryTabContent? get() = contents[selectedIndex]
+
+    /** The content created for tab [index], if any */
+    internal fun contentAt(index: Int): LibraryTabContent? = contents[index]
 
     // The shell gives the selected tab default focus while its rows are loading. Only
     // user navigation on the tabs should cancel the eventual move to the first title.

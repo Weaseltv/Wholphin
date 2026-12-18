@@ -20,6 +20,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidSessionGateImpl
 import com.github.damontecres.wholphin.kids.ProfileChooserLock
 import com.github.damontecres.wholphin.leanback.home.HomeFragment
@@ -65,6 +66,7 @@ import com.github.damontecres.wholphin.services.tvprovider.TvProviderSchedulerSe
 import com.github.damontecres.wholphin.ui.CoilConfig
 import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.collectLatestIn
+import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -77,7 +79,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -96,6 +101,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.hours
 
@@ -118,7 +124,7 @@ class MainActivity :
 
     @AuthOkHttpClient
     @Inject
-    lateinit var okHttpClient: OkHttpClient
+    lateinit var okHttpClient: dagger.Lazy<OkHttpClient>
 
     @Inject
     lateinit var navigationManager: NavigationManager
@@ -136,22 +142,22 @@ class MainActivity :
     lateinit var whatsNewService: WhatsNewService
 
     @Inject
-    lateinit var playbackLifecycleObserver: PlaybackLifecycleObserver
+    lateinit var playbackLifecycleObserver: dagger.Lazy<PlaybackLifecycleObserver>
 
     @Inject
-    lateinit var refreshRateService: RefreshRateService
+    lateinit var refreshRateService: dagger.Lazy<RefreshRateService>
 
     @Inject
     lateinit var userSwitchListener: UserSwitchListener
 
     @Inject
-    lateinit var tvProviderSchedulerService: TvProviderSchedulerService
+    lateinit var tvProviderSchedulerService: dagger.Lazy<TvProviderSchedulerService>
 
     @Inject
-    lateinit var suggestionsSchedulerService: SuggestionsSchedulerService
+    lateinit var suggestionsSchedulerService: dagger.Lazy<SuggestionsSchedulerService>
 
     @Inject
-    lateinit var latestNextUpSchedulerService: LatestNextUpSchedulerService
+    lateinit var latestNextUpSchedulerService: dagger.Lazy<LatestNextUpSchedulerService>
 
     @Inject
     lateinit var backdropService: BackdropService
@@ -162,23 +168,24 @@ class MainActivity :
     @Inject
     lateinit var homeSettingsService: HomeSettingsService
 
-    // Note: unused but injected to ensure it is created
+    // Deferred until after first draw so cold startup is not slowed by WebSocket/playback/WorkManager setup.
     @Inject
-    lateinit var serverEventListener: ServerEventListener
-
-    // Note: unused but injected to ensure it is created
-    @Inject
-    lateinit var datePlayedInvalidationService: DatePlayedInvalidationService
+    lateinit var serverEventListener: dagger.Lazy<ServerEventListener>
 
     @Inject
-    lateinit var keepScreenOnService: KeepScreenOnService
+    lateinit var datePlayedInvalidationService: dagger.Lazy<DatePlayedInvalidationService>
+
+    @Inject
+    lateinit var keepScreenOnService: dagger.Lazy<KeepScreenOnService>
 
     @Inject lateinit var requestStatusRepository: com.github.damontecres.wholphin.services.RequestStatusRepository
     private var requestStatusJob: Job? = null
     private var updateCheckJob: Job? = null
+    private var deferredServicesJob: Job? = null
+    private var deferredServicesWired = false
 
     @Inject
-    lateinit var intentService: IntentService
+    lateinit var intentService: dagger.Lazy<IntentService>
 
     @Inject
     lateinit var profileChooserLock: ProfileChooserLock
@@ -220,9 +227,6 @@ class MainActivity :
         fragmentFactory.dropPages = false
         instance = this
         Timber.i("MainActivity.onCreate: savedInstanceState is null=${savedInstanceState == null}")
-        lifecycle.addObserver(playbackLifecycleObserver)
-        // Home observes the result and applies the normal profile and popup rules.
-        lifecycleScope.launchIO { whatsNewService.check() }
 
         val backStackStr = savedInstanceState?.getString(KEY_BACK_STACK)
         val restoredBackStack =
@@ -267,20 +271,6 @@ class MainActivity :
                 Timber.e(ex, "Error with settings flag secure")
             }.launchIn(lifecycleScope)
 
-        keepScreenOnService.keepScreenOn
-            .onEach { keepScreenOn ->
-                Timber.v("keepScreenOn: %s", keepScreenOn)
-                withContext(WholphinDispatchers.Main) {
-                    if (keepScreenOn) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    }
-                }
-            }.catch { ex ->
-                Timber.e(ex, "Error with keepScreenOn")
-            }.launchIn(lifecycleScope)
-
         userPreferencesDataStore.data.collectLatestIn(lifecycleScope) { prefs ->
             signInAutomatically = prefs.signInAutomatically
             playerBackend = prefs.playbackPreferences.playerBackend
@@ -315,8 +305,9 @@ class MainActivity :
                     hideContentOnStop = ::hideContentOnStop,
                     installImageLoader = { prefs ->
                         CoilConfig.install(
+                            context = this@MainActivity,
                             prefs = prefs.appPreferences,
-                            okHttpClient = okHttpClient,
+                            okHttpClientProvider = { okHttpClient.get() },
                             debugLogging = false,
                             enableCache = true,
                         )
@@ -327,7 +318,74 @@ class MainActivity :
         onBackPressedDispatcher.addCallback(this, shell.backCallback)
         shell.start()
         PerfTrace.stage("shell_started")
+        navigationManager.backStackFlow
+            .onEach { stack ->
+                if (!deferredServicesWired && stack.lastOrNull().isPlayback) {
+                    wireDeferredServices()
+                }
+            }.launchIn(lifecycleScope)
+        window.decorView.doOnPreDraw {
+            // Defer Coil disk-cache warmup and account-free Home view prebuilding until AFTER
+            // Android finishes painting Frame 1 (TotalTime) so nothing contends with initial draw or TLS.
+            window.decorView.postOnAnimation {
+                (application as? WholphinApplication)?.warmCoilDiskCacheAsync()
+                window.decorView.postDelayed(
+                    {
+                        if (!isDestroyed && !isFinishing && viewModel.serverRepository.current.value == null) {
+                            HomeFragment.prebuildEmptyRows(this@MainActivity)
+                            window.decorView.post {
+                                if (!isDestroyed && !isFinishing && viewModel.serverRepository.current.value == null) {
+                                    HomeFragment.preseedEmptyRowsCards(this@MainActivity, 3)
+                                }
+                                window.decorView.post {
+                                    if (!isDestroyed && !isFinishing && viewModel.serverRepository.current.value == null) {
+                                        HomeFragment.preseedEmptyRowsCards(this@MainActivity, 3)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    16L,
+                )
+            }
+            deferredServicesJob?.cancel()
+            deferredServicesJob =
+                lifecycleScope.launch(WholphinDispatchers.Main) {
+                    delay(DEFERRED_SERVICES_DELAY_MS)
+                    wireDeferredServices()
+                }
+        }
         traceAlphaEntry(startup)
+    }
+
+    private fun wireDeferredServices() {
+        deferredServicesJob?.cancel()
+        deferredServicesJob = null
+        if (deferredServicesWired || isDestroyed) return
+        deferredServicesWired = true
+        lifecycle.addObserver(playbackLifecycleObserver.get())
+        // Home observes the result and applies the normal profile and popup rules.
+        lifecycleScope.launchIO { whatsNewService.check() }
+        keepScreenOnService
+            .get()
+            .keepScreenOn
+            .onEach { keepScreenOn ->
+                Timber.v("keepScreenOn: %s", keepScreenOn)
+                withContext(WholphinDispatchers.Main) {
+                    if (keepScreenOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+            }.catch { ex ->
+                Timber.e(ex, "Error with keepScreenOn")
+            }.launchIn(lifecycleScope)
+        tvProviderSchedulerService.get()
+        suggestionsSchedulerService.get()
+        latestNextUpSchedulerService.get()
+        serverEventListener.get()
+        datePlayedInvalidationService.get()
     }
 
     /** Retained pages have already fired their per-view markers. Observe this entry independently. */
@@ -458,7 +516,9 @@ class MainActivity :
         super.onStop()
         Timber.d("onStop")
         profileChooserLock.onActivityStopped(externalPlayer = playExternalViewModel.launched.value)
-        tvProviderSchedulerService.launchOneTimeRefresh()
+        if (deferredServicesWired) {
+            tvProviderSchedulerService.get().launchOneTimeRefresh()
+        }
     }
 
     override fun onPause() {
@@ -492,6 +552,7 @@ class MainActivity :
         updateCheckJob =
             lifecycleScope.launchDefault {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    delay(INITIAL_UPDATE_CHECK_DELAY_MS)
                     // Back from "Install unknown apps" (perhaps restarted by Android): carry on
                     if (UpdateChecker.ACTIVE) updateChecker.checkPendingInstall()
                     while (isActive) {
@@ -539,6 +600,9 @@ class MainActivity :
     }
 
     override fun onDestroy() {
+        deferredServicesJob?.cancel()
+        deferredServicesJob = null
+        HomeFragment.clearPrebuiltEmptyRows(this)
         if (::shell.isInitialized) shell.discardLibrary()
         stopFrameMetrics?.invoke()
         stopFrameMetrics = null
@@ -561,6 +625,9 @@ class MainActivity :
             if (stopFrameMetrics == null) stopFrameMetrics = PerfTrace.watch(window)
         }
         setIntent(intent)
+        if (!deferredServicesWired && !intentService.get().isNormalLaunch(intent)) {
+            wireDeferredServices()
+        }
         val startup = viewModel.appStart(intent)
         if (measure) traceAlphaEntry(startup)
     }
@@ -601,6 +668,8 @@ class MainActivity :
         private const val KEY_BACK_STACK = "backStack"
         private const val KEY_PAGE_KEYS = "lbShellPages"
         private val UPDATE_CHECK_INTERVAL = 1.hours
+        private const val INITIAL_UPDATE_CHECK_DELAY_MS = 2_000L
+        private const val DEFERRED_SERVICES_DELAY_MS = 2_200L
         private const val KEY_EXTERNAL_PLAYER = "extPlayer"
 
         /** The last preferences read in this process, so pages a recreated activity restores can read them at once */
@@ -629,6 +698,33 @@ class MainActivityViewModel
         private val profileChooserLock: ProfileChooserLock,
     ) : ViewModel() {
         private val mutex = Mutex()
+        private val upgradeChecked = AtomicBoolean(false)
+
+        private fun launchUpgradeCheck() {
+            if (PerfFeatures.benchmark) return
+            if (!upgradeChecked.compareAndSet(false, true)) return
+            viewModelScope.launchIO {
+                try {
+                    delay(UPGRADE_CHECK_DELAY_MS)
+                    val needUpgrade = appUpgradeHandler.needUpgrade()
+                    if (needUpgrade) {
+                        showToast(
+                            context,
+                            context.getString(
+                                R.string.updated_toast,
+                                appUpgradeHandler.currentVersion.toString(),
+                            ),
+                        )
+                        appUpgradeHandler.run()
+                    }
+                    appUpgradeHandler.copySubfont(false)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.w(ex, "Error during background app upgrade check")
+                }
+            }
+        }
 
         /**
          * @param fromBackground the activity is restarting (Home, another app, sleep, the system screensaver)
@@ -707,18 +803,7 @@ class MainActivityViewModel
                     }
 
                     try {
-                        val needUpgrade = appUpgradeHandler.needUpgrade()
-                        if (needUpgrade) {
-                            showToast(
-                                context,
-                                context.getString(
-                                    R.string.updated_toast,
-                                    appUpgradeHandler.currentVersion.toString(),
-                                ),
-                            )
-                            appUpgradeHandler.run()
-                        }
-                        appUpgradeHandler.copySubfont(false)
+                        launchUpgradeCheck()
                         val prefs =
                             preferences.data.firstOrNull() ?: AppPreferences.getDefaultInstance()
                         val profileProtected =
@@ -824,15 +909,8 @@ class MainActivityViewModel
                 return
             }
 
-            val needUpgrade = appUpgradeHandler.needUpgrade()
-            if (needUpgrade) {
-                showToast(
-                    context,
-                    context.getString(R.string.updated_toast, appUpgradeHandler.currentVersion.toString()),
-                )
-                appUpgradeHandler.run()
-            }
-            appUpgradeHandler.copySubfont(false)
+            // Run PackageManager/SharedPreferences upgrade & MPV subfont check off the auth critical path.
+            launchUpgradeCheck()
 
             if (multiProfile) {
                 showChooser(serverId)
@@ -850,20 +928,87 @@ class MainActivityViewModel
                         viewModelScope.launchDefault {
                             PerfTrace.stage("home_serializers_start", trace)
                             savedHome.prepareSerializers()
+                            HomeSettingsService.prepareSerializers()
                             PerfTrace.stage("home_serializers_ready", trace)
                         }
                     }
                 }
-                val restored = kidSessionGate.restoreGated(lastServerId, lastUserId)
-                if (restored != null) {
-                    PerfTrace.stage("auto_restore_verified", trace)
-                    if (current == null) savedHome.prepare(viewModelScope, serverRepository, restored.user)
-                    setupNavigationManager.navigateTo(SetupDestination.AppContent(restored))
-                } else if (lastServerId != null && lastUserId != null) {
-                    // Protected, gated or missing: the chooser decides (PIN, parent unlock)
-                    showChooser(lastServerId)
-                } else {
-                    setupNavigationManager.navigateTo(SetupDestination.ServerList)
+                // Strictly private speculative decode for an unprotected single-profile adult TV while
+                // GET /Users/Me is in flight. Never exposed to any StateFlow/ViewModel/Coil/log until
+                // live verification confirms the same adult profile, and cancelled/discarded otherwise.
+                val speculativeCancelled = AtomicBoolean(false)
+                val speculativeLocalPrepared = AtomicBoolean(false)
+                val speculative: Deferred<SavedHome.Saved?>? =
+                    if (current == null && PerfFeatures.home && !PerfFeatures.benchmark && lastServerId != null && lastUserId != null) {
+                        viewModelScope.async(WholphinDispatchers.IO) {
+                            try {
+                                val candidate =
+                                    serverRepository.serverDao
+                                        .getServer(lastServerId)
+                                        ?.users
+                                        ?.takeIf { it.size == 1 }
+                                        ?.singleOrNull { it.id == lastUserId }
+                                        ?.takeIf { it.policyState == PolicyState.ADULT && it.maxParentalRating == null && !it.isProtected }
+                                        ?: return@async null
+                                if (serverRepository.isDeviceProtected() || speculativeCancelled.get()) return@async null
+                                speculativeLocalPrepared.set(true)
+                                HomeSettingsService.prepareSpeculativeLocal(
+                                    scope = viewModelScope,
+                                    context = context,
+                                    serverId = candidate.serverId,
+                                    userId = candidate.id,
+                                    profileRowId = candidate.rowId,
+                                )
+                                if (speculativeCancelled.get()) {
+                                    HomeSettingsService.clearSpeculativeLocal()
+                                    return@async null
+                                }
+                                savedHome.decodeSpeculative(candidate)
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                var handedOff = false
+                var keepSpeculativeLocal = false
+                try {
+                    val restored = kidSessionGate.restoreGated(lastServerId, lastUserId)
+                    if (restored != null) {
+                        PerfTrace.stage("auto_restore_verified", trace)
+                        if (current == null) {
+                            @OptIn(ExperimentalCoroutinesApi::class)
+                            val readySpeculative =
+                                speculative?.takeUnless { it.isCompleted && runCatching { it.getCompleted() }.getOrNull() == null }
+                            val verifiedAdult =
+                                (readySpeculative != null || speculativeLocalPrepared.get()) &&
+                                    !isKidOrUnknown(restored.user) &&
+                                    SavedHome.permitsSnapshot(serverRepository.currentUserDto?.policy)
+                            if (verifiedAdult) keepSpeculativeLocal = true
+                            if (readySpeculative != null && verifiedAdult) {
+                                handedOff = true
+                                savedHome.prepare(viewModelScope, serverRepository, restored.user, readySpeculative)
+                            } else {
+                                speculative?.cancel()
+                                savedHome.prepare(viewModelScope, serverRepository, restored.user)
+                            }
+                        }
+                        setupNavigationManager.navigateTo(SetupDestination.AppContent(restored))
+                    } else if (lastServerId != null && lastUserId != null) {
+                        // Protected, gated or missing: the chooser decides (PIN, parent unlock)
+                        showChooser(lastServerId)
+                    } else {
+                        setupNavigationManager.navigateTo(SetupDestination.ServerList)
+                    }
+                } finally {
+                    if (!handedOff) speculative?.cancel()
+                    if (!keepSpeculativeLocal) {
+                        speculativeCancelled.set(true)
+                        HomeSettingsService.clearSpeculativeLocal()
+                    }
                 }
             } else {
                 showChooser(serverId)
@@ -945,6 +1090,9 @@ class MainActivityViewModel
                     }
                 }
             }
+        }
+        companion object {
+            private const val UPGRADE_CHECK_DELAY_MS = 2_500L
         }
     }
 

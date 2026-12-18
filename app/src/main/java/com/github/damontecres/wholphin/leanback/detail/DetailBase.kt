@@ -105,6 +105,12 @@ abstract class DetailPageFragment : DestinationFragment() {
     private var active = false
     private val pagerWatches = HashMap<String, Pair<List<*>, Job>>()
 
+    /**
+     * Whether this page already has content ready to bind synchronously in [onViewCreated], skipping an eager
+     * throwaway [LoadingPageView] allocation and immediate removal.
+     */
+    protected open fun hasInitialContent(): Boolean = false
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -118,7 +124,7 @@ abstract class DetailPageFragment : DestinationFragment() {
         content = null
         loadingView = null
         errorView = null
-        showLoading()
+        if (!hasInitialContent()) showLoading()
         return root
     }
 

@@ -68,15 +68,18 @@ class LatestNextUpSchedulerServiceTest {
         }
 
     @Test
-    fun cancels_latestNextUp_work_when_user_null() =
+    fun ignores_initial_null_and_cancels_latestNextUp_work_when_session_ends() =
         runTest(testDispatcher) {
             createService()
+            advanceUntilIdle()
             verify(exactly = 0) { workManagerProvider.get() }
 
+            currentUser.value = profile()
+            advanceUntilIdle()
             currentUser.value = null
             advanceUntilIdle()
 
-            verify { mockWorkManager.cancelUniqueWork(LatestNextUpWorker.WORK_NAME) }
+            verify(exactly = 1) { mockWorkManager.cancelUniqueWork(LatestNextUpWorker.WORK_NAME) }
             verify(exactly = 0) { mockWorkManager.cancelUniqueWork(SuggestionsWorker.WORK_NAME) }
         }
 
@@ -114,7 +117,7 @@ class LatestNextUpSchedulerServiceTest {
             verify(exactly = 1) { mockWorkManager.enqueueUniquePeriodicWork(any(), any(), any()) }
             currentUser.value = null
             advanceUntilIdle()
-            verify(exactly = 2) { mockWorkManager.cancelUniqueWork(LatestNextUpWorker.WORK_NAME) }
+            verify(exactly = 1) { mockWorkManager.cancelUniqueWork(LatestNextUpWorker.WORK_NAME) }
         }
 
     @Test

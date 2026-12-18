@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -135,6 +136,7 @@ class CardGridView(
     private var sortNameAt: (Int) -> String? = { null }
     private var initialized = false
     private var configured = false
+    private var footerFixedWidthPx = 0
 
     init {
         clipChildren = false
@@ -143,6 +145,8 @@ class CardGridView(
         gridBox.clipChildren = false
         gridBox.addView(grid, LayoutParams(MATCH, MATCH))
         footer.setBackgroundColor(0x80000000.toInt())
+        footer.gravity = Gravity.CENTER_HORIZONTAL
+        footer.maxLines = 1
         val pad = context.dp(4)
         footer.setPadding(pad, pad, pad, pad)
         gridBox.addView(footer, LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
@@ -260,7 +264,7 @@ class CardGridView(
             adapter = typed
             grid.adapter = typed
         }
-        typed.cellWidthPx = grid.cellWidthFor(grid.width)
+        if (grid.width > 0) typed.cellWidthPx = grid.cellWidthFor(grid.width)
         if (initialized && samePresenter && typed === existing && replaceChanged(typed, items, retainPrefix, rebindTop, extending)) {
             // Kept the unchanged cards and notified the adapter of the rest.
         } else if (!initialized && items.isNotEmpty()) {
@@ -353,15 +357,34 @@ class CardGridView(
                 rebindTop && focusedIndex == 0 && pendingTarget < 0 && !grid.isLayoutRequested && !grid.isComputingLayout &&
                     !refreshWhenSettled && grid.firstVisiblePosition() == 0 &&
                     grid.findViewHolderForAdapterPosition(0)?.itemView?.isAttachedToWindow == true
-            return adapter.replaceAfterPrefix(items, focusedIndex, rebindTop = atTop)
+            return adapter.replaceAfterPrefix(items, focusedIndex, rebindTop = atTop, grid = grid.takeIf { atTop })
         }
         if (items.size != old.size) return replaceFromToolbar()
         val changed = ArrayList<Int>()
+        var sameIds = true
         for (i in items.indices) {
-            if (items[i] !== old[i]) {
-                changed.add(i)
-                if (changed.size > MAX_CHANGED) return replaceFromToolbar()
+            val nextItem = items[i]
+            val oldItem = old[i]
+            if (nextItem !== oldItem) {
+                if (nextItem?.gridId != oldItem?.gridId) sameIds = false
+                if (changed.size <= MAX_CHANGED) {
+                    changed.add(i)
+                } else if (!sameIds) {
+                    return replaceFromToolbar()
+                }
             }
+        }
+        if (changed.size > MAX_CHANGED) {
+            if (!sameIds) return replaceFromToolbar()
+            // Status/marks-only update where every position kept the same gridId: never notifyDataSetChanged()
+            adapter.replaceItems(items)
+            pendingChanged.clear()
+            if (grid.isComputingLayout) {
+                grid.post { if (this.adapter === adapter) adapter.rebindAttached(grid) }
+            } else {
+                adapter.rebindAttached(grid)
+            }
+            return true
         }
         adapter.replaceItems(items)
         pendingChanged.addAll(changed)
@@ -430,6 +453,11 @@ class CardGridView(
         footer.applySpec(roleSpec(TextRole.BODY_LARGE))
         footer.setPadding(context.dp(4), footer.paddingTop + context.dp(4), context.dp(4), footer.paddingBottom + context.dp(4))
         footer.setTextColor(palette.onBackground)
+        val measuredFooterWidth =
+            ceil(footer.paint.measureText("9999 / 9999")).toInt() + footer.paddingLeft + footer.paddingRight + context.dp(2)
+        footerFixedWidthPx = measuredFooterWidth
+        if (footer.minWidth != measuredFooterWidth) footer.minWidth = measuredFooterWidth
+        updateFooterWidth()
         empty.applySpec(roleSpec(TextRole.TITLE_LARGE))
         empty.setTextColor(palette.onSurface)
         if (config.showLetterButtons) alphabet.setup(context.getString(R.string.jump_letters))
@@ -466,7 +494,17 @@ class CardGridView(
         onPosition?.invoke(config.columns, index)
     }
 
+    private fun updateFooterWidth() {
+        val targetWidth = if (itemsSize < 10_000 && footerFixedWidthPx > 0) footerFixedWidthPx else WRAP
+        val lp = footer.layoutParams
+        if (lp != null && lp.width != targetWidth) {
+            lp.width = targetWidth
+            footer.layoutParams = lp
+        }
+    }
+
     private fun updateFooterAndLetter() {
+        updateFooterWidth()
         val label = "${(focusedIndex + 1).takeIf { it > 0 } ?: "?"} / $itemsSize"
         if (footer.text != label) footer.text = label
         if (!config.showLetterButtons) return

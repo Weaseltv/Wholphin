@@ -3,7 +3,7 @@ package com.github.damontecres.wholphin.ui.components
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.preferences.UserPreferences
-import com.github.damontecres.wholphin.ui.SlimItemFields
+import com.github.damontecres.wholphin.ui.HomeItemFields
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
 import com.github.damontecres.wholphin.util.GetNextUpRequestHandler
@@ -26,8 +26,9 @@ fun recommendedMovieRows(parentId: UUID): List<RecommendedRow<*>> =
             request =
                 GetResumeItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.MOVIE),
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     enableTotalRecordCount = false,
                 ),
@@ -38,9 +39,10 @@ fun recommendedMovieRows(parentId: UUID): List<RecommendedRow<*>> =
             request =
                 GetItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.MOVIE),
                     recursive = true,
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     sortBy =
                         listOf(
@@ -62,9 +64,10 @@ fun recommendedMovieRows(parentId: UUID): List<RecommendedRow<*>> =
             request =
                 GetItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.MOVIE),
                     recursive = true,
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     sortBy = listOf(ItemSortBy.DATE_CREATED),
                     sortOrder = listOf(SortOrder.DESCENDING),
@@ -77,9 +80,10 @@ fun recommendedMovieRows(parentId: UUID): List<RecommendedRow<*>> =
             request =
                 GetItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.MOVIE),
                     recursive = true,
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     isPlayed = false,
                     sortBy = listOf(ItemSortBy.COMMUNITY_RATING),
@@ -101,8 +105,9 @@ fun recommendedTvShowRows(
             request =
                 GetResumeItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.EPISODE),
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     enableTotalRecordCount = false,
                 ),
@@ -112,7 +117,7 @@ fun recommendedTvShowRows(
             handler = GetNextUpRequestHandler,
             request =
                 GetNextUpRequest(
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     imageTypeLimit = 1,
                     parentId = parentId,
                     enableResumable = false,
@@ -126,9 +131,10 @@ fun recommendedTvShowRows(
             request =
                 GetItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.EPISODE),
                     recursive = true,
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     sortBy =
                         listOf(
@@ -153,9 +159,10 @@ fun recommendedTvShowRows(
             request =
                 GetItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.EPISODE),
                     recursive = true,
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     sortBy = listOf(ItemSortBy.DATE_CREATED),
                     sortOrder = listOf(SortOrder.DESCENDING),
@@ -168,9 +175,10 @@ fun recommendedTvShowRows(
             request =
                 GetItemsRequest(
                     parentId = parentId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     includeItemTypes = listOf(BaseItemKind.SERIES),
                     recursive = true,
+                    imageTypeLimit = 1,
                     enableUserData = true,
                     isPlayed = false,
                     sortBy = listOf(ItemSortBy.COMMUNITY_RATING),

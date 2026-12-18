@@ -21,7 +21,7 @@ class RequestActivityTest {
         live: RequestProgressRecord? = null,
     ): ActivityRow {
         val request = MediaRequest(id = id, status = 2, type = "movie", createdAt = createdAt)
-        return activityRow(RequestStatusItem(request, RequestStage(kind, "Checking")), live, false, clock) { error("Unexpected air time") }
+        return activityRow(RequestStatusItem(request, RequestStage(kind, "Checking")), live, false, clock, formatTime = { error("Unexpected air time") })
     }
 
     @Test
@@ -69,5 +69,28 @@ class RequestActivityTest {
         assertEquals(instant, ready.requestedAt)
         val rows = listOf(ready, row(1, "2026-01-01T10:00:00Z"))
         assertEquals(listOf(1, 2), orderedActivityRows(rows).map { it.row.request.id })
+    }
+
+    @Test
+    fun computeActivityRowsUsesPreParsedTimestampsAndMatchesOrderedActivityRows() {
+        val items =
+            listOf(
+                RequestStatusItem(
+                    MediaRequest(id = 1, status = 2, type = "movie", createdAt = "2026-12-14T20:00:00Z"),
+                    RequestStage(RequestStageKind.READY, "Ready to watch"),
+                ),
+                RequestStatusItem(
+                    MediaRequest(id = 2, status = 2, type = "movie", createdAt = null),
+                    RequestStage(RequestStageKind.DOWNLOADING, "Downloading"),
+                ),
+                RequestStatusItem(
+                    MediaRequest(id = 3, status = 2, type = "movie", createdAt = "2026-12-15T20:00:00Z"),
+                    RequestStage(RequestStageKind.READY, "Ready to watch"),
+                ),
+            )
+        val batch = computeActivityRows(items, null, clock, { error("Unexpected air time") })
+        assertEquals(listOf(2, 3, 1), batch.map { it.row.request.id })
+        assertEquals(items[2].requestedAt, batch[1].requestedAt)
+        assertEquals(items[0].requestedAt, batch[2].requestedAt)
     }
 }

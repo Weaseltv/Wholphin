@@ -72,13 +72,17 @@ open class FittedTitleView(
         text: CharSequence,
         width: Int,
     ): Float {
+        val start = baseSizeSp.toInt().coerceAtLeast(MIN_SP)
+        if (start <= MIN_SP) return MIN_SP.toFloat()
         val metrics = resources.displayMetrics
         val probe = TextPaint(paint)
-        val start = baseSizeSp.toInt().coerceAtLeast(MIN_SP)
-        for (sp in start downTo MIN_SP) {
+        val words = text.split(' ', '\n')
+
+        fun fits(sp: Int): Boolean {
             probe.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp.toFloat(), metrics)
-            val longestWord = text.split(' ', '\n').maxOfOrNull { Layout.getDesiredWidth(it, probe) } ?: 0f
-            if (longestWord > width) continue
+            for (word in words) {
+                if (Layout.getDesiredWidth(word, probe) > width) return false
+            }
             val layout =
                 if (Build.VERSION.SDK_INT >= 23) {
                     StaticLayout.Builder
@@ -89,9 +93,23 @@ open class FittedTitleView(
                     @Suppress("DEPRECATION")
                     StaticLayout(text, probe, width, Layout.Alignment.ALIGN_NORMAL, 1f, 0f, includeFontPadding)
                 }
-            if (layout.lineCount <= maxLines) return sp.toFloat()
+            return layout.lineCount <= maxLines
         }
-        return MIN_SP.toFloat()
+
+        if (fits(start)) return start.toFloat()
+        var low = MIN_SP
+        var high = start - 1
+        var best = MIN_SP
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (fits(mid)) {
+                best = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best.toFloat()
     }
 
     companion object {

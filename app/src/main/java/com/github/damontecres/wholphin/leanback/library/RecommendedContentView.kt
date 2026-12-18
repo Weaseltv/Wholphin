@@ -40,6 +40,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.StudioCardView
 import com.github.damontecres.wholphin.leanback.widget.card.ViewMoreSpec
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
+import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
@@ -237,7 +238,7 @@ class RecommendedContentView(
         if (fast || !firstTime) rowsView?.resumeFocus()
     }
 
-    internal fun canReuseFromMenu(): Boolean = fast && rowsView != null && lastState?.let(viewModel::canReuseFromMenu) == true
+    override fun canReuseFromMenu(): Boolean = fast && rowsView != null && lastState?.let(viewModel::canReuseFromMenu) == true
 
     internal fun pauseOffStack() = viewModel.pauseOffStack()
 
@@ -345,7 +346,6 @@ class RecommendedContentView(
             headerFit.addView(header, ViewGroup.LayoutParams(MATCH, WRAP))
             HeaderDimens.apply(header, headerBox)
             addView(headerFit, LayoutParams(MATCH, WRAP))
-            if (neon) headerFit.alpha = 0f
             list.clipChildren = false
             list.clipToPadding = false
             list.itemAnimator = null
@@ -600,17 +600,60 @@ class RecommendedContentView(
             )
         }
 
-        /** WeaselTV: keep the focused row and the next row's heading below the header */
-        private fun updateHeaderBudget() {
-            if (!neon) return
+        /**
+         * Initial Neon row height estimate directly from [ApprovedHomeLayout] / [HomeRowViewOptions]
+         * so [headerFit] lays out at full opacity on the very first measure pass without a second pass.
+         */
+        private fun estimatedRowMetrics(): Pair<Int, Int> {
+            val options = firstRow?.let(::optionsFor) ?: ApprovedHomeLayout.apply(HomeRowViewOptions())
+            val titleSize = options.titleSizeSp.toFloat()
+            val titleLineDp = titleSize * 1.2f
+            val kickerLineDp = if (splitTitles) titleSize * 0.5f * 1.2f else 0f
+            val ruleDp = options.titleDividerGapDp + options.dividerThicknessDp
+            val titleHeightPx = context.dp(titleLineDp + kickerLineDp + ruleDp)
+            val cardHeightPx = context.dp(options.heightDp)
+            val baseVerticalPx = context.dp(options.verticalPaddingDp + (options.extraVerticalPaddingDp ?: 0))
+            val clearancePx = focusClearancePx(context, options.cardAppearance, cardHeightPx)
+            val stripVerticalPx = max(baseVerticalPx, clearancePx) * 2
+            val rowHeightPx = titleHeightPx + context.dp(options.dividerGapDp) + cardHeightPx + stripVerticalPx + context.dp(options.rowGapDp)
+            return rowHeightPx to titleHeightPx
+        }
+
+        private fun computeHeaderBudget(totalHeight: Int): Int? {
+            if (!neon || totalHeight <= 0) return null
             val focusedIndex = position.row.coerceAtLeast(0)
-            val rowHeight = rowHeights[focusedIndex] ?: return
+            val measuredRowHeight = rowHeights[focusedIndex]
+            val measuredTitleHeight = titleHeights[focusedIndex]
+            val (estRowHeight, estTitleHeight) =
+                if (measuredRowHeight == null || measuredTitleHeight == null) {
+                    estimatedRowMetrics()
+                } else {
+                    measuredRowHeight to measuredTitleHeight
+                }
+            val rowHeight = measuredRowHeight ?: estRowHeight
+            val titleHeight = measuredTitleHeight ?: estTitleHeight
             val nextIndex = ((focusedIndex + 1) until rows.size).firstOrNull { hasContent(rows[it]) }
-            val nextTitle = nextIndex?.let { titleHeights[it] ?: titleHeights[focusedIndex] } ?: 0
-            val budget = max(height - (rowHeight + nextTitle) - context.dp(16), context.dp(1))
+            val nextTitle = nextIndex?.let { titleHeights[it] ?: titleHeight } ?: 0
+            return max(totalHeight - (rowHeight + nextTitle) - context.dp(16), context.dp(1))
+        }
+
+        /** WeaselTV: keep the focused row and the next row's heading below the header */
+        private fun updateHeaderBudget(totalHeight: Int = height) {
+            val budget = computeHeaderBudget(totalHeight) ?: return
             headerFit.fillHeight = true
             if (headerFit.maxHeightPx != budget) headerFit.maxHeightPx = budget
             if (headerFit.alpha < 1f) headerFit.alpha = 1f
+        }
+
+        override fun onMeasure(
+            widthMeasureSpec: Int,
+            heightMeasureSpec: Int,
+        ) {
+            if (neon) {
+                val specHeight = MeasureSpec.getSize(heightMeasureSpec)
+                if (specHeight > 0) updateHeaderBudget(specHeight)
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
 
         override fun onSizeChanged(
@@ -620,7 +663,9 @@ class RecommendedContentView(
             oldh: Int,
         ) {
             super.onSizeChanged(w, h, oldw, oldh)
-            post { updateHeaderBudget() }
+            if (neon && h > 0 && computeHeaderBudget(h) != headerFit.maxHeightPx) {
+                post { updateHeaderBudget() }
+            }
         }
 
         private fun rowAccentFor(item: BaseItem?): Int {
@@ -650,7 +695,18 @@ class RecommendedContentView(
                                 _,
                                 item,
                                 ->
-                                if (viewModel.currentSession) viewModel.navigationManager.navigateTo(item.destination())
+                                if (viewModel.currentSession) {
+                                    val destination = item.destination()
+                                    val epoch =
+                                        ((viewModel.serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long) ?: -1L
+                                    val userId = viewModel.serverRepository.currentUser?.id
+                                    when (destination) {
+                                        is Destination.MediaItem -> destination.stampOpening(epoch, userId)
+                                        is Destination.SeriesOverview -> destination.stampOpening(epoch, userId)
+                                        else -> Unit
+                                    }
+                                    viewModel.navigationManager.navigateTo(destination)
+                                }
                             },
                             onLongClick = { index, item ->
                                 if (!viewModel.currentSession) return@CardCallbacks
@@ -815,10 +871,24 @@ class RecommendedContentView(
                 view.layoutParams = RecyclerView.LayoutParams(MATCH, if (viewType == TYPE_EMPTY) 0 else WRAP)
                 val holder = RowHolder(view)
                 if (fast && view is CardRowView) {
-                    // A nested strip can lay out after the parent's first pre-draw. A warm
-                    // snapshot has no later emission to retry the handoff in that case.
+                    // A nested strip can lay out after the parent's first pre-draw. Focus the card directly
+                    // instead of bouncing through takeFirstFocus() -> doOnPreDraw for another frame.
                     view.strip.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        if (holder.bindingAdapterPosition == position.row) takeFirstFocus()
+                        val rowIndex = holder.bindingAdapterPosition
+                        if (rowIndex != RecyclerView.NO_POSITION && rowIndex == position.row) {
+                            if (!entryCancelled && !firstFocused && isShown && fragment.isTopScreen &&
+                                viewModel.currentSession && hasContent(rows.getOrNull(rowIndex))
+                            ) {
+                                if (!page.permitsEntry(this@RecommendedContentView)) {
+                                    entryCancelled = true
+                                } else if (focusCard(rowIndex)) {
+                                    cancelFocus()
+                                    firstFocused = true
+                                } else if (pendingFocus == null) {
+                                    takeFirstFocus()
+                                }
+                            }
+                        }
                     }
                 }
                 view.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
@@ -829,7 +899,7 @@ class RecommendedContentView(
                     val titleH = (v as? CardRowView)?.titleView?.height ?: (v as? PendingPosterRowView)?.titleView?.height
                     var changed = rowHeights.put(index, h) != h
                     if (titleH != null) changed = (titleHeights.put(index, titleH) != titleH) || changed
-                    if (changed) post { updateHeaderBudget() }
+                    if (changed && computeHeaderBudget(height) != headerFit.maxHeightPx) post { updateHeaderBudget() }
                 }
                 if (view is PlaceholderRowView) {
                     view.setOnFocusChangeListener { _, focused -> if (focused) onCardFocused(holder.bindingAdapterPosition, 0) }

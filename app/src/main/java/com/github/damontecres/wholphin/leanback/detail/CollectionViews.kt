@@ -1,8 +1,10 @@
 package com.github.damontecres.wholphin.leanback.detail
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.drawable.BitmapDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -11,7 +13,12 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
-import coil3.load
+import androidx.core.graphics.drawable.toBitmap
+import coil3.asDrawable
+import coil3.imageLoader
+import coil3.request.Disposable
+import coil3.request.ImageRequest
+import coil3.request.target
 import coil3.svg.SvgDecoder
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.filter.DefaultFilterOptions
@@ -56,6 +63,7 @@ import com.github.damontecres.wholphin.ui.detail.collection.CollectionState
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import org.jellyfin.sdk.model.api.BaseItemKind
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /*
  * The collection page's pieces as Views: CollectionDetailsHeader.kt, CollectionButtons.kt (with TypeFilterButton and
@@ -90,6 +98,9 @@ internal fun providerWordmark(name: String?): String? =
 /**
  * `StreamingProviderWordmark`: the service's bundled wordmark, fitted, tinted like its Home row (its own colour for
  * some, white for the rest, untouched for Peacock). Hidden for a service without one.
+ *
+ * Decoded bitmaps are cached in memory by asset filename so revisiting a service renders synchronously on Frame 1
+ * without re-parsing the SVG or dispatching an async Coil request.
  */
 class StreamingWordmarkView(
     context: Context,
@@ -100,6 +111,13 @@ class StreamingWordmarkView(
 
     /** The wordmark file and tint last loaded */
     private var bound: Pair<String, Int>? = null
+    private var loadDisposable: Disposable? = null
+
+    override fun onDetachedFromWindow() {
+        loadDisposable?.dispose()
+        loadDisposable = null
+        super.onDetachedFromWindow()
+    }
 
     fun bind(
         name: String?,
@@ -107,7 +125,10 @@ class StreamingWordmarkView(
     ) {
         val wordmark = providerWordmark(name)
         if (wordmark == null) {
+            loadDisposable?.dispose()
+            loadDisposable = null
             bound = null
+            setImageDrawable(null)
             visibility = View.GONE
             return
         }
@@ -132,9 +153,43 @@ class StreamingWordmarkView(
                     PorterDuffColorFilter(0xFFFFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
                 }
             }
-        load("file:///android_asset/provider-wordmarks/$wordmark") {
-            if (wordmark.endsWith(".svg")) decoderFactory(SvgDecoder.Factory())
+        loadDisposable?.dispose()
+        loadDisposable = null
+        wordmarkCache[wordmark]?.let { cached ->
+            setImageBitmap(cached)
+            return
         }
+        val request =
+            ImageRequest
+                .Builder(context)
+                .data("file:///android_asset/provider-wordmarks/$wordmark")
+                .size(context.dp(420), context.dp(110))
+                .apply {
+                    if (wordmark.endsWith(".svg")) decoderFactory(SVG_DECODER_FACTORY)
+                }.target(
+                    onSuccess = { image ->
+                        val drawable = image.asDrawable(resources)
+                        val bitmap =
+                            (drawable as? BitmapDrawable)?.bitmap
+                                ?: if (drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
+                                    runCatching { drawable.toBitmap(config = Bitmap.Config.ARGB_8888) }.getOrNull()
+                                } else {
+                                    null
+                                }
+                        if (bitmap != null) {
+                            wordmarkCache.putIfAbsent(wordmark, bitmap)
+                            if (bound?.first == wordmark) setImageBitmap(bitmap)
+                        } else if (bound?.first == wordmark) {
+                            setImageDrawable(drawable)
+                        }
+                    },
+                ).build()
+        loadDisposable = context.imageLoader.enqueue(request)
+    }
+
+    companion object {
+        private val SVG_DECODER_FACTORY = SvgDecoder.Factory()
+        private val wordmarkCache = ConcurrentHashMap<String, Bitmap>()
     }
 }
 
@@ -387,26 +442,11 @@ internal class CollectionButtonsView(
                     state?.let { actions.onFilterChange(it.itemFilter.copy(includeItemTypes = option.types)) }
                 }
         }
-    private val quickLists = StreamingQuickList.entries.map { q -> QuickListButtonHolder(context, q) { actions.onQuickListChange(q) } }
-    private val favoriteButton =
-        DetailButtons.fa(context, R.string.add_favorite, R.string.fa_heart, allCaps = true) {
-            actions.favoriteOnClick()
-        }
-    private val deleteButton =
-        DetailButtons.delete(context, title = {
-            state?.collection?.title ?: ""
-        }, allCaps = true) { actions.onConfirmDelete() }
-    private val viewOptionsButton =
-        DetailButtons.fa(context, R.string.view_options, R.string.fa_sliders, allCaps = true) {
-            actions.onClickViewOptions()
-        }
-    private val moreButton =
-        DetailButtons.fa(
-            context,
-            R.string.more,
-            R.string.fa_ellipsis_vertical,
-            allCaps = true,
-        ) { actions.moreOnClick() }
+    private var quickLists: List<QuickListButtonHolder>? = null
+    private var favoriteButton: ExpandableButton? = null
+    private var deleteButton: ExpandableButton? = null
+    private var viewOptionsButton: ExpandableButton? = null
+    private var moreButton: ExpandableButton? = null
     private val randomButton =
         DetailButtons.fa(context, R.string.sort_by_random, R.string.fa_dice, collapsed = true) {
             actions.onClickRandom()
@@ -425,8 +465,6 @@ internal class CollectionButtonsView(
         typeButtons.forEach { (_, b) -> typeRow.addView(b) }
         typeRow.setPadding(0, context.dp(8), 0, context.dp(16))
         addView(typeRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        quickLists.forEach { leftGroup.addView(it.button) }
-        listOf(favoriteButton, deleteButton, viewOptionsButton, moreButton).forEach(leftGroup::addView)
         listOf(randomButton, sortButton.button, filterButton.button).forEach(rightGroup::addView)
         actionRow.addView(leftGroup, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         actionRow.addView(rightGroup, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
@@ -434,6 +472,42 @@ internal class CollectionButtonsView(
         addView(actionRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         firstFocus = typeButtons.first().second
         reportDetailActionHeight()
+    }
+
+    private fun ensureQuickLists(): List<QuickListButtonHolder> =
+        quickLists ?: StreamingQuickList.entries
+            .map { q -> QuickListButtonHolder(context, q) { actions.onQuickListChange(q) } }
+            .also { holders ->
+                quickLists = holders
+                holders.forEachIndexed { i, holder -> leftGroup.addView(holder.button, i) }
+            }
+
+    private fun ensureLocalButtons() {
+        if (favoriteButton != null) return
+        val fav =
+            DetailButtons.fa(context, R.string.add_favorite, R.string.fa_heart, allCaps = true) {
+                actions.favoriteOnClick()
+            }
+        val del =
+            DetailButtons.delete(context, title = {
+                state?.collection?.title ?: ""
+            }, allCaps = true) { actions.onConfirmDelete() }
+        val viewOpts =
+            DetailButtons.fa(context, R.string.view_options, R.string.fa_sliders, allCaps = true) {
+                actions.onClickViewOptions()
+            }
+        val more =
+            DetailButtons.fa(
+                context,
+                R.string.more,
+                R.string.fa_ellipsis_vertical,
+                allCaps = true,
+            ) { actions.moreOnClick() }
+        favoriteButton = fav
+        deleteButton = del
+        viewOptionsButton = viewOpts
+        moreButton = more
+        listOf(fav, del, viewOpts, more).forEach(leftGroup::addView)
     }
 
     private fun buttonRow(context: Context): LinearLayout =
@@ -448,6 +522,7 @@ internal class CollectionButtonsView(
 
     /** What the buttons were last bound with: an unchanged one isn't set (and laid out) again */
     private var boundAccent: Int? = null
+    private var quickListsStyledAccent: Int? = null
     private var boundFavorite: Boolean? = null
     private var boundSort: SortAndDirection? = null
     private var boundFilter: GetItemsFilter? = null
@@ -466,30 +541,47 @@ internal class CollectionButtonsView(
             boundAccent = accent
             provideNeonAccent(accent)
         }
-        val ranked = state.justWatch != null
-        quickLists.forEachIndexed { index, holder ->
-            // Only services the server keeps JustWatch lists for; any others stay on their newest-first grid
-            val show = state.isStreaming && ranked
-            holder.button.visibility = if (show) View.VISIBLE else View.GONE
-            val list = StreamingQuickList.entries[index]
-            holder.bind(selected = state.quickList == list, loading = state.quickListLoading == list, restyle = restyle)
+        val showQuickLists = state.isStreaming && state.justWatch != null
+        if (showQuickLists) {
+            val holders = ensureQuickLists()
+            val restyleQuick = restyle || quickListsStyledAccent != accent
+            quickListsStyledAccent = accent
+            holders.forEachIndexed { index, holder ->
+                holder.button.visibility = View.VISIBLE
+                val list = StreamingQuickList.entries[index]
+                holder.bind(selected = state.quickList == list, loading = state.quickListLoading == list, restyle = restyleQuick)
+            }
+        } else {
+            quickLists?.forEach { it.button.visibility = View.GONE }
         }
         val local = !state.isStreaming
-        val favorite = state.collection?.favorite == true
-        if (favorite != boundFavorite) {
-            boundFavorite = favorite
-            DetailButtons.updateFa(
-                favoriteButton,
-                context.getString(if (favorite) R.string.remove_favorite else R.string.add_favorite),
-                R.string.fa_heart,
-                if (favorite) FAVORITE_RED else null,
-            )
+        if (local) {
+            ensureLocalButtons()
+            val fav = favoriteButton!!
+            val del = deleteButton!!
+            val viewOpts = viewOptionsButton!!
+            val more = moreButton!!
+            val favorite = state.collection?.favorite == true
+            if (favorite != boundFavorite) {
+                boundFavorite = favorite
+                DetailButtons.updateFa(
+                    fav,
+                    context.getString(if (favorite) R.string.remove_favorite else R.string.add_favorite),
+                    R.string.fa_heart,
+                    if (favorite) FAVORITE_RED else null,
+                )
+            }
+            fav.visibility = View.VISIBLE
+            if (!canDelete && del.hasFocus()) fav.requestFocus()
+            del.visibility = if (canDelete) View.VISIBLE else View.GONE
+            viewOpts.visibility = View.VISIBLE
+            more.visibility = View.VISIBLE
+        } else {
+            favoriteButton?.visibility = View.GONE
+            deleteButton?.visibility = View.GONE
+            viewOptionsButton?.visibility = View.GONE
+            moreButton?.visibility = View.GONE
         }
-        favoriteButton.visibility = if (local) View.VISIBLE else View.GONE
-        if (!(local && canDelete) && deleteButton.hasFocus()) favoriteButton.requestFocus()
-        deleteButton.visibility = if (local && canDelete) View.VISIBLE else View.GONE
-        viewOptionsButton.visibility = if (local) View.VISIBLE else View.GONE
-        moreButton.visibility = if (local) View.VISIBLE else View.GONE
         if (state.sortAndDirection != boundSort) {
             boundSort = state.sortAndDirection
             sortButton.bind(state.sortAndDirection)
@@ -521,6 +613,11 @@ internal open class RestoringFocusColumn(
 
     val restoreTarget: View?
         get() = lastFocused?.takeIf { it.isShown && it.isFocusable && isInside(it) } ?: firstFocus?.takeIf { it.isShown }
+
+    /** Forget the last focused button (e.g. when a pop-retained page reopens cleanly from Home). */
+    fun resetFocusMemory() {
+        lastFocused = null
+    }
 
     private fun isInside(view: View): Boolean {
         var v: View? = view

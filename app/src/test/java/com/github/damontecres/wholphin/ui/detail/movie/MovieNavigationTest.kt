@@ -5,6 +5,7 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.TrackChoiceFreshness
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
 import com.github.damontecres.wholphin.data.model.JellyfinUser
@@ -42,8 +43,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
+import org.jellyfin.sdk.api.operations.ItemsApi
 import org.jellyfin.sdk.api.operations.LibraryApi
 import org.jellyfin.sdk.api.operations.UserLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemDto
@@ -51,6 +54,7 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.UserPolicy
+import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.api.request.GetSimilarItemsRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -73,6 +77,7 @@ class MovieNavigationTest {
     private val epoch = MutableStateFlow(1L)
     private val server = mockk<ServerRepository>()
     private val api = mockk<ApiClient>()
+    private val itemsApi = mockk<ItemsApi>()
     private val userApi = mockk<UserLibraryApi>()
     private val library = mockk<LibraryApi>()
     private val preferences = mockk<UserPreferencesService>()
@@ -106,6 +111,7 @@ class MovieNavigationTest {
                 every { policy } returns adult
             }
         every { server.sessionEpoch } returns epoch
+        every { api.itemsApi } returns itemsApi
         every { api.userLibraryApi } returns userApi
         every { api.libraryApi } returns library
         coEvery { userApi.getItem(id) } coAnswers {
@@ -114,6 +120,8 @@ class MovieNavigationTest {
         }
         coEvery { library.getSimilarItems(any<GetSimilarItemsRequest>()) } returns successQueryResult()
         coEvery { preferences.getCurrent() } returns prefs
+        coEvery { playback.loadItemPlayback(id) } returns null
+        coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } returns null
         coEvery { playback.getSelectedTracks(id, any(), prefs) } returns null
         coEvery { extras.getExtras(id) } returns emptyList()
         coEvery { cast.getPeopleFor(any()) } returns emptyList()
@@ -183,7 +191,7 @@ class MovieNavigationTest {
             val extrasGate = CompletableDeferred<Unit>()
             val chosen = mockk<ChosenStreams>()
             beforeFetch = { itemGate.await() }
-            coEvery { playback.getSelectedTracks(id, any(), prefs) } coAnswers {
+            coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } coAnswers {
                 tracksGate.await()
                 chosen
             }
@@ -194,6 +202,7 @@ class MovieNavigationTest {
             val model = open()
             runCurrent()
             coVerify(exactly = 1) { preferences.getCurrent() }
+            coVerify(exactly = 1) { playback.loadItemPlayback(id) }
             itemGate.complete(Unit)
             runCurrent()
             assertNull(model.state.value.movie)
@@ -222,7 +231,8 @@ class MovieNavigationTest {
             model.onResume()
             advanceUntilIdle()
             coVerify(exactly = 2) { userApi.getItem(id) }
-            coVerify(exactly = 2) { playback.getSelectedTracks(id, any(), prefs) }
+            coVerify(exactly = 2) { playback.loadItemPlayback(id) }
+            coVerify(exactly = 2) { playback.resolveSelectedTracks(any(), any(), prefs) }
             coVerify(exactly = 1) { extras.getExtras(id) }
             HomeFreshness.changed()
             model.onResume()
@@ -319,7 +329,7 @@ class MovieNavigationTest {
     fun `a changed session while tracks load discards details and Play`() =
         runTest(dispatcher) {
             val wait = CompletableDeferred<Unit>()
-            coEvery { playback.getSelectedTracks(id, any(), prefs) } coAnswers {
+            coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } coAnswers {
                 wait.await()
                 null
             }
@@ -343,7 +353,7 @@ class MovieNavigationTest {
             assertTrue(model.state.value.loading is DataLoadingState.Error)
             model.play()
             advanceUntilIdle()
-            coVerify(exactly = 0) { playback.getSelectedTracks(any(), any(), any()) }
+            coVerify(exactly = 0) { playback.resolveSelectedTracks(any(), any(), any()) }
             verify(exactly = 0) { navigation.navigateTo(any()) }
         }
 
@@ -382,7 +392,7 @@ class MovieNavigationTest {
             val gate = visitThenHoldNextRead()
             val shown = checkNotNull(memory.get(MovieDetailsMemory.Key.of(owner, epoch.value, id, adult), HomeFreshness.mark())).movie
             val chosen = mockk<ChosenStreams>()
-            coEvery { playback.getSelectedTracks(id, any(), prefs) } returns chosen
+            coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } returns chosen
             movie = resumeAt(810_000_000L)
             val model = open()
             runCurrent()
@@ -392,7 +402,7 @@ class MovieNavigationTest {
             assertSame(chosen, remembered.chosenStreams)
             assertTrue("rows wait for the read", remembered.similar.isEmpty() && remembered.trailers.isEmpty())
             // The first visit's read, then the remembered page's own lookup
-            coVerify(exactly = 2) { playback.getSelectedTracks(id, shown, prefs) }
+            coVerify(exactly = 2) { playback.resolveSelectedTracks(shown, null, prefs) }
             model.play()
             runCurrent()
             verify(exactly = 0) { navigation.navigateTo(any()) }
@@ -659,5 +669,219 @@ class MovieNavigationTest {
                     ?.played == true,
             )
             assertEquals(id, offered.last()?.id)
+        }
+
+    @Test
+    fun `first open with adult openingCard previews synchronously while Play and Delete wait for live verification`() =
+        runTest(dispatcher) {
+            val offered = mutableListOf<BaseItem?>()
+            coEvery { media.collectCanDelete(any(), any()) } coAnswers { firstArg<Flow<BaseItem?>>().collect { offered += it } }
+            val card = BaseItem(movie.copy(name = "Preview Movie"))
+            val dest = Destination.MediaItem(card).stampOpening(epoch.value, owner.id)
+            every { navigation.backStack } returns mutableListOf(Destination.Home(), dest)
+            val gate = CompletableDeferred<Unit>()
+            beforeFetch = { gate.await() }
+            movie = resumeAt(600_000_000L).copy(name = "Preview Movie")
+
+            val model = open()
+            // Synchronous preview before any coroutine dispatcher ticks
+            assertSame(card, model.state.value.movie)
+            assertFalse(model.state.value.verified)
+            assertNull(model.state.value.chosenStreams)
+            runCurrent()
+            assertTrue(offered.isNotEmpty() && offered.all { it == null })
+            model.play()
+            runCurrent()
+            verify(exactly = 0) { navigation.navigateTo(any()) }
+
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(model.state.value.verified)
+            assertEquals(600_000_000L, model.state.value.movie?.data?.userData?.playbackPositionTicks)
+            assertEquals(id, offered.last()?.id)
+            verify(exactly = 1) { navigation.navigateTo(Destination.Playback(id, 60_000L)) }
+        }
+
+    @Test
+    fun `kid, unknown, or mismatched openingCard is never previewed`() =
+        runTest(dispatcher) {
+            assumeTrue(BuildConfig.KID_PROFILES_ENABLED)
+            val card = BaseItem(movie.copy(name = "Adult Movie"))
+            val gate = CompletableDeferred<Unit>()
+            beforeFetch = { gate.await() }
+
+            // Kid & unknown profiles never read openingCard
+            listOf(PolicyState.KID, PolicyState.UNKNOWN).forEach { policy ->
+                every { server.currentUser } returns owner.copy(policyState = policy)
+                val dest = Destination.MediaItem(card).stampOpening(epoch.value, owner.id)
+                every { navigation.backStack } returns mutableListOf(Destination.Home(), dest)
+                val model = open()
+                assertNull(model.state.value.movie)
+                assertTrue(model.state.value.loading is DataLoadingState.Pending)
+            }
+
+            // Adult with mismatched epoch or userId never reads openingCard
+            every { server.currentUser } returns owner
+            listOf(
+                Destination.MediaItem(card).stampOpening(epoch.value + 1, owner.id),
+                Destination.MediaItem(card).stampOpening(epoch.value, UUID.randomUUID()),
+            ).forEach { dest ->
+                every { navigation.backStack } returns mutableListOf(Destination.Home(), dest)
+                val model = open()
+                assertNull(model.state.value.movie)
+            }
+            gate.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun `lean return verification merges live userData and canDelete on ETag match without full getItem`() =
+        runTest(dispatcher) {
+            movie = movie.copy(etag = "etag-v1", canDelete = false, specialFeatureCount = 0)
+            open()
+            advanceUntilIdle()
+            coVerify(exactly = 1) { userApi.getItem(id) }
+            coVerify(exactly = 0) { extras.getExtras(id) }
+
+            val liveUserData =
+                UserItemDataDto(
+                    playbackPositionTicks = 420_000_000L,
+                    playCount = 1,
+                    isFavorite = true,
+                    played = false,
+                    key = "test",
+                    itemId = id,
+                )
+            coEvery { itemsApi.getItems(any<GetItemsRequest>()) } returns
+                successQueryResult(
+                    listOf(
+                        BaseItemDto(
+                            id = id,
+                            type = BaseItemKind.MOVIE,
+                            etag = "etag-v1",
+                            canDelete = true,
+                            userData = liveUserData,
+                        ),
+                    ),
+                )
+
+            val model = open()
+            advanceUntilIdle()
+            assertTrue(model.state.value.verified)
+            assertEquals(420_000_000L, model.state.value.movie?.data?.userData?.playbackPositionTicks)
+            assertEquals(true, model.state.value.movie?.data?.canDelete)
+            assertTrue(model.state.value.movie?.favorite == true)
+            // Lean check satisfied without a second full getItem
+            coVerify(exactly = 1) { userApi.getItem(id) }
+            coVerify(exactly = 1) { itemsApi.getItems(any<GetItemsRequest>()) }
+        }
+
+    @Test
+    fun `lean return verification falls back to full getItem on ETag mismatch`() =
+        runTest(dispatcher) {
+            movie = movie.copy(etag = "etag-v1", name = "Old Name")
+            open()
+            advanceUntilIdle()
+
+            movie = movie.copy(etag = "etag-v2", name = "Updated Name")
+            coEvery { itemsApi.getItems(any<GetItemsRequest>()) } returns
+                successQueryResult(
+                    listOf(
+                        BaseItemDto(id = id, type = BaseItemKind.MOVIE, etag = "etag-v2"),
+                    ),
+                )
+
+            val model = open()
+            advanceUntilIdle()
+            assertTrue(model.state.value.verified)
+            assertEquals("Updated Name", model.state.value.movie?.name)
+            coVerify(exactly = 2) { userApi.getItem(id) }
+        }
+
+    @Test
+    fun `lean return verification fails closed when item is removed or access revoked`() =
+        runTest(dispatcher) {
+            movie = movie.copy(etag = "etag-v1")
+            open()
+            advanceUntilIdle()
+
+            val gate = CompletableDeferred<Unit>()
+            coEvery { itemsApi.getItems(any<GetItemsRequest>()) } coAnswers {
+                gate.await()
+                successQueryResult(emptyList())
+            }
+
+            val model = open()
+            assertNotNull(model.state.value.movie)
+            assertFalse(model.state.value.verified)
+            model.play()
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertTrue(model.state.value.loading is DataLoadingState.Error)
+            verify(exactly = 0) { navigation.navigateTo(any()) }
+            assertNull(memory.get(MovieDetailsMemory.Key.of(owner, epoch.value, id, adult), HomeFreshness.mark()))
+        }
+
+    @Test
+    fun `re-entry serves cached chosenStreams synchronously and invalidates them when TrackChoiceFreshness moves`() =
+        runTest(dispatcher) {
+            val firstChosen = mockk<ChosenStreams>()
+            coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } returns firstChosen
+            val gate = visitThenHoldNextRead()
+
+            val model = open()
+            // Synchronous hit before dispatcher ticks
+            assertSame(firstChosen, model.state.value.chosenStreams)
+            assertFalse(model.state.value.verified)
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            // Bumping TrackChoiceFreshness clears cached chosenStreams synchronously on next open
+            TrackChoiceFreshness.changed()
+            val secondGate = CompletableDeferred<Unit>()
+            beforeFetch = { secondGate.await() }
+            val next = open()
+            assertNull(next.state.value.chosenStreams)
+            secondGate.complete(Unit)
+            advanceUntilIdle()
+            assertSame(firstChosen, next.state.value.chosenStreams)
+        }
+
+    @Test
+    fun `lean return with matching ETag and fresh cached chosenStreams reuses tracks without Room reload`() =
+        runTest(dispatcher) {
+            movie = movie.copy(etag = "etag-v1")
+            val firstChosen = mockk<ChosenStreams>()
+            coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } returns firstChosen
+            open()
+            advanceUntilIdle()
+            coVerify(exactly = 1) { playback.loadItemPlayback(id) }
+            coVerify(exactly = 1) { playback.resolveSelectedTracks(any(), any(), prefs) }
+
+            coEvery { itemsApi.getItems(any<GetItemsRequest>()) } returns
+                successQueryResult(
+                    listOf(
+                        BaseItemDto(id = id, type = BaseItemKind.MOVIE, etag = "etag-v1"),
+                    ),
+                )
+
+            val returned = open()
+            advanceUntilIdle()
+            assertTrue(returned.state.value.verified)
+            assertSame(firstChosen, returned.state.value.chosenStreams)
+            coVerify(exactly = 1) { userApi.getItem(id) }
+            coVerify(exactly = 1) { itemsApi.getItems(any<GetItemsRequest>()) }
+            coVerify(exactly = 1) { playback.loadItemPlayback(id) }
+            coVerify(exactly = 1) { playback.resolveSelectedTracks(any(), any(), prefs) }
+
+            // Moving TrackChoiceFreshness forces a fresh track reload on the next lean return.
+            TrackChoiceFreshness.changed()
+            val refreshed = open()
+            advanceUntilIdle()
+            assertTrue(refreshed.state.value.verified)
+            assertSame(firstChosen, refreshed.state.value.chosenStreams)
+            coVerify(exactly = 2) { playback.loadItemPlayback(id) }
+            coVerify(exactly = 2) { playback.resolveSelectedTracks(any(), any(), prefs) }
         }
 }

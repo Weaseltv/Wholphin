@@ -8,13 +8,13 @@ import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.ExtrasItem
 import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.TrackChoiceFreshness
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Chapter
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.data.model.Trailer
-import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.ExtrasService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
@@ -49,7 +49,6 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
@@ -65,10 +64,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.api.UserItemDataDto
+import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.api.request.GetSimilarItemsRequest
 import timber.log.Timber
 import java.util.UUID
@@ -106,6 +108,8 @@ class MovieViewModel
 
         private val epoch = serverRepository.sessionEpoch.value
         private val owner = serverRepository.currentUser
+        internal val sessionEpoch: Long get() = epoch
+        internal val ownerId: UUID? get() = owner?.id
         val kidPage: Boolean = isKidOrUnknown(owner)
         val currentSession: Boolean
             get() {
@@ -123,6 +127,9 @@ class MovieViewModel
         private var pendingPlay: Job? = null
         private var pendingAction: Job? = null
         private var loadedRows: LoadedRows? = null
+        private var openingConsumed = false
+        internal var lastVerifiedChanges: Long = -1L
+            private set
 
         /** Adult pages only: kid and unknown profiles never see a remembered page ([MovieDetailsMemory]) */
         private val memoryKey: MovieDetailsMemory.Key?
@@ -132,6 +139,17 @@ class MovieViewModel
                 val policy = dto.policy?.takeIf { SavedHome.permitsSnapshot(it) } ?: return null
                 return MovieDetailsMemory.Key.of(owner, epoch, itemId, policy)
             }
+
+        /** Adult-only same-process card preview from the destination that opened this page. Never read for kid/unknown profiles. */
+        private fun openingPreview(key: MovieDetailsMemory.Key?): BaseItem? {
+            if (!fast || kidPage || owner == null || !currentSession || key == null || openingConsumed) return null
+            val dest = navigationManager.backStack.lastOrNull() as? Destination.MediaItem ?: return null
+            val card = dest.openingCard ?: return null
+            if (card.id != itemId || card.type != dest.type) return null
+            if (dest.openingEpoch != -1L && dest.openingEpoch != epoch) return null
+            if (dest.openingUserId != null && dest.openingUserId != owner.id) return null
+            return card
+        }
 
         private data class LoadedRows(
             val movie: BaseItem,
@@ -144,7 +162,14 @@ class MovieViewModel
         init {
             if (fast) memory.retainEpoch(epoch)
             resumeReload =
-                ResumeReload(viewModelScope, init(), failed = { state.value.loading is DataLoadingState.Error }) { init() }
+                ResumeReload(
+                    viewModelScope,
+                    init(),
+                    failed = {
+                        val loading = state.value.loading
+                        loading is DataLoadingState.Error && loading.exception !is InaccessibleMovieException
+                    },
+                ) { init() }
             viewModelScope.launch {
                 serverRepository.sessionEpoch.first { it != epoch }
                 details?.cancel()
@@ -154,6 +179,7 @@ class MovieViewModel
                 pendingPlay?.cancel()
                 pendingAction?.cancel()
                 loadedRows = null
+                lastVerifiedChanges = -1L
                 _state.value = MovieState()
             }
             if (!fast || !kidPage) {
@@ -170,6 +196,17 @@ class MovieViewModel
         /** The page resumed: reload, except on the resume that is the page opening ([ResumeReload]) */
         fun onResume() = resumeReload.onResume()
 
+        /** Pop-retained adult page went off-stack: stop background row/backdrop/playback work until reopened. */
+        internal fun onKeptOnPop() {
+            cancelPlay()
+            optional?.cancel()
+            backdrop?.cancel()
+            release()
+        }
+
+        /** Pop-retained adult page is returning to the top: require fresh live verification before actions proceed. */
+        internal fun reverifyOnReopen(): Job = initInternal(reopen = true)
+
         private suspend fun requireSession() {
             currentCoroutineContext().ensureActive()
             if (!currentSession) throw CancellationException("Movie session changed")
@@ -183,6 +220,52 @@ class MovieViewModel
             return BaseItem(dto)
         }
 
+        private data class VerifyResult(
+            val movie: BaseItem,
+            val etagMatched: Boolean,
+        )
+
+        /**
+         * Lean return verification (~450 B instead of ~7.5 KB full item): fetches live ETag, UserData, and CanDelete.
+         * - Missing item -> fail closed (access revoked or deleted).
+         * - Matching ETag -> merges live UserData + CanDelete into [remembered] (keeping instance when unchanged).
+         * - Mismatched or missing ETag -> falls back seamlessly to full [getMovie].
+         */
+        private suspend fun verifyRememberedMovie(
+            remembered: BaseItem,
+            expectedEtag: String,
+        ): VerifyResult {
+            requireSession()
+            val userId = owner?.id ?: return VerifyResult(getMovie(), etagMatched = false)
+            val response =
+                api.itemsApi.getItems(
+                    GetItemsRequest(
+                        userId = userId,
+                        ids = listOf(itemId),
+                        fields = listOf(ItemFields.ETAG, ItemFields.CAN_DELETE),
+                        enableImages = false,
+                        enableUserData = true,
+                        enableTotalRecordCount = false,
+                    ),
+                )
+            requireSession()
+            val returned = response.content.items.firstOrNull()
+            if (returned == null) {
+                throw InaccessibleMovieException()
+            }
+            check(returned.id == itemId) { "Unexpected movie response" }
+            if (returned.etag != null && returned.etag == expectedEtag) {
+                val mergedDto =
+                    remembered.data.copy(
+                        userData = returned.userData ?: remembered.data.userData,
+                        canDelete = returned.canDelete ?: remembered.data.canDelete,
+                    )
+                val resolved = if (mergedDto == remembered.data) remembered else remembered.copy(data = mergedDto)
+                return VerifyResult(resolved, etagMatched = true)
+            }
+            return VerifyResult(getMovie(), etagMatched = false)
+        }
+
         private suspend fun publish(change: (MovieState) -> MovieState) {
             requireSession()
             _state.update { if (currentSession) change(it) else it }
@@ -190,22 +273,70 @@ class MovieViewModel
 
         /**
          * Every open and resume reads the authorized item and its tracks, including on an optional-row hit. An adult
-         * page that shows nothing yet first shows the page remembered from moments ago ([MovieDetailsMemory]) with
-         * the track choice read again; the read then confirms or replaces it, and an error replaces it.
+         * page that shows nothing yet synchronously previews the remembered page ([MovieDetailsMemory]) or the clicked
+         * card ([Destination.MediaItem.openingCard]) with `verified = false`; the live read then confirms or replaces
+         * it, and an error replaces it.
          */
-        fun init(): Job {
+        fun init(): Job = initInternal(reopen = false)
+
+        private fun initInternal(reopen: Boolean): Job {
             val token = PerfTrace.token()
             val changes = HomeFreshness.mark()
+            val trackMark = TrackChoiceFreshness.mark()
             val started = memory.nanoTime()
             val previousEdit = edit
             val previous = loadedRows
+            val currentMovieBefore = state.value.movie
             val key = memoryKey
             val remembered =
-                key?.takeIf { state.value.loading is DataLoadingState.Pending && currentSession }?.let { memory.get(it, changes) }
+                key?.takeIf { (state.value.loading is DataLoadingState.Pending || reopen) && currentSession }
+                    ?.let { memory.get(it, changes, trackMark) }
+            val preview =
+                if (remembered == null && !reopen && state.value.loading is DataLoadingState.Pending) {
+                    openingPreview(key)
+                } else {
+                    null
+                }
+            openingConsumed = true
             details?.cancel()
             optional?.cancel()
             backdrop?.cancel()
             pendingPlay?.cancel()
+            // Synchronous initial preview for adult profiles only: eliminates Pending frame and lets Play take focus immediately.
+            // Defer backdropService.submit until live verification completes so a cold backdrop resize/decode/Palette
+            // never contends with getMovie() or verifyRememberedMovie() on the shared Jellyfin HTTP/2 connection.
+            if (remembered != null && state.value.loading is DataLoadingState.Pending) {
+                _state.value =
+                    MovieState(
+                        loading = DataLoadingState.Success(remembered.movie),
+                        chosenStreams = remembered.chosenStreams,
+                        verified = false,
+                    )
+                PerfTrace.stage("movie_remembered", token)
+            } else if (preview != null && state.value.loading is DataLoadingState.Pending) {
+                _state.value =
+                    MovieState(
+                        loading = DataLoadingState.Success(preview),
+                        chosenStreams = null,
+                        verified = false,
+                    )
+                PerfTrace.stage("movie_opening_preview", token)
+            } else if (reopen) {
+                _state.update { it.copy(verified = false) }
+            }
+            val leanCandidate =
+                if (fast && !kidPage && key != null) {
+                    remembered?.movie ?: (if (reopen) currentMovieBefore else null)
+                } else {
+                    null
+                }
+            val leanEtag = leanCandidate?.data?.etag
+            val cachedStreams =
+                if (fast && !kidPage && key != null && leanCandidate != null && leanEtag != null) {
+                    remembered?.chosenStreams
+                } else {
+                    null
+                }
             // A same-session resume keeps the focused page mounted while authorization,
             // progress and tracks refresh. A session change or a failed check clears it.
             return viewModelScope
@@ -213,23 +344,94 @@ class MovieViewModel
                     if (fast) previousEdit?.join()
                     val result =
                         try {
-                            withContext(WholphinDispatchers.Default) {
+                            withContext(WholphinDispatchers.IO) {
                                 requireSession()
-                                val preferences = if (fast) async { userPreferencesService.getCurrent() } else null
-                                val shown =
-                                    remembered?.let {
-                                        launch { showRemembered(checkNotNull(key), it.movie, checkNotNull(preferences), token) }
+                                val preferences = if (fast && cachedStreams == null) async { userPreferencesService.getCurrent() } else null
+                                val preloadedPlayback =
+                                    if (fast && cachedStreams == null) {
+                                        async(WholphinDispatchers.IO) { itemPlaybackRepository.loadItemPlayback(itemId) }
+                                    } else {
+                                        null
+                                    }
+                                val rememberedTracksJob =
+                                    if (remembered != null && remembered.chosenStreams == null && state.value.movie === remembered.movie) {
+                                        async {
+                                            try {
+                                                val prefs = checkNotNull(preferences).await()
+                                                val pb = checkNotNull(preloadedPlayback).await()
+                                                requireSession()
+                                                val tracks = itemPlaybackRepository.resolveSelectedTracks(remembered.movie, pb, prefs)
+                                                requireSession()
+                                                _state.update {
+                                                    if (!it.verified && it.movie === remembered.movie && key == memoryKey) {
+                                                        it.copy(chosenStreams = tracks)
+                                                    } else {
+                                                        it
+                                                    }
+                                                }
+                                                tracks
+                                            } catch (ex: CancellationException) {
+                                                throw ex
+                                            } catch (ex: Exception) {
+                                                Timber.w(ex, "Movie tracks wait for server read")
+                                                null
+                                            }
+                                        }
+                                    } else {
+                                        null
                                     }
                                 PerfTrace.stage("movie_fetch_start", token)
-                                val movie = getMovie()
+                                val verifiedResult =
+                                    if (leanCandidate != null && leanEtag != null) {
+                                        verifyRememberedMovie(leanCandidate, leanEtag)
+                                    } else {
+                                        VerifyResult(getMovie(), etagMatched = false)
+                                    }
+                                val movie = verifiedResult.movie
                                 PerfTrace.stage("movie_fetched", token)
                                 PerfTrace.stage("movie_tracks_start", token)
-                                val prefs = preferences?.await() ?: userPreferencesService.getCurrent()
+                                val tracks =
+                                    when {
+                                        cachedStreams != null && verifiedResult.etagMatched && TrackChoiceFreshness.mark() == trackMark -> {
+                                            cachedStreams
+                                        }
+
+                                        rememberedTracksJob != null &&
+                                            movie === remembered?.movie &&
+                                            TrackChoiceFreshness.mark() == trackMark -> {
+                                            rememberedTracksJob.await() ?: run {
+                                                val prefs = preferences?.await() ?: userPreferencesService.getCurrent()
+                                                requireSession()
+                                                val pb =
+                                                    if (preloadedPlayback != null) {
+                                                        preloadedPlayback.await()
+                                                    } else {
+                                                        itemPlaybackRepository.loadItemPlayback(itemId)
+                                                    }
+                                                requireSession()
+                                                itemPlaybackRepository.resolveSelectedTracks(movie, pb, prefs)
+                                            }
+                                        }
+
+                                        else -> {
+                                            val prefs = preferences?.await() ?: userPreferencesService.getCurrent()
+                                            requireSession()
+                                            if (fast) {
+                                                val pb =
+                                                    if (preloadedPlayback != null) {
+                                                        preloadedPlayback.await()
+                                                    } else {
+                                                        itemPlaybackRepository.loadItemPlayback(itemId)
+                                                    }
+                                                requireSession()
+                                                itemPlaybackRepository.resolveSelectedTracks(movie, pb, prefs)
+                                            } else {
+                                                itemPlaybackRepository.getSelectedTracks(itemId, movie, prefs)
+                                            }
+                                        }
+                                    }
                                 requireSession()
-                                val tracks = itemPlaybackRepository.getSelectedTracks(itemId, movie, prefs)
-                                requireSession()
-                                // The read is ready: a remembered page that has not shown yet never will
-                                shown?.cancel()
+                                rememberedTracksJob?.cancel()
                                 PerfTrace.stage("movie_tracks_ready", token)
                                 val reuse =
                                     fast && !kidPage && previous != null && previous.changes == changes &&
@@ -246,6 +448,7 @@ class MovieViewModel
                                 PerfTrace.stage("movie_fetch_failed", token)
                                 key?.let(memory::forget)
                                 loadedRows = null
+                                lastVerifiedChanges = -1L
                                 _state.value = MovieState(loading = DataLoadingState.Error(ex))
                             }
                             return@launch
@@ -283,7 +486,17 @@ class MovieViewModel
                             )
                         } ?: verified
                     }
-                    key?.let { memory.verified(it, movie, MovieDetailsMemory.Stamp(changes, started)) }
+                    val finalTrackMark = TrackChoiceFreshness.mark()
+                    key?.let {
+                        memory.verified(
+                            key = it,
+                            movie = movie,
+                            stamp = MovieDetailsMemory.Stamp(changes, started),
+                            chosenStreams = fresh.chosenStreams,
+                            trackChoiceMark = finalTrackMark,
+                        )
+                    }
+                    lastVerifiedChanges = if (HomeFreshness.mark() == changes) changes else -1L
                     backdrop?.cancel()
                     backdrop =
                         viewModelScope.launchIO {
@@ -307,43 +520,6 @@ class MovieViewModel
                             }
                     }
                 }.also { details = it }
-        }
-
-        /**
-         * The remembered page, shown only while the page shows nothing else: the same item this profile was shown
-         * moments ago, with the track choice read again from this device, and no rows, Delete or Trailer.
-         */
-        private suspend fun showRemembered(
-            key: MovieDetailsMemory.Key,
-            movie: BaseItem,
-            preferences: Deferred<UserPreferences>,
-            token: Long?,
-        ) {
-            val tracks =
-                try {
-                    val prefs = preferences.await()
-                    requireSession()
-                    itemPlaybackRepository.getSelectedTracks(itemId, movie, prefs)
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.w(ex, "Movie page shows after its server read")
-                    return
-                }
-            requireSession()
-            var shown = false
-            _state.update {
-                shown = it.loading is DataLoadingState.Pending && key == memoryKey
-                if (shown) it.copy(loading = DataLoadingState.Success(movie), chosenStreams = tracks, verified = false) else it
-            }
-            if (!shown) return
-            PerfTrace.stage("movie_remembered", token)
-            // The same picture the read submits again; the service skips an unchanged address
-            backdrop =
-                viewModelScope.launchIO {
-                    requireSession()
-                    backdropService.submit(movie, pauseFirst = false)
-                }
         }
 
         /** The optional rows now on the page, loaded for [movie] by requests that began at [stamp] */
@@ -386,12 +562,16 @@ class MovieViewModel
                             val people = peopleFavorites.getPeopleFor(movie)
                             publish { it.copy(people = people) }
                         }
-                    jobs +=
-                        launchIO {
-                            requireSession()
-                            val extras = extrasService.getExtras(itemId)
-                            publish { it.copy(extras = extras) }
-                        }
+                    if ((movie.data.specialFeatureCount ?: 1) > 0) {
+                        jobs +=
+                            launchIO {
+                                requireSession()
+                                val extras = extrasService.getExtras(itemId)
+                                publish { it.copy(extras = extras) }
+                            }
+                    } else if (state.value.extras.isNotEmpty()) {
+                        publish { it.copy(extras = emptyList()) }
+                    }
                     if (BuildConfig.FLAVOR != "weaselfin") {
                         jobs +=
                             launchIO {
@@ -565,6 +745,7 @@ class MovieViewModel
                         itemPlaybackRepository.getChosenItemFromPlayback(current, result, plc, prefs)
                     }
                 publish { it.copy(chosenStreams = chosen) }
+                memoryKey?.let { memory.updateChosenStreams(it, current, chosen, TrackChoiceFreshness.mark()) }
             }
         }
 
@@ -588,6 +769,7 @@ class MovieViewModel
                     )
                 val chosen = itemPlaybackRepository.getChosenItemFromPlayback(current, result, plc, prefs)
                 publish { it.copy(chosenStreams = chosen) }
+                memoryKey?.let { memory.updateChosenStreams(it, current, chosen, TrackChoiceFreshness.mark()) }
             }
         }
 
@@ -619,6 +801,7 @@ class MovieViewModel
                 requireSession()
                 val result = itemPlaybackRepository.getSelectedTracks(itemId, item, userPreferencesService.getCurrent())
                 publish { it.copy(chosenStreams = result) }
+                memoryKey?.let { memory.updateChosenStreams(it, item, result, TrackChoiceFreshness.mark()) }
             }
         }
 
@@ -648,3 +831,5 @@ data class MovieState(
 ) {
     val movie: BaseItem? = (loading as? DataLoadingState.Success<BaseItem>)?.data
 }
+
+private class InaccessibleMovieException : IllegalStateException("Movie no longer accessible")

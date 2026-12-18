@@ -17,7 +17,13 @@ internal class Snowfall(
     private val width: Int,
     private val height: Int,
     private val density: Float,
+    textures: Textures = warmTextures(),
 ) {
+    internal class Textures(
+        val clumps: Array<Bitmap>,
+        val crystals: Array<Bitmap>,
+    )
+
     private class Flake(
         val image: Bitmap,
         val x: Float,
@@ -41,7 +47,7 @@ internal class Snowfall(
             // Bias toward small flakes. Stratify the starting heights so there are no empty bands.
             val depth = random.nextFloat().let { it * it }
             val crystal = depth > .48f
-            val images = if (crystal) crystals else clumps
+            val images = if (crystal) textures.crystals else textures.clumps
             Flake(
                 image = images.random(random),
                 x = random.nextFloat() * width,
@@ -79,12 +85,35 @@ internal class Snowfall(
         }
     }
 
-    private companion object {
-        // Only the tiny, reusable textures need software paths and blur. Frames use bitmap draws.
-        val clumps = Array(3) { texture(it, false) }
-        val crystals = Array(3) { texture(it, true) }
+    internal companion object {
+        private val textureLock = Any()
 
-        fun texture(variant: Int, crystal: Boolean): Bitmap {
+        @Volatile
+        private var cachedTextures: Textures? = null
+
+        /** Synthesize and cache the reusable flake textures off the main thread. */
+        fun warmTextures(): Textures {
+            cachedTextures?.let { return it }
+            synchronized(textureLock) {
+                cachedTextures?.let { return it }
+                val built =
+                    Textures(
+                        clumps = Array(3) { texture(it, false) },
+                        crystals = Array(3) { texture(it, true) },
+                    )
+                cachedTextures = built
+                return built
+            }
+        }
+
+        /** Build a [Snowfall] instance (including flake textures) off the main thread. */
+        fun create(
+            width: Int,
+            height: Int,
+            density: Float,
+        ): Snowfall = Snowfall(width, height, density, warmTextures())
+
+        private fun texture(variant: Int, crystal: Boolean): Bitmap {
             val bitmap = createBitmap(48, 48).apply { density = Bitmap.DENSITY_NONE }
             val canvas = Canvas(bitmap)
             canvas.translate(24f, 24f)

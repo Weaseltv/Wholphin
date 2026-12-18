@@ -16,6 +16,7 @@ import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.NavDrawerItemState
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.RecommendedRowsMemory
+import com.github.damontecres.wholphin.services.SavedLibraryRows
 import com.github.damontecres.wholphin.services.SuggestionService
 import com.github.damontecres.wholphin.services.SuggestionsResource
 import com.github.damontecres.wholphin.ui.data.RowColumn
@@ -88,7 +89,11 @@ class RecommendedNavigationTest {
         assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.navigation)
         WholphinDispatchers.configure(dispatcher)
         memory.nanoTime = { now }
-        val dto = mockk<UserDto> { every { id } returns member.id }
+        val dto =
+            mockk<UserDto> {
+                every { id } returns member.id
+                every { policy } returns null
+            }
         every { repository.currentUserDto } returns dto
         every { repository.currentUser } answers { member }
         every { repository.currentServer } returns server
@@ -134,6 +139,10 @@ class RecommendedNavigationTest {
                 streamingOrderService = mockk { coEvery { sort(any(), any()) } returns emptyList() },
                 streamingServices = mockk { coEvery { get(any(), any(), any()) } returns emptyList() },
                 rowsMemory = memory,
+                savedLibraryRows =
+                    mockk<SavedLibraryRows>(relaxed = true) {
+                        coEvery { read(any(), any(), any(), any(), any()) } returns null
+                    },
                 drawer = mockk { every { state } returns drawerState },
                 kidContentGuard = mockk { coEvery { currentPolicy() } returns null },
                 serverReportService = mockk(),
@@ -173,6 +182,23 @@ class RecommendedNavigationTest {
             open(limit = 15)
             advanceUntilIdle()
             assertEquals(listOf(15, 15), requests.drop(8).map { it.limit })
+        }
+
+    @Test
+    fun `a retained library view within thirty seconds returns synchronously without refetching`() =
+        runTest(dispatcher) {
+            val model = open()
+            advanceUntilIdle()
+            val initial = model.state.value
+            assertEquals(2, requests.size)
+            model.pauseOffStack()
+            now = RecommendedRowsMemory.REUSE_NANOS - 1L
+            assertTrue(model.canReuseFromMenu(initial))
+            val prefs = AppPreferences.newBuilder().setHomePagePreferences(HomePagePreferences.newBuilder().setMaxItemsPerRow(10)).build()
+            model.init(UserPreferences(prefs, null))
+            advanceUntilIdle()
+            assertEquals(initial, model.state.value)
+            assertEquals(2, requests.size)
         }
 
     @Test

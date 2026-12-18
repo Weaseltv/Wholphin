@@ -6,7 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.data.LibraryDisplayInfoDao
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.filter.DefaultFilterOptions
 import com.github.damontecres.wholphin.data.filter.FilterValueOption
@@ -29,17 +28,21 @@ import com.github.damontecres.wholphin.services.FavoriteWatchManager
 import com.github.damontecres.wholphin.services.FilterOptionCache
 import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.HomeSettingsService
+import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
+import com.github.damontecres.wholphin.services.SavedCollections
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamChoiceService
 import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.StreamingServicesCache
 import com.github.damontecres.wholphin.services.ThemeSongPlayer
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
+import com.github.damontecres.wholphin.ui.DEFAULT_PAGE_SIZE
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.equalsNotNull
@@ -82,6 +85,8 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
@@ -102,6 +107,8 @@ import timber.log.Timber
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /*
  * The library page's ViewModel and state (moved out of CollectionFolderView.kt so the no-Compose UI can use them
@@ -121,25 +128,44 @@ private data class GroupKey(
     val useSeries: Boolean,
 )
 
+private data class CachedCollections(
+    val index: CollectionIndex,
+    val fetchedAtNanos: Long,
+    val freshnessMark: Long,
+    val statusComplete: Boolean,
+)
+
+// 30-min Stale-While-Revalidate (SWR) session-scoped cache: hits <90s are fresh; hits >=90s
+// publish immediately with zero spinner and revalidate silently in the background.
 private val savedCollections =
     CacheBuilder
         .newBuilder()
         .maximumSize(5)
-        .expireAfterWrite(90, TimeUnit.SECONDS)
-        .build<GroupKey, CollectionIndex>()
+        .expireAfterWrite(30, TimeUnit.MINUTES)
+        .build<GroupKey, CachedCollections>()
 
-// Give the list its 90-second reuse window plus enough time for the initial load. The
-// folder's own name and kind share the adult session key and expire independently.
+// Keep adult folder metadata across the 30-min SWR window so returning never re-blocks on getItem.
 private val parents =
     CacheBuilder
         .newBuilder()
         .maximumSize(12)
-        .expireAfterWrite(2, TimeUnit.MINUTES)
+        .expireAfterWrite(30, TimeUnit.MINUTES)
         .build<FolderKey, BaseItem>()
 
-/** Keep the description for details and the selected service's opening card. */
+/** Keep the description when details/backdrop/list are enabled; default poster grids drop OVERVIEW. */
 private val firstCollectionFields = listOf(ItemFields.TAGS, ItemFields.CAN_DELETE, ItemFields.OVERVIEW)
 private val posterFields = firstCollectionFields - ItemFields.CAN_DELETE
+private val slimPosterFields = listOf(ItemFields.TAGS)
+private val slimManageFields = listOf(ItemFields.TAGS, ItemFields.CAN_DELETE)
+
+private const val LIBRARY_TAB_PAGE_SIZE = 36
+private const val VIEWPORT_MARKS_BATCH = 28
+private const val VIEWPORT_MICRO_BATCH = 14
+private const val MIN_EARLY_VIEWPORT_MARKS = 6
+private const val MARKS_CHUNK_SIZE = 48
+private const val MARKS_CONCURRENCY = 10
+private val FRESH_MEMORY_NANOS = TimeUnit.SECONDS.toNanos(90)
+private val SKIP_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(30)
 
 // If a server returns incompatible groups, fall back to just the usual full list on later visits.
 private val unsupportedGroups =
@@ -159,7 +185,7 @@ private val grids =
     CacheBuilder
         .newBuilder()
         .maximumSize(5)
-        .expireAfterWrite(25, TimeUnit.SECONDS)
+        .expireAfterWrite(90, TimeUnit.SECONDS)
         .build<GridKey, Pair<Int, com.github.damontecres.wholphin.util.RequestPager.Window<BaseItem>>>()
 
 @HiltViewModel(assistedFactory = CollectionFolderViewModel.Factory::class)
@@ -170,7 +196,9 @@ class CollectionFolderViewModel
         private val api: ApiClient,
         @param:ApplicationContext private val context: Context,
         val serverRepository: ServerRepository,
-        private val libraryDisplayInfoDao: LibraryDisplayInfoDao,
+        private val libraryDisplayInfoCache: LibraryDisplayInfoCache,
+        private val savedCollectionsStore: SavedCollections,
+        private val streamingServicesCache: StreamingServicesCache,
         private val favoriteWatchManager: FavoriteWatchManager,
         private val backdropService: BackdropService,
         private val navigationManager: NavigationManager,
@@ -232,15 +260,21 @@ class CollectionFolderViewModel
         private val markLock = Any()
         private val refreshedIds = mutableSetOf<UUID>()
 
+        // Dynamic priority queue for background chunked marks/counts (group clicks & scrolls jump ahead).
+        private val marksQueueLock = Any()
+        private val pendingMarkIds = LinkedHashSet<UUID>()
+        private val prioritizedMarkIds = ArrayDeque<UUID>()
+
         private var groupKey: GroupKey? = null
         private val openingAtTop =
             (savedStateHandle.get<Int>("position") ?: 0) == 0 &&
                 savedStateHandle.get<UUID>("collectionId") == null
         private var openingIndex: CollectionIndex? = null
 
-        // Start the clock and mutation check before even the speculative folder query. Neither
-        // returning to the drawer nor a late status reply extends the 90-second window.
+        // Updated on every successful live verification (including refreshOnDrawerReturn) so active
+        // drawer returns never hit a stale-window cliff while still expiring 90s after last verify.
         private val openedAt = System.nanoTime()
+        private var validUntil = openedAt + FRESH_MEMORY_NANOS
         private var lastQueryAt = openedAt
         private val revision = HomeFreshness.mark()
 
@@ -263,7 +297,7 @@ class CollectionFolderViewModel
          */
         internal fun menuState(now: Long = System.nanoTime()): CollectionFolderState? {
             if (!PerfFeatures.collections || !PerfFeatures.navigation || displayChanged ||
-                now - openedAt !in 0 until TimeUnit.SECONDS.toNanos(90) || revision != HomeFreshness.mark()
+                now !in openedAt until validUntil || revision != HomeFreshness.mark()
             ) {
                 return null
             }
@@ -281,7 +315,7 @@ class CollectionFolderViewModel
                 val parent = page.item.successValue ?: return null
                 if (verifiedLoad?.isCancelled != false || (verifiedLoad !== loadJob && menuRefresh !== loadJob) ||
                     parent.data.collectionType != CollectionType.BOXSETS || parent.id != itemId.toUUIDOrNull() ||
-                    parents.getIfPresent(key.owner) !== parent || savedCollections.getIfPresent(key) !== index ||
+                    parents.getIfPresent(key.owner) !== parent || savedCollections.getIfPresent(key)?.index !== index ||
                     page.items.successValue !== index.cards || index.cards.isEmpty() ||
                     page.collectionGroup != null || page.filter != GetItemsFilter() ||
                     page.sortAndDirection != SortAndDirection.DEFAULT
@@ -311,7 +345,13 @@ class CollectionFolderViewModel
                     viewModelScope
                         .launch(WholphinDispatchers.IO, start = CoroutineStart.LAZY) {
                             PerfTrace.stage("collections_retained_refresh")
-                            loadCollections(request, page.sortAndDirection, page.filter, retained = index)
+                            loadCollections(
+                                all = request,
+                                sortAndDirection = page.sortAndDirection,
+                                filter = page.filter,
+                                retained = index,
+                                refreshAtNanos = now,
+                            )
                         }.also {
                             menuRefresh = it
                             loadJob = it
@@ -372,6 +412,12 @@ class CollectionFolderViewModel
         private val initialSort = initialSortAndDirection
 
         init {
+            viewModelScope.launch {
+                serverRepository.sessionEpoch.first { it != epoch }
+                dropEarlyCollections()
+                loadJob?.cancel()
+                discardOpening()
+            }
             viewModelScope.launchIO {
                 try {
                     val trace = PerfTrace.token()
@@ -395,32 +441,132 @@ class CollectionFolderViewModel
                     val libraryDisplayInfo =
                         serverRepository.currentUser?.let { user ->
                             val id = collectionFilter.libraryDisplayInfoIdOverride ?: itemId
-                            libraryDisplayInfoDao.getItem(user, id)
+                            libraryDisplayInfoCache.getCached(user, id) ?: libraryDisplayInfoCache.getItem(user, id)
                         }
                     _state.update {
                         it.copy(
                             viewOptions = libraryDisplayInfo?.viewOptions ?: defaultViewOptions,
                         )
                     }
-                    // The folder request and the Collections query no longer wait for each other
-                    if (remembered == null && PerfFeatures.collections) sendCollectionsEarly(libraryDisplayInfo, trace)
 
-                    val item = metadata.await().getOrThrow()
-                    if (!sameSession()) return@launchIO
-                    val open = planOpen(item, libraryDisplayInfo)
+                    val hinted = if (remembered == null && stillOwner() && ceiling == null) hintedParent() else null
+                    val fastHint =
+                        hinted?.takeIf {
+                            (PerfFeatures.collections && it.data.collectionType == CollectionType.BOXSETS) ||
+                                it.data.collectionType == CollectionType.MOVIES ||
+                                it.data.collectionType == CollectionType.TVSHOWS
+                        }
 
-                    _state.update { it.copy(item = DataLoadingState.Success(item)) }
-                    if (open.useApprovedOrder) saveLibraryDisplayInfo(newFilter = open.filter, newSort = open.sortAndDirection)
-                    loadResults(true, open.sortAndDirection, recursive, open.filter, useSeriesForPrimary)
-                        .join()
-                    // The grouped list finds the groups itself; other sorts ask for them
-                    if (open.collectionsPage && state.value.items.successValue is ApiRequestPager<*> && sameSession()) {
-                        loadCollectionGroups()
-                    }
-                    if (open.useApprovedOrder && sameSession() && state.value.items is DataLoadingState.Success) {
-                        orderPreferences().edit().putBoolean(open.orderKey, true).apply()
+                    if (fastHint != null) {
+                        // Adult fast path: publish the server-listed drawer library immediately and start
+                        // memory/disk/query loading in parallel with getItem(parentId) validation.
+                        val open = planOpen(fastHint, libraryDisplayInfo)
+                        _state.update { it.copy(item = DataLoadingState.Success(fastHint)) }
+                        if (open.useApprovedOrder) {
+                            saveLibraryDisplayInfo(
+                                newFilter = libraryDisplayInfo?.filter ?: GetItemsFilter(),
+                                newSort = open.sortAndDirection,
+                            )
+                        }
+                        val initialLoad = loadResults(true, open.sortAndDirection, recursive, open.filter, useSeriesForPrimary)
+
+                        val verifiedResult = metadata.await()
+                        if (!sameSession()) {
+                            initialLoad.cancel()
+                            return@launchIO
+                        }
+                        val verified =
+                            verifiedResult.getOrElse { ex ->
+                                if (isAuthOrNotFound(ex) || ex.isStaleSession() || !stillOwner()) {
+                                    initialLoad.cancel()
+                                    purgeCurrentFolderCaches()
+                                    synchronized(markLock) {
+                                        verifiedLoad = null
+                                        openingIndex = null
+                                        collections = null
+                                    }
+                                    _state.update {
+                                        it.copy(
+                                            item = DataLoadingState.Error(ex),
+                                            items = DataLoadingState.Error(ex),
+                                            openingGroup = false,
+                                            collectionGroups = emptyList(),
+                                            backgroundLoading = LoadingState.Pending,
+                                        )
+                                    }
+                                    return@launchIO
+                                }
+                                initialLoad.join()
+                                if (sameSession() && state.value.items !is DataLoadingState.Success) {
+                                    _state.update { it.copy(item = DataLoadingState.Error(ex)) }
+                                }
+                                return@launchIO
+                            }
+                        val verifiedOpen = planOpen(verified, libraryDisplayInfo)
+                        val parentChanged =
+                            verified == null ||
+                                verified.id != fastHint.id ||
+                                verified.data.collectionType != fastHint.data.collectionType ||
+                                verifiedOpen.collectionsPage != open.collectionsPage
+                        _state.update { it.copy(item = DataLoadingState.Success(verified)) }
+                        if (parentChanged) {
+                            initialLoad.cancel()
+                            synchronized(markLock) {
+                                verifiedLoad = null
+                                openingIndex = null
+                                collections = null
+                            }
+                            if (verifiedOpen.useApprovedOrder) {
+                                saveLibraryDisplayInfo(
+                                    newFilter = libraryDisplayInfo?.filter ?: GetItemsFilter(),
+                                    newSort = verifiedOpen.sortAndDirection,
+                                )
+                            }
+                            loadResults(true, verifiedOpen.sortAndDirection, recursive, verifiedOpen.filter, useSeriesForPrimary)
+                                .join()
+                            if (verifiedOpen.collectionsPage && state.value.items.successValue is ApiRequestPager<*> && sameSession()) {
+                                loadCollectionGroups()
+                            }
+                            if (verifiedOpen.useApprovedOrder && sameSession() && state.value.items is DataLoadingState.Success) {
+                                orderPreferences().edit().putBoolean(verifiedOpen.orderKey, true).apply()
+                            }
+                        } else {
+                            initialLoad.join()
+                            if (open.collectionsPage && state.value.items.successValue is ApiRequestPager<*> && sameSession()) {
+                                loadCollectionGroups()
+                            }
+                            if (open.useApprovedOrder && sameSession() && state.value.items is DataLoadingState.Success) {
+                                orderPreferences().edit().putBoolean(open.orderKey, true).apply()
+                            }
+                        }
+                    } else {
+                        // The folder request and the Collections query no longer wait for each other
+                        if (remembered == null && PerfFeatures.collections) sendCollectionsEarly(libraryDisplayInfo, trace)
+
+                        val item = metadata.await().getOrThrow()
+                        if (!sameSession()) return@launchIO
+                        val open = planOpen(item, libraryDisplayInfo)
+
+                        _state.update { it.copy(item = DataLoadingState.Success(item)) }
+                        if (open.useApprovedOrder) {
+                            saveLibraryDisplayInfo(
+                                newFilter = libraryDisplayInfo?.filter ?: GetItemsFilter(),
+                                newSort = open.sortAndDirection,
+                            )
+                        }
+                        loadResults(true, open.sortAndDirection, recursive, open.filter, useSeriesForPrimary)
+                            .join()
+                        // The grouped list finds the groups itself; other sorts ask for them
+                        if (open.collectionsPage && state.value.items.successValue is ApiRequestPager<*> && sameSession()) {
+                            loadCollectionGroups()
+                        }
+                        if (open.useApprovedOrder && sameSession() && state.value.items is DataLoadingState.Success) {
+                            orderPreferences().edit().putBoolean(open.orderKey, true).apply()
+                        }
                     }
 //                    onResumePage()
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error during init")
                     _state.update {
@@ -448,8 +594,13 @@ class CollectionFolderViewModel
             try {
                 val currentItems = state.value.items.successValue
                 if (currentItems != null && currentItems !is ApiRequestPager<*>) {
-                    // Don't show the deleted collection again from memory
+                    // Don't show the deleted collection again from memory or disk
                     savedCollections.invalidateAll()
+                    member?.let { user ->
+                        itemId.toUUIDOrNull()?.let { folderId ->
+                            savedCollectionsStore.delete(user.serverId, user.id, user.rowId, folderId)
+                        }
+                    }
                     collections = null
                     loadResults(true, state.value.sortAndDirection, recursive, state.value.filter, useSeriesForPrimary).join()
                     return
@@ -478,31 +629,39 @@ class CollectionFolderViewModel
         ) {
             if (collectionFilter.useSavedLibraryDisplayInfo) {
                 serverRepository.currentUser?.let { user ->
-                    viewModelScope.launchIO {
-                        val libraryDisplayInfo =
-                            LibraryDisplayInfo(
-                                userId = user.rowId,
-                                itemId = collectionFilter.libraryDisplayInfoIdOverride ?: itemId,
-                                sort = newSort.sort,
-                                direction = newSort.direction,
-                                filter = newFilter,
-                                viewOptions = viewOptions,
-                            )
-                        libraryDisplayInfoDao.saveItem(libraryDisplayInfo)
-                    }
+                    val libraryDisplayInfo =
+                        LibraryDisplayInfo(
+                            userId = user.rowId,
+                            itemId = collectionFilter.libraryDisplayInfoIdOverride ?: itemId,
+                            sort = newSort.sort,
+                            direction = newSort.direction,
+                            filter = newFilter,
+                            viewOptions = viewOptions,
+                        )
+                    libraryDisplayInfoCache.saveItemDebounced(libraryDisplayInfo)
                 }
             }
         }
 
+        private fun isSlimGrid(viewOptions: ViewOptions = state.value.viewOptions): Boolean =
+            viewOptions.type == ViewOptionsType.GRID && !viewOptions.showDetails && !viewOptions.showBackdrop
+
         override fun saveViewOptions(viewOptions: ViewOptions) {
+            val previous = state.value.viewOptions
             displayChanged = true
             position = 0
             _state.update { it.copy(viewOptions = viewOptions) }
-            viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
-                saveLibraryDisplayInfo(viewOptions = viewOptions)
-                if (!viewOptions.showBackdrop) {
+            saveLibraryDisplayInfo(viewOptions = viewOptions)
+            if (!viewOptions.showBackdrop) {
+                viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
                     backdropService.clearBackdrop()
                 }
+            }
+            val needsReloadForFields =
+                (isSlimGrid(previous) && !isSlimGrid(viewOptions)) || previous.imageType != viewOptions.imageType
+            val currentItems = state.value.items.successValue
+            if (needsReloadForFields && currentItems != null && currentItems !is ApiRequestPager<*>) {
+                loadResults(false, state.value.sortAndDirection, recursive, state.value.filter, useSeriesForPrimary)
             }
         }
 
@@ -566,11 +725,48 @@ class CollectionFolderViewModel
                 val kept = if (stillOwner()) collections else null
                 if (kept != null) {
                     showCollections(kept) { group }
+                    prioritizeMarks(kept.shown(group).take(VIEWPORT_MARKS_BATCH).map { it.id })
                     return
                 }
             }
             _state.update { it.copy(collectionGroup = group, items = DataLoadingState.Loading) }
             loadResults(true, state.value.sortAndDirection, recursive, state.value.filter, useSeriesForPrimary)
+        }
+
+        override fun prioritizeMarks(ids: List<UUID>) {
+            if (ids.isEmpty()) return
+            synchronized(marksQueueLock) {
+                if (pendingMarkIds.isEmpty()) return
+                for (id in ids) {
+                    if (id in pendingMarkIds) {
+                        prioritizedMarkIds.addLast(id)
+                    }
+                }
+            }
+        }
+
+        override fun stampDestination(destination: Destination): Boolean {
+            if (!stillOwner() || ceiling != null) return false
+            val userId = member?.id ?: return false
+            return when (destination) {
+                is Destination.MediaItem -> {
+                    destination.stampOpening(epoch, userId)
+                    true
+                }
+
+                is Destination.SeriesOverview -> {
+                    destination.stampOpening(epoch, userId)
+                    true
+                }
+
+                else -> {
+                    false
+                }
+            }
+        }
+
+        override fun recordCardWidth(widthPx: Int) {
+            savedCollectionsStore.recordCardWidth(widthPx)
         }
 
         /** Every collection's tags, to find which groups the member has collections in. */
@@ -718,6 +914,7 @@ class CollectionFolderViewModel
             request: GetItemsRequest,
             sortAndDirection: SortAndDirection,
             filter: GetItemsFilter,
+            viewOptions: ViewOptions = state.value.viewOptions,
         ): GetItemsRequest? {
             val grouped =
                 BuildConfig.FLAVOR == "weaselfin" && filter.override == GetItemsFilterOverride.NONE &&
@@ -726,6 +923,7 @@ class CollectionFolderViewModel
             if (!grouped) return null
             val directAdultFolder =
                 PerfFeatures.collections && request.recursive == false && request.parentId != null && owner != null && ceiling == null
+            val slimGrid = directAdultFolder && isSlimGrid(viewOptions)
             return request.copy(
                 // Drop the local shortcut, retaining the member’s explicit tag filter.
                 tags = filter.tags,
@@ -736,10 +934,19 @@ class CollectionFolderViewModel
                     ),
                 // The server sorts before projecting. Box sets have no playable media sources. A title count makes
                 // Jellyfin resolve and check every collection's members, so it waits for the status pass.
+                // Default poster grids (no details, no backdrop) drop OVERVIEW (~50% smaller JSON).
                 fields =
                     when {
                         !PerfFeatures.collections -> {
                             (request.fields.orEmpty() + ItemFields.TAGS + ItemFields.CHILD_COUNT).distinct()
+                        }
+
+                        slimGrid && manageMedia -> {
+                            slimManageFields
+                        }
+
+                        slimGrid -> {
+                            slimPosterFields
                         }
 
                         directAdultFolder && !manageMedia -> {
@@ -749,6 +956,12 @@ class CollectionFolderViewModel
                         else -> {
                             firstCollectionFields
                         }
+                    },
+                enableImageTypes =
+                    if (slimGrid) {
+                        listOf(viewOptions.imageType.imageType)
+                    } else {
+                        request.enableImageTypes
                     },
                 // Grid, header, thumb fallback and backdrop use only the first image of each type.
                 imageTypeLimit = if (directAdultFolder) 1 else request.imageTypeLimit,
@@ -898,6 +1111,7 @@ class CollectionFolderViewModel
             read: GroupRead,
             pending: Deferred<List<BaseItemDto>>?,
             trace: Long?,
+            onShown: ((CollectionIndex) -> Unit)? = null,
         ) {
             val name = CollectionGroups.firstGroup
             val rows =
@@ -933,20 +1147,25 @@ class CollectionFolderViewModel
             }
             val prefix = CollectionIndex.build(mapOf(name to chosen), useSeriesForPrimary, null)
             val job = currentCoroutineContext().job
-            synchronized(markLock) {
-                job.ensureActive()
-                if (displayChanged || !stillOwner() || !listedFolder(read.policy, read.query.parentId) ||
-                    state.value.items !is DataLoadingState.Loading ||
-                    serverRepository.currentUser != member || serverRepository.currentUserDto?.let {
-                        it.id == member?.id && it.policy == read.policy
-                    } != true ||
-                    revision != HomeFreshness.mark()
-                ) {
-                    return
+            val shown =
+                synchronized(markLock) {
+                    job.ensureActive()
+                    if (displayChanged || !stillOwner() || !listedFolder(read.policy, read.query.parentId) ||
+                        state.value.items !is DataLoadingState.Loading ||
+                        serverRepository.currentUser != member || serverRepository.currentUserDto?.let {
+                            it.id == member?.id && it.policy == read.policy
+                        } != true ||
+                        revision != HomeFreshness.mark()
+                    ) {
+                        false
+                    } else {
+                        showOpening(prefix)
+                        PerfTrace.stage("collections_group_shown", trace)
+                        true
+                    }
                 }
-                showOpening(prefix)
-                PerfTrace.stage("collections_group_shown", trace)
-            }
+            if (!shown) return
+            onShown?.invoke(prefix)
             // The full request may still be on the wire. Remove an obsolete opening immediately,
             // even if the host has yet to tear down the page or the server never answers.
             serverRepository.sessionEpoch.first { it != epoch }
@@ -983,6 +1202,7 @@ class CollectionFolderViewModel
             filter: GetItemsFilter,
             offerGroup: Boolean,
             trace: Long?,
+            onOpeningShown: ((CollectionIndex) -> Unit)? = null,
         ): List<BaseItemDto> =
             coroutineScope {
                 val early = claimEarlyCollections(request)
@@ -1003,7 +1223,9 @@ class CollectionFolderViewModel
                         if (offerGroup) PerfTrace.stage("collections_group_skipped", trace)
                         null
                     } else {
-                        launch { openingGroup(read, early?.groupReply, trace) }
+                        launch(start = CoroutineStart.UNDISPATCHED) {
+                            openingGroup(read, early?.groupReply, trace, onOpeningShown)
+                        }
                     }
                 try {
                     whole?.await() ?: GetItemsRequestHandler.execute(api, request).content.items
@@ -1014,180 +1236,483 @@ class CollectionFolderViewModel
                 }
             }
 
+        private fun isAuthOrNotFound(ex: Throwable): Boolean =
+            generateSequence(ex) { it.cause }.take(8).any {
+                it is InvalidStatusException && (it.status == 401 || it.status == 403 || it.status == 404)
+            }
+
+        private fun purgeCurrentFolderCaches() {
+            owner?.let { folder ->
+                savedCollections.invalidateAll(savedCollections.asMap().keys.filter { it.owner == folder })
+                parents.invalidate(folder)
+                grids.invalidateAll(grids.asMap().keys.filter { it.owner == folder })
+            }
+            member?.let { user ->
+                savedCollectionsStore.purgeUser(user.serverId, user.id, user.rowId)
+            }
+        }
+
+        private fun isDefaultCollectionsListing(
+            all: GetItemsRequest,
+            sortAndDirection: SortAndDirection,
+            filter: GetItemsFilter,
+        ): Boolean =
+            all.recursive == false &&
+                all.parentId != null &&
+                all.parentId == itemId.toUUIDOrNull() &&
+                all.tags.isNullOrEmpty() &&
+                sortAndDirection == SortAndDirection.DEFAULT &&
+                filter == GetItemsFilter() &&
+                state.value.collectionGroup == null
+
+        private fun clearPendingMarkQueue() {
+            synchronized(marksQueueLock) {
+                pendingMarkIds.clear()
+                prioritizedMarkIds.clear()
+            }
+        }
+
+        private fun nextMarkBatch(maxSize: Int): List<UUID> =
+            synchronized(marksQueueLock) {
+                if (pendingMarkIds.isEmpty()) return emptyList()
+                val batch = ArrayList<UUID>(minOf(maxSize, pendingMarkIds.size))
+                while (batch.size < maxSize && prioritizedMarkIds.isNotEmpty()) {
+                    val id = prioritizedMarkIds.removeFirst()
+                    if (pendingMarkIds.remove(id)) batch.add(id)
+                }
+                if (batch.size < maxSize) {
+                    val it = pendingMarkIds.iterator()
+                    while (batch.size < maxSize && it.hasNext()) {
+                        batch.add(it.next())
+                        it.remove()
+                    }
+                }
+                batch
+            }
+
         /**
-         * Every member-scoped collection in the server's sort-name order, group by group. Shown
-         * straight away from memory when the page has loaded them before, then refreshed. Watched
-         * and favourite marks follow in a second request: the server takes several seconds to
-         * work them out for every collection, and the posters don't need to wait for them.
+         * Every member-scoped collection in the server's sort-name order, group by group.
+         *
+         * Adults reuse the 30-min SWR memory cache or [SavedCollections] disk/prewarm cache at 0 ms
+         * and silently revalidate in the background. Counts and watched/favorite marks start
+         * viewport-first (top 28 regular cards split into 2×14 parallel micro-batches), reuse
+         * [StreamingServicesCache] for heavy streaming BoxSets (CAN_DELETE-only server lookup when
+         * counts are already cached), and drain remaining IDs across 8 concurrent HTTP/2 chunks.
          */
         private suspend fun loadCollections(
             all: GetItemsRequest,
             sortAndDirection: SortAndDirection,
             filter: GetItemsFilter,
             retained: CollectionIndex? = null,
+            refreshAtNanos: Long? = null,
         ) {
             // Kid content rules (review round 6): a kid or unknown session never uses the saved list; every open fetches
             // fresh through the rules, and a failed fetch leaves nothing from before on screen
             if (!sameSession()) return
             val trace = PerfTrace.token()
+            val now = System.nanoTime()
+            val requestJob = currentCoroutineContext()[Job]
             val key = owner?.takeIf { stillOwner() }?.let { GroupKey(it, all, useSeriesForPrimary) }
             var prior: CollectionIndex? = null
-            val cached =
+            var memoryEntry: CachedCollections? = null
+            val initialCached =
                 retained ?: synchronized(markLock) {
                     groupKey = key
                     prior = collections
                     openingIndex = null
                     collections = null
                     refreshedIds.clear()
-                    key?.let { savedCollections.getIfPresent(it) }
+                    memoryEntry = key?.let { savedCollections.getIfPresent(it) }
+                    memoryEntry?.index
                 }
+
+            var cached = initialCached
+            if (cached == null && retained == null && key != null && PerfFeatures.collections &&
+                !manageMedia && isDefaultCollectionsListing(all, sortAndDirection, filter)
+            ) {
+                val user = member
+                val folderId = itemId.toUUIDOrNull()
+                val policy = serverRepository.currentUserDto?.policy
+                if (user != null && folderId != null && policy != null) {
+                    val prewarmed =
+                        savedCollectionsStore.getMemory(epoch, user, folderId, policy, useSeriesForPrimary)
+                    if (prewarmed != null && stillOwner()) {
+                        cached = prewarmed.index
+                        PerfTrace.stage("collections_memory", trace)
+                    } else {
+                        val saved =
+                            savedCollectionsStore.read(user, folderId, policy, useSeriesForPrimary, trace)
+                        if (saved != null && saved.items.isNotEmpty() && stillOwner()) {
+                            val diskBuckets = CollectionGroups.buckets(saved.items, PerfFeatures.collections)
+                            val diskIndex = CollectionIndex.build(diskBuckets, useSeriesForPrimary, null)
+                            savedCollectionsStore.putMemory(
+                                epoch = epoch,
+                                user = user,
+                                folderId = folderId,
+                                policy = policy,
+                                useSeriesForPrimary = useSeriesForPrimary,
+                                index = diskIndex,
+                                fromDisk = true,
+                                savedAtMillis = saved.savedAt,
+                            )
+                            cached = diskIndex
+                            PerfTrace.stage("collections_disk", trace)
+                        }
+                    }
+                }
+            }
+
             // Status only (marks and title counts) for cards the fresh reply lists, never a card from before
             val known = if (PerfFeatures.collections) cached ?: prior else cached
             _state.update { it.copy(sortAndDirection = sortAndDirection, filter = filter) }
+
+            val entry = memoryEntry
             if (cached != null) {
-                if (retained == null) PerfTrace.stage("collections_memory", trace)
-                if (retained == null) showCollections(cached)
+                if (retained == null && entry != null) {
+                    val ageNanos = now - entry.fetchedAtNanos
+                    val isFreshMemory = ageNanos in 0 until FRESH_MEMORY_NANOS && entry.freshnessMark == HomeFreshness.mark()
+                    PerfTrace.stage("collections_memory", trace)
+                    if (!isFreshMemory) PerfTrace.stage("collections_swr_memory", trace)
+                    showCollections(cached)
+                    if (isFreshMemory && entry.statusComplete && ageNanos in 0 until SKIP_REFRESH_NANOS) {
+                        synchronized(markLock) {
+                            if (sameSession()) {
+                                verifiedLoad = requestJob
+                                validUntil = minOf(validUntil, entry.fetchedAtNanos + FRESH_MEMORY_NANOS)
+                            }
+                        }
+                        return
+                    }
+                } else if (retained == null) {
+                    // Prewarmed or disk snapshot: publish immediately (0 ms spinner!) and run silent SWR refresh.
+                    showCollections(cached)
+                }
             } else {
                 PerfTrace.stage("collections_cold", trace)
                 _state.update { it.copy(items = DataLoadingState.Loading, openingGroup = false, backgroundLoading = LoadingState.Loading) }
             }
+
+            val deferredDeleteHint = PerfFeatures.collections && ItemFields.CAN_DELETE !in all.fields.orEmpty()
+            val statusFieldsHint =
+                when {
+                    deferredDeleteHint -> listOf(ItemFields.CHILD_COUNT, ItemFields.CAN_DELETE)
+                    PerfFeatures.collections -> listOf(ItemFields.CHILD_COUNT)
+                    else -> null
+                }
+            val prefetchedStatus = ConcurrentHashMap<UUID, BaseItemDto>()
+            val prefetchedQueried = ConcurrentHashMap.newKeySet<UUID>()
+            val speculativeStartedIds = ConcurrentHashMap.newKeySet<UUID>()
+            val speculativeFailure = AtomicReference<Throwable?>(null)
+            val viewportMarksRecorded = AtomicBoolean(false)
+            var speculativeViewportJob: Job? = null
+            var speculativeRemainingJob: Job? = null
+
             try {
                 val firstRequest = all.copy(enableUserData = false)
                 val folderServer = serverRepository.currentServer?.let { it.id to it.version }
-                val received = firstCards(firstRequest, sortAndDirection, filter, key != null && known == null, trace)
-                currentCoroutineContext().ensureActive()
-                if (!sameSession()) return
-                // Stock 10.11.5 can return the library roots for a direct BoxSet query.
-                // Retry only that successful but unusable response. Preserve the folder, viewer,
-                // tag and sort, and accept only BoxSets even if the folder contains other kinds.
-                val directFolder =
-                    PerfFeatures.collections && all.recursive == false && all.parentId != null &&
-                        received.any { it.type == BaseItemKind.COLLECTION_FOLDER } &&
-                        received.none { it.type == BaseItemKind.BOX_SET }
-                val listing = if (directFolder) all.copy(includeItemTypes = null) else all
-                val fresh =
-                    if (directFolder) {
-                        PerfTrace.stage("collections_folder_fallback", trace)
-                        GetItemsRequestHandler.execute(api, listing.copy(enableUserData = false)).content.items
-                    } else {
-                        received
-                    }.filter { it.type == BaseItemKind.BOX_SET }
-                currentCoroutineContext().ensureActive()
-                if (!sameSession()) return
-                PerfTrace.stage("collections_query_ready", trace)
-                val buckets = CollectionGroups.buckets(fresh, PerfFeatures.collections)
-                val preview = synchronized(markLock) { openingIndex }
-                PerfTrace.stage("collections_grouped", trace)
-                val deferredDelete = PerfFeatures.collections && ItemFields.CAN_DELETE !in listing.fields.orEmpty()
-                val first = CollectionIndex.build(buckets, useSeriesForPrimary, preview ?: known, deferredDelete)
-                if (preview != null) {
-                    val ids = buckets[CollectionGroups.firstGroup].orEmpty().map { it.id }
-                    when {
-                        ids != preview.cards.map { it.id } -> {
-                            PerfTrace.stage("collections_group_replaced", trace)
-                            folderServer?.let { unsupportedGroups.put(it, true) }
-                        }
+                val userId = member?.id
 
-                        preview.cards.indices.all { first.cards.getOrNull(it) === preview.cards[it] } -> {
-                            PerfTrace.stage("collections_group_identical", trace)
-                        }
-
-                        else -> {
-                            PerfTrace.stage("collections_group_metadata", trace)
-                        }
-                    }
-                }
-                PerfTrace.stage("collections_cards", trace)
-                currentCoroutineContext().ensureActive()
-                val requestJob = currentCoroutineContext()[Job]
-                synchronized(markLock) {
-                    requestJob?.ensureActive()
-                    if (!sameSession()) return
-                    val initial =
-                        if (refreshedIds.isEmpty()) {
-                            first
-                        } else {
-                            val edits =
-                                (collections ?: openingIndex)
-                                    ?.cards
-                                    .orEmpty()
-                                    .filter { it.id in refreshedIds }
-                                    .associate { it.id to it.data.userData }
-                            first.withMarks(edits)
-                        }
-                    if (key != null && stillOwner()) savedCollections.put(key, initial)
-                    // Back may now hide this page without cancelling the pending marks and counts.
-                    verifiedLoad = requestJob
-                    if (initial !== cached) showCollections(initial)
-                }
-                if (fresh.isEmpty() || !sameSession()) return
-                PerfTrace.stage("collections_marks_start", trace)
-                // Settings may open over this page. If Delete was hidden on entry, collect its
-                // server permission with the counts so enabling it later still uses a server verdict.
-                val status =
-                    GetItemsRequestHandler
-                        .execute(
-                            api,
-                            listing.copy(
-                                fields =
-                                    when {
-                                        deferredDelete -> listOf(ItemFields.CHILD_COUNT, ItemFields.CAN_DELETE)
-                                        PerfFeatures.collections -> listOf(ItemFields.CHILD_COUNT)
-                                        else -> null
-                                    },
-                                enableImages = false,
-                                enableImageTypes = null,
-                                imageTypeLimit = null,
-                            ),
-                        ).content.items
-                val userData = status.associate { it.id to it.userData }
-                val deletable =
-                    if (deferredDelete) {
-                        status.mapNotNullTo(mutableSetOf()) { dto ->
-                            dto.id.takeIf { dto.type == BaseItemKind.BOX_SET && dto.canDelete == true }
-                        }
-                    } else {
-                        null
-                    }
-                val counts =
-                    if (PerfFeatures.collections) {
-                        status.mapNotNull { dto -> dto.childCount?.let { dto.id to it } }.toMap()
-                    } else {
-                        emptyMap()
-                    }
-                currentCoroutineContext().ensureActive()
-                PerfTrace.stage("collections_marks_ready", trace)
-                synchronized(markLock) {
-                    requestJob?.ensureActive()
-                    val current = collections ?: return
-                    if (!sameSession() || !current.sameQuery(first)) return
-                    val marks = if (refreshedIds.isEmpty()) userData else userData - refreshedIds
-                    // Remove a deleted or no longer visible collection even if it was just edited.
-                    val last =
-                        when {
-                            current.cards.any { it.id !in userData } -> {
-                                val remaining = fresh.filter { it.id in userData }
-                                val grouped = CollectionGroups.buckets(remaining, PerfFeatures.collections)
-                                CollectionIndex.build(grouped, useSeriesForPrimary, current).withStatus(marks, counts, deletable)
-                            }
-
-                            PerfFeatures.collections -> {
-                                current.withStatus(marks, counts, deletable)
-                            }
-
-                            else -> {
-                                val marked =
-                                    buckets.mapValues { (_, items) ->
-                                        items.map { it.copy(userData = marks[it.id] ?: it.userData) }
+                val finalIndex: CollectionIndex? =
+                    coroutineScope {
+                        fun startViewportMarks(cards: List<BaseItem>) {
+                            if (speculativeViewportJob != null || !PerfFeatures.collections || !stillOwner() || userId == null) return
+                            val topIds =
+                                cards
+                                    .asSequence()
+                                    .filterNot { StreamingCollections.isStreamingCollection(it.data) }
+                                    .take(VIEWPORT_MARKS_BATCH)
+                                    .map { it.id }
+                                    .toList()
+                            if (topIds.isEmpty()) return
+                            speculativeStartedIds.addAll(topIds)
+                            val microBatches = topIds.chunked(VIEWPORT_MICRO_BATCH)
+                            speculativeViewportJob =
+                                launch(WholphinDispatchers.IO) {
+                                    val allSucceeded = AtomicBoolean(true)
+                                    coroutineScope {
+                                        for (batchIds in microBatches) {
+                                            launch(WholphinDispatchers.IO) {
+                                                try {
+                                                    val items =
+                                                        GetItemsRequestHandler
+                                                            .execute(
+                                                                api,
+                                                                GetItemsRequest(
+                                                                    userId = userId,
+                                                                    ids = batchIds,
+                                                                    fields = statusFieldsHint,
+                                                                    enableImages = false,
+                                                                    enableImageTypes = null,
+                                                                    enableUserData = true,
+                                                                    enableTotalRecordCount = false,
+                                                                ),
+                                                            ).content.items
+                                                    currentCoroutineContext().ensureActive()
+                                                    if (!sameSession()) {
+                                                        allSucceeded.set(false)
+                                                        return@launch
+                                                    }
+                                                    prefetchedQueried.addAll(batchIds)
+                                                    for (dto in items) prefetchedStatus[dto.id] = dto
+                                                    applySpeculativeStatus(items, key)
+                                                } catch (ex: CancellationException) {
+                                                    throw ex
+                                                } catch (ex: Exception) {
+                                                    allSucceeded.set(false)
+                                                    if (isAuthOrNotFound(ex) || ex.isStaleSession()) {
+                                                        speculativeFailure.compareAndSet(null, ex)
+                                                    } else {
+                                                        Timber.d(ex, "Speculative viewport marks skipped")
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                CollectionIndex.build(marked, useSeriesForPrimary, current)
+                                    if (allSucceeded.get() && sameSession() && topIds.size >= VIEWPORT_MARKS_BATCH &&
+                                        viewportMarksRecorded.compareAndSet(false, true)
+                                    ) {
+                                        PerfTrace.stage("collections_viewport_marks_ready", trace)
+                                    }
+                                }
+                        }
+
+                        // On SWR / disk hit with a full catalog, fire top-28 viewport marks AND remaining regular
+                        // chunks at t=0 in parallel with the 693-item listing so all marks finish ~600-800 ms sooner.
+                        if (cached != null && PerfFeatures.collections && stillOwner() &&
+                            (cached.cards.size > VIEWPORT_MARKS_BATCH || cached.cards.any { StreamingCollections.isStreamingCollection(it.data) })
+                        ) {
+                            startViewportMarks(cached.cards)
+                            if (userId != null) {
+                                val cachedRemainingIds =
+                                    cached.cards
+                                        .asSequence()
+                                        .filterNot { StreamingCollections.isStreamingCollection(it.data) }
+                                        .drop(VIEWPORT_MARKS_BATCH)
+                                        .map { it.id }
+                                        .filterNot { it in speculativeStartedIds }
+                                        .toList()
+                                if (cachedRemainingIds.isNotEmpty()) {
+                                    speculativeStartedIds.addAll(cachedRemainingIds)
+                                    val specSem = Semaphore(MARKS_CONCURRENCY)
+                                    speculativeRemainingJob =
+                                        launch(WholphinDispatchers.IO) {
+                                            coroutineScope {
+                                                for (chunkIds in cachedRemainingIds.chunked(MARKS_CHUNK_SIZE)) {
+                                                    launch(WholphinDispatchers.IO) {
+                                                        try {
+                                                            val items =
+                                                                specSem.withPermit {
+                                                                    GetItemsRequestHandler
+                                                                        .execute(
+                                                                            api,
+                                                                            GetItemsRequest(
+                                                                                userId = userId,
+                                                                                ids = chunkIds,
+                                                                                fields = statusFieldsHint,
+                                                                                enableImages = false,
+                                                                                enableImageTypes = null,
+                                                                                enableUserData = true,
+                                                                                enableTotalRecordCount = false,
+                                                                            ),
+                                                                        ).content.items
+                                                                }
+                                                            currentCoroutineContext().ensureActive()
+                                                            if (!sameSession()) return@launch
+                                                            prefetchedQueried.addAll(chunkIds)
+                                                            for (dto in items) prefetchedStatus[dto.id] = dto
+                                                            applySpeculativeStatus(items, key)
+                                                        } catch (ex: CancellationException) {
+                                                            throw ex
+                                                        } catch (ex: Exception) {
+                                                            if (isAuthOrNotFound(ex) || ex.isStaleSession()) {
+                                                                speculativeFailure.compareAndSet(null, ex)
+                                                            } else {
+                                                                Timber.d(ex, "Speculative remaining marks chunk skipped")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                }
                             }
                         }
-                    requestJob?.ensureActive()
-                    if (last !== current && sameSession()) {
-                        if (key != null && stillOwner()) savedCollections.put(key, last)
-                        showCollections(last)
+
+                        val received =
+                            firstCards(
+                                request = firstRequest,
+                                sort = sortAndDirection,
+                                filter = filter,
+                                offerGroup = key != null && known == null,
+                                trace = trace,
+                                onOpeningShown = { prefix ->
+                                    if (prefix.cards.size >= MIN_EARLY_VIEWPORT_MARKS) {
+                                        startViewportMarks(prefix.cards)
+                                    }
+                                },
+                            )
+
+                        speculativeFailure.get()?.let { throw it }
+                        currentCoroutineContext().ensureActive()
+                        if (!sameSession()) {
+                            speculativeViewportJob?.cancel()
+                            speculativeRemainingJob?.cancel()
+                            return@coroutineScope null
+                        }
+                        // Stock 10.11.5 can return the library roots for a direct BoxSet query.
+                        // Retry only that successful but unusable response. Preserve the folder, viewer,
+                        // tag and sort, and accept only BoxSets even if the folder contains other kinds.
+                        val directFolder =
+                            PerfFeatures.collections && all.recursive == false && all.parentId != null &&
+                                received.any { it.type == BaseItemKind.COLLECTION_FOLDER } &&
+                                received.none { it.type == BaseItemKind.BOX_SET }
+                        val listing = if (directFolder) all.copy(includeItemTypes = null) else all
+                        val fresh =
+                            if (directFolder) {
+                                PerfTrace.stage("collections_folder_fallback", trace)
+                                GetItemsRequestHandler.execute(api, listing.copy(enableUserData = false)).content.items
+                            } else {
+                                received
+                            }.filter { it.type == BaseItemKind.BOX_SET }
+                        currentCoroutineContext().ensureActive()
+                        if (!sameSession()) {
+                            speculativeViewportJob?.cancel()
+                            speculativeRemainingJob?.cancel()
+                            return@coroutineScope null
+                        }
+                        PerfTrace.stage("collections_query_ready", trace)
+                        val buckets = CollectionGroups.buckets(fresh, PerfFeatures.collections)
+                        val preview = synchronized(markLock) { openingIndex }
+                        PerfTrace.stage("collections_grouped", trace)
+                        val deferredDelete = PerfFeatures.collections && ItemFields.CAN_DELETE !in listing.fields.orEmpty()
+                        val baseKnown = preview ?: synchronized(markLock) { collections } ?: known
+                        var first = CollectionIndex.build(buckets, useSeriesForPrimary, baseKnown, deferredDelete)
+                        if (prefetchedStatus.isNotEmpty()) {
+                            val preMarks = prefetchedStatus.mapValues { it.value.userData }
+                            val preCounts = prefetchedStatus.mapNotNull { (id, dto) -> dto.childCount?.let { id to it } }.toMap()
+                            first = first.withStatus(preMarks, preCounts, deletable = null)
+                        }
+                        if (preview != null) {
+                            val ids = buckets[CollectionGroups.firstGroup].orEmpty().map { it.id }
+                            when {
+                                ids != preview.cards.map { it.id } -> {
+                                    PerfTrace.stage("collections_group_replaced", trace)
+                                    folderServer?.let { unsupportedGroups.put(it, true) }
+                                }
+
+                                preview.cards.indices.all { first.cards.getOrNull(it) === preview.cards[it] } -> {
+                                    PerfTrace.stage("collections_group_identical", trace)
+                                }
+
+                                else -> {
+                                    PerfTrace.stage("collections_group_metadata", trace)
+                                }
+                            }
+                        }
+                        PerfTrace.stage("collections_cards", trace)
+                        currentCoroutineContext().ensureActive()
+                        val fetchedNanos = refreshAtNanos ?: System.nanoTime()
+                        val publishedInitial: CollectionIndex? =
+                            synchronized(markLock) {
+                                requestJob?.ensureActive()
+                                if (!sameSession()) {
+                                    null
+                                } else {
+                                    val initial =
+                                        if (refreshedIds.isEmpty()) {
+                                            first
+                                        } else {
+                                            val edits =
+                                                (collections ?: openingIndex)
+                                                    ?.cards
+                                                    .orEmpty()
+                                                    .filter { it.id in refreshedIds }
+                                                    .associate { it.id to it.data.userData }
+                                            first.withMarks(edits)
+                                        }
+                                    if (key != null && stillOwner()) {
+                                        savedCollections.put(
+                                            key,
+                                            CachedCollections(
+                                                index = initial,
+                                                fetchedAtNanos = fetchedNanos,
+                                                freshnessMark = revision,
+                                                statusComplete = fresh.isEmpty(),
+                                            ),
+                                        )
+                                    }
+                                    // Back may now hide this page without cancelling the pending marks and counts.
+                                    verifiedLoad = requestJob
+                                    if (refreshAtNanos != null) validUntil = maxOf(validUntil, refreshAtNanos + FRESH_MEMORY_NANOS)
+                                    if (initial !== cached) showCollections(initial)
+                                    initial
+                                }
+                            }
+                        if (publishedInitial == null || fresh.isEmpty() || !sameSession()) {
+                            speculativeViewportJob?.cancel()
+                            speculativeRemainingJob?.cancel()
+                            return@coroutineScope null
+                        }
+
+                        // Keep shared memory warm with the fresh listing before background marks finish.
+                        updateSharedMemory(publishedInitial, fromDisk = false)
+
+                        PerfTrace.stage("collections_marks_start", trace)
+                        val statusFields =
+                            when {
+                                deferredDelete -> listOf(ItemFields.CHILD_COUNT, ItemFields.CAN_DELETE)
+                                PerfFeatures.collections -> listOf(ItemFields.CHILD_COUNT)
+                                else -> null
+                            }
+                        val useChunkedMarks =
+                            PerfFeatures.collections &&
+                                stillOwner() &&
+                                userId != null &&
+                                (
+                                    publishedInitial.cards.size > VIEWPORT_MARKS_BATCH ||
+                                        publishedInitial.cards.any { StreamingCollections.isStreamingCollection(it.data) }
+                                )
+
+                        if (useChunkedMarks) {
+                            loadChunkedCollectionStatus(
+                                userId = userId!!,
+                                first = first,
+                                fresh = fresh,
+                                statusFields = statusFields,
+                                deferredDelete = deferredDelete,
+                                speculativeViewportJob = speculativeViewportJob,
+                                speculativeRemainingJob = speculativeRemainingJob,
+                                speculativeStartedIds = speculativeStartedIds,
+                                speculativeFailure = speculativeFailure,
+                                viewportMarksRecorded = viewportMarksRecorded,
+                                prefetchedStatus = prefetchedStatus,
+                                prefetchedQueried = prefetchedQueried,
+                                key = key,
+                                requestJob = requestJob,
+                                fetchedNanos = fetchedNanos,
+                                refreshAtNanos = refreshAtNanos,
+                                trace = trace,
+                            )
+                        } else {
+                            speculativeViewportJob?.cancel()
+                            speculativeRemainingJob?.cancel()
+                            loadSingleCollectionStatus(
+                                listing = listing,
+                                buckets = buckets,
+                                first = first,
+                                fresh = fresh,
+                                statusFields = statusFields,
+                                deferredDelete = deferredDelete,
+                                key = key,
+                                requestJob = requestJob,
+                                fetchedNanos = fetchedNanos,
+                                refreshAtNanos = refreshAtNanos,
+                                trace = trace,
+                            )
+                        }
                     }
+                if (finalIndex != null && sameSession()) {
+                    persistCollectionsSnapshot(finalIndex)
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -1198,15 +1723,9 @@ class CollectionFolderViewModel
                     openingIndex = null
                 }
                 Timber.e(ex, "Exception while loading collections")
-                val denied =
-                    generateSequence<Throwable>(ex) { it.cause }.take(8).any {
-                        it is InvalidStatusException && (it.status == 401 || it.status == 403)
-                    }
+                val denied = isAuthOrNotFound(ex)
                 if (denied || ex.isStaleSession()) {
-                    owner?.let { folder ->
-                        savedCollections.invalidateAll(savedCollections.asMap().keys.filter { it.owner == folder })
-                        parents.invalidate(folder)
-                    }
+                    purgeCurrentFolderCaches()
                 }
                 if (denied || ex.isStaleSession() || !stillOwner() || state.value.openingGroup ||
                     state.value.items !is DataLoadingState.Success
@@ -1222,7 +1741,537 @@ class CollectionFolderViewModel
                     }
                 }
             } finally {
+                clearPendingMarkQueue()
                 if (!sameSession()) discardOpening()
+            }
+        }
+
+        private fun applySpeculativeStatus(
+            items: List<BaseItemDto>,
+            key: GroupKey?,
+        ) {
+            if (items.isEmpty()) return
+            val userData = items.associate { it.id to it.userData }
+            val counts = items.mapNotNull { dto -> dto.childCount?.let { dto.id to it } }.toMap()
+            synchronized(markLock) {
+                if (!sameSession()) return
+                val marks = if (refreshedIds.isEmpty()) userData else userData - refreshedIds
+                val opening = openingIndex
+                if (opening != null) {
+                    val updated = opening.withStatus(marks, counts, deletable = null)
+                    if (updated !== opening) showOpening(updated)
+                    return
+                }
+                val current = collections ?: return
+                val updated = current.withStatus(marks, counts, deletable = null)
+                if (updated !== current) {
+                    if (key != null && stillOwner()) {
+                        val existing = savedCollections.getIfPresent(key)
+                        savedCollections.put(
+                            key,
+                            CachedCollections(
+                                index = updated,
+                                fetchedAtNanos = existing?.fetchedAtNanos ?: System.nanoTime(),
+                                freshnessMark = existing?.freshnessMark ?: revision,
+                                statusComplete = existing?.statusComplete ?: false,
+                            ),
+                        )
+                    }
+                    showCollections(updated)
+                }
+            }
+        }
+
+        private suspend fun loadSingleCollectionStatus(
+            listing: GetItemsRequest,
+            buckets: Map<String?, List<BaseItemDto>>,
+            first: CollectionIndex,
+            fresh: List<BaseItemDto>,
+            statusFields: List<ItemFields>?,
+            deferredDelete: Boolean,
+            key: GroupKey?,
+            requestJob: Job?,
+            fetchedNanos: Long,
+            refreshAtNanos: Long?,
+            trace: Long?,
+        ): CollectionIndex? {
+            // Settings may open over this page. If Delete was hidden on entry, collect its
+            // server permission with the counts so enabling it later still uses a server verdict.
+            val status =
+                GetItemsRequestHandler
+                    .execute(
+                        api,
+                        listing.copy(
+                            fields = statusFields,
+                            enableImages = false,
+                            enableImageTypes = null,
+                            imageTypeLimit = null,
+                        ),
+                    ).content.items
+            val userData = status.associate { it.id to it.userData }
+            val deletable =
+                if (deferredDelete) {
+                    status.mapNotNullTo(mutableSetOf()) { dto ->
+                        dto.id.takeIf { dto.type == BaseItemKind.BOX_SET && dto.canDelete == true }
+                    }
+                } else {
+                    null
+                }
+            val counts =
+                if (PerfFeatures.collections) {
+                    status.mapNotNull { dto -> dto.childCount?.let { dto.id to it } }.toMap()
+                } else {
+                    emptyMap()
+                }
+            currentCoroutineContext().ensureActive()
+            PerfTrace.stage("collections_marks_ready", trace)
+            return synchronized(markLock) {
+                requestJob?.ensureActive()
+                val current = collections ?: return null
+                if (!sameSession() || !current.sameQuery(first)) return null
+                val marks = if (refreshedIds.isEmpty()) userData else userData - refreshedIds
+                // Remove a deleted or no longer visible collection even if it was just edited.
+                val last =
+                    when {
+                        current.cards.any { it.id !in userData } -> {
+                            val remaining = fresh.filter { it.id in userData }
+                            val grouped = CollectionGroups.buckets(remaining, PerfFeatures.collections)
+                            CollectionIndex.build(grouped, useSeriesForPrimary, current).withStatus(marks, counts, deletable)
+                        }
+
+                        PerfFeatures.collections -> {
+                            current.withStatus(marks, counts, deletable)
+                        }
+
+                        else -> {
+                            val marked =
+                                buckets.mapValues { (_, items) ->
+                                    items.map { it.copy(userData = marks[it.id] ?: it.userData) }
+                                }
+                            CollectionIndex.build(marked, useSeriesForPrimary, current)
+                        }
+                    }
+                requestJob?.ensureActive()
+                if (sameSession()) {
+                    if (key != null && stillOwner()) {
+                        savedCollections.put(
+                            key,
+                            CachedCollections(
+                                index = last,
+                                fetchedAtNanos = fetchedNanos,
+                                freshnessMark = revision,
+                                statusComplete = true,
+                            ),
+                        )
+                    }
+                    if (refreshAtNanos != null) validUntil = maxOf(validUntil, refreshAtNanos + FRESH_MEMORY_NANOS)
+                    if (last !== current) showCollections(last)
+                }
+                last
+            }
+        }
+
+        /**
+         * Fast adult status pass (all stages run in parallel with no serial viewport barrier):
+         * 1. Priority viewport micro-batches (top 28 regular collections split into 2×14 parallel
+         *    requests, if not already prefetched at t=0);
+         * 2. Streaming services counts reused directly from [StreamingServicesCache] (no slow server
+         *    UserData): IDs missing counts use `statusFields` with `enableUserData = false`, while
+         *    IDs that already have cached counts only fetch `ItemFields.CAN_DELETE` (omitting slow
+         *    `ItemFields.CHILD_COUNT`) when [deferredDelete] is true;
+         * 3. Parallel HTTP/2 chunking ([MARKS_CONCURRENCY] = 8, [MARKS_CHUNK_SIZE] = 32) with dynamic
+         *    [prioritizeMarks] support when the user picks a group chip or scrolls.
+         */
+        private suspend fun loadChunkedCollectionStatus(
+            userId: UUID,
+            first: CollectionIndex,
+            fresh: List<BaseItemDto>,
+            statusFields: List<ItemFields>?,
+            deferredDelete: Boolean,
+            speculativeViewportJob: Job?,
+            speculativeRemainingJob: Job?,
+            speculativeStartedIds: MutableSet<UUID>,
+            speculativeFailure: AtomicReference<Throwable?>,
+            viewportMarksRecorded: AtomicBoolean,
+            prefetchedStatus: ConcurrentHashMap<UUID, BaseItemDto>,
+            prefetchedQueried: MutableSet<UUID>,
+            key: GroupKey?,
+            requestJob: Job?,
+            fetchedNanos: Long,
+            refreshAtNanos: Long?,
+            trace: Long?,
+        ): CollectionIndex? {
+            val (streamingCards, regularCards) =
+                first.cards.partition { StreamingCollections.isStreamingCollection(it.data) }
+            val returnedIds = ConcurrentHashMap.newKeySet<UUID>()
+            val queriedIds = ConcurrentHashMap.newKeySet<UUID>()
+            val allDeletable = ConcurrentHashMap.newKeySet<UUID>()
+
+            fun applyProgressiveBatch(
+                items: List<BaseItemDto>,
+                includeUserData: Boolean,
+            ) {
+                if (items.isEmpty()) return
+                val userData = if (includeUserData) items.associate { it.id to it.userData } else emptyMap()
+                val counts = items.mapNotNull { dto -> dto.childCount?.let { dto.id to it } }.toMap()
+                if (deferredDelete) {
+                    for (dto in items) {
+                        if (dto.type == BaseItemKind.BOX_SET && dto.canDelete == true) allDeletable.add(dto.id)
+                    }
+                }
+                if (userData.isEmpty() && counts.isEmpty()) return
+                synchronized(markLock) {
+                    requestJob?.ensureActive()
+                    val current = collections ?: return
+                    if (!sameSession() || !current.sameQuery(first)) return
+                    val marks = if (refreshedIds.isEmpty()) userData else userData - refreshedIds
+                    val next = current.withStatus(marks, counts, deletable = null)
+                    if (next !== current && sameSession()) {
+                        if (key != null && stillOwner()) {
+                            savedCollections.put(
+                                key,
+                                CachedCollections(
+                                    index = next,
+                                    fetchedAtNanos = fetchedNanos,
+                                    freshnessMark = revision,
+                                    statusComplete = false,
+                                ),
+                            )
+                        }
+                        showCollections(next)
+                    }
+                }
+            }
+
+            // Top 28 regular collections not already started at t=0 / firstGroup.
+            val viewportMissing =
+                regularCards
+                    .take(VIEWPORT_MARKS_BATCH)
+                    .map { it.id }
+                    .filterNot { it in speculativeStartedIds || it in prefetchedQueried }
+
+            // Queue remaining regular collection IDs in top-down display order.
+            val remainingRegularIds =
+                regularCards
+                    .drop(VIEWPORT_MARKS_BATCH)
+                    .map { it.id }
+                    .filterNot { it in speculativeStartedIds || it in prefetchedQueried }
+            synchronized(marksQueueLock) {
+                pendingMarkIds.clear()
+                prioritizedMarkIds.clear()
+                pendingMarkIds.addAll(remainingRegularIds)
+            }
+
+            // If user already picked a non-ALL group while loading, prioritize its top cards immediately.
+            state.value.collectionGroup?.let { activeGroup ->
+                prioritizeMarks(first.shown(activeGroup).take(VIEWPORT_MARKS_BATCH).map { it.id })
+            }
+
+            val semaphore = Semaphore(MARKS_CONCURRENCY)
+            coroutineScope {
+                // Launch viewport micro-batches (2×14) and join any t=0 speculative batch IN PARALLEL
+                // with regular workers and streaming BoxSets (no serial barrier before workers start).
+                if (viewportMissing.isNotEmpty() || speculativeViewportJob != null) {
+                    launch(WholphinDispatchers.IO) {
+                        coroutineScope {
+                            if (speculativeViewportJob != null) {
+                                launch(WholphinDispatchers.IO) {
+                                    speculativeViewportJob.join()
+                                    speculativeFailure.get()?.let { throw it }
+                                }
+                            }
+                            for (batchIds in viewportMissing.chunked(VIEWPORT_MICRO_BATCH)) {
+                                launch(WholphinDispatchers.IO) {
+                                    val viewportItems =
+                                        GetItemsRequestHandler
+                                            .execute(
+                                                api,
+                                                GetItemsRequest(
+                                                    userId = userId,
+                                                    ids = batchIds,
+                                                    fields = statusFields,
+                                                    enableImages = false,
+                                                    enableImageTypes = null,
+                                                    enableUserData = true,
+                                                    enableTotalRecordCount = false,
+                                                ),
+                                            ).content.items
+                                    currentCoroutineContext().ensureActive()
+                                    if (!sameSession()) return@launch
+                                    queriedIds.addAll(batchIds)
+                                    for (dto in viewportItems) returnedIds.add(dto.id)
+                                    applyProgressiveBatch(viewportItems, includeUserData = true)
+                                }
+                            }
+                        }
+                        if (sameSession() && speculativeStartedIds.all { it in prefetchedQueried } &&
+                            viewportMarksRecorded.compareAndSet(false, true)
+                        ) {
+                            PerfTrace.stage("collections_viewport_marks_ready", trace)
+                        }
+                    }
+                }
+
+                if (speculativeRemainingJob != null) {
+                    launch(WholphinDispatchers.IO) {
+                        speculativeRemainingJob.join()
+                        speculativeFailure.get()?.let { throw it }
+                    }
+                }
+
+                // Parallel HTTP/2 workers for regular collections.
+                val workerCount =
+                    if (remainingRegularIds.isEmpty()) {
+                        0
+                    } else {
+                        minOf(MARKS_CONCURRENCY, (remainingRegularIds.size + MARKS_CHUNK_SIZE - 1) / MARKS_CHUNK_SIZE)
+                    }
+                repeat(workerCount) {
+                    launch(WholphinDispatchers.IO) {
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            if (!sameSession()) break
+                            val batchIds = nextMarkBatch(MARKS_CHUNK_SIZE)
+                            if (batchIds.isEmpty()) break
+                            val batchItems =
+                                semaphore.withPermit {
+                                    GetItemsRequestHandler
+                                        .execute(
+                                            api,
+                                            GetItemsRequest(
+                                                userId = userId,
+                                                ids = batchIds,
+                                                fields = statusFields,
+                                                enableImages = false,
+                                                enableImageTypes = null,
+                                                enableUserData = true,
+                                                enableTotalRecordCount = false,
+                                            ),
+                                        ).content.items
+                                }
+                            currentCoroutineContext().ensureActive()
+                            if (!sameSession()) break
+                            queriedIds.addAll(batchIds)
+                            for (dto in batchItems) returnedIds.add(dto.id)
+                            applyProgressiveBatch(batchItems, includeUserData = true)
+                        }
+                    }
+                }
+
+                // Heavy streaming BoxSets: reuse StreamingServicesCache first, then split fallback cleanly:
+                // 1) IDs missing cached childCount -> statusFields (CHILD_COUNT + optional CAN_DELETE), enableUserData=false;
+                // 2) IDs with cached childCount needing CAN_DELETE -> CAN_DELETE ONLY (no slow CHILD_COUNT!), enableUserData=false.
+                if (streamingCards.isNotEmpty()) {
+                    launch(WholphinDispatchers.IO) {
+                        val streamingIds = streamingCards.map { it.id }.toSet()
+                        val cachedServices =
+                            runCatching { streamingServicesCache.get(api, userId, namesOnly = true) }
+                                .onFailure { ex ->
+                                    if (ex is CancellationException) throw ex
+                                    if (isAuthOrNotFound(ex) || ex.isStaleSession()) throw ex
+                                }.getOrDefault(emptyList())
+                        currentCoroutineContext().ensureActive()
+                        if (!sameSession()) return@launch
+                        val matchedFromCache = cachedServices.filter { it.id in streamingIds }
+                        if (matchedFromCache.isNotEmpty()) {
+                            applyProgressiveBatch(matchedFromCache, includeUserData = false)
+                        }
+                        val cachedIdsWithCount =
+                            matchedFromCache
+                                .mapNotNull { dto -> dto.id.takeIf { dto.childCount != null } }
+                                .toSet()
+                        val missingCountIds = streamingCards.map { it.id }.filterNot { it in cachedIdsWithCount }
+                        val deleteOnlyIds =
+                            if (deferredDelete) {
+                                streamingCards.map { it.id }.filter { it in cachedIdsWithCount }
+                            } else {
+                                emptyList()
+                            }
+                        coroutineScope {
+                            if (missingCountIds.isNotEmpty()) {
+                                for (chunkIds in missingCountIds.chunked(6)) {
+                                    launch(WholphinDispatchers.IO) {
+                                        val missingItems =
+                                            GetItemsRequestHandler
+                                                .execute(
+                                                    api,
+                                                    GetItemsRequest(
+                                                        userId = userId,
+                                                        ids = chunkIds,
+                                                        fields = statusFields,
+                                                        enableImages = false,
+                                                        enableImageTypes = null,
+                                                        enableUserData = false,
+                                                        enableTotalRecordCount = false,
+                                                    ),
+                                                ).content.items
+                                        currentCoroutineContext().ensureActive()
+                                        if (!sameSession()) return@launch
+                                        queriedIds.addAll(chunkIds)
+                                        for (dto in missingItems) returnedIds.add(dto.id)
+                                        applyProgressiveBatch(missingItems, includeUserData = false)
+                                    }
+                                }
+                            }
+                            if (deleteOnlyIds.isNotEmpty()) {
+                                launch(WholphinDispatchers.IO) {
+                                    val deleteItems =
+                                        GetItemsRequestHandler
+                                            .execute(
+                                                api,
+                                                GetItemsRequest(
+                                                    userId = userId,
+                                                    ids = deleteOnlyIds,
+                                                    fields = listOf(ItemFields.CAN_DELETE),
+                                                    enableImages = false,
+                                                    enableImageTypes = null,
+                                                    enableUserData = false,
+                                                    enableTotalRecordCount = false,
+                                                ),
+                                            ).content.items
+                                    currentCoroutineContext().ensureActive()
+                                    if (!sameSession()) return@launch
+                                    queriedIds.addAll(deleteOnlyIds)
+                                    for (dto in deleteItems) returnedIds.add(dto.id)
+                                    applyProgressiveBatch(deleteItems, includeUserData = false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Reconcile the completed speculative viewport batch (including fail-closed auth errors or transient retries).
+            speculativeFailure.get()?.let { throw it }
+            queriedIds.addAll(prefetchedQueried)
+            if (prefetchedStatus.isNotEmpty()) {
+                val prefetchedList = prefetchedStatus.values.toList()
+                for (dto in prefetchedList) {
+                    returnedIds.add(dto.id)
+                }
+                applyProgressiveBatch(prefetchedList, includeUserData = true)
+            }
+            val speculativeMissed =
+                regularCards
+                    .map { it.id }
+                    .filter { it in speculativeStartedIds && it !in prefetchedQueried }
+            if (speculativeMissed.isNotEmpty() && sameSession()) {
+                coroutineScope {
+                    for (retryChunk in speculativeMissed.chunked(MARKS_CHUNK_SIZE)) {
+                        launch(WholphinDispatchers.IO) {
+                            val retryItems =
+                                GetItemsRequestHandler
+                                    .execute(
+                                        api,
+                                        GetItemsRequest(
+                                            userId = userId,
+                                            ids = retryChunk,
+                                            fields = statusFields,
+                                            enableImages = false,
+                                            enableImageTypes = null,
+                                            enableUserData = true,
+                                            enableTotalRecordCount = false,
+                                        ),
+                                    ).content.items
+                            currentCoroutineContext().ensureActive()
+                            if (!sameSession()) return@launch
+                            queriedIds.addAll(retryChunk)
+                            for (dto in retryItems) returnedIds.add(dto.id)
+                            applyProgressiveBatch(retryItems, includeUserData = true)
+                        }
+                    }
+                }
+                if (!sameSession()) return null
+                if (viewportMarksRecorded.compareAndSet(false, true)) {
+                    PerfTrace.stage("collections_viewport_marks_ready", trace)
+                }
+            }
+
+            currentCoroutineContext().ensureActive()
+            PerfTrace.stage("collections_marks_ready", trace)
+            val missingIds = queriedIds - returnedIds
+            val finalDeletable = if (deferredDelete) allDeletable.toSet() else null
+            return synchronized(markLock) {
+                requestJob?.ensureActive()
+                val current = collections ?: return null
+                if (!sameSession() || !current.sameQuery(first)) return null
+                val last =
+                    when {
+                        missingIds.isNotEmpty() && current.cards.any { it.id in missingIds } -> {
+                            val remaining = fresh.filterNot { it.id in missingIds }
+                            val grouped = CollectionGroups.buckets(remaining, PerfFeatures.collections)
+                            CollectionIndex.build(grouped, useSeriesForPrimary, current, deferredDelete).let { rebuilt ->
+                                if (finalDeletable != null) {
+                                    rebuilt.withStatus(emptyMap(), emptyMap(), finalDeletable)
+                                } else {
+                                    rebuilt
+                                }
+                            }
+                        }
+
+                        finalDeletable != null -> {
+                            current.withStatus(emptyMap(), emptyMap(), finalDeletable)
+                        }
+
+                        else -> {
+                            current
+                        }
+                    }
+                requestJob?.ensureActive()
+                if (sameSession()) {
+                    if (key != null && stillOwner()) {
+                        savedCollections.put(
+                            key,
+                            CachedCollections(
+                                index = last,
+                                fetchedAtNanos = fetchedNanos,
+                                freshnessMark = revision,
+                                statusComplete = true,
+                            ),
+                        )
+                    }
+                    if (refreshAtNanos != null) validUntil = maxOf(validUntil, refreshAtNanos + FRESH_MEMORY_NANOS)
+                    if (last !== current) showCollections(last)
+                }
+                last
+            }
+        }
+
+        private suspend fun updateSharedMemory(
+            index: CollectionIndex,
+            fromDisk: Boolean,
+        ) {
+            if (!PerfFeatures.collections || !stillOwner() || ceiling != null || manageMedia || displayChanged) return
+            val page = state.value
+            if (page.collectionGroup != null || page.filter != GetItemsFilter() || page.sortAndDirection != SortAndDirection.DEFAULT) return
+            val user = member ?: return
+            val folderId = itemId.toUUIDOrNull() ?: return
+            val policy = serverRepository.currentUserDto?.policy ?: return
+            savedCollectionsStore.putMemory(epoch, user, folderId, policy, useSeriesForPrimary, index, fromDisk)
+        }
+
+        private suspend fun persistCollectionsSnapshot(index: CollectionIndex) {
+            if (!PerfFeatures.collections || !stillOwner() || ceiling != null || manageMedia || displayChanged || index.cards.isEmpty()) {
+                return
+            }
+            val page = state.value
+            if (page.item.successValue?.data?.collectionType != CollectionType.BOXSETS) return
+            if (page.collectionGroup != null || page.filter != GetItemsFilter() || page.sortAndDirection != SortAndDirection.DEFAULT) return
+            val user = member ?: return
+            val folderId = itemId.toUUIDOrNull() ?: return
+            val policy = serverRepository.currentUserDto?.policy ?: return
+            savedCollectionsStore.putMemory(epoch, user, folderId, policy, useSeriesForPrimary, index, fromDisk = false)
+            savedCollectionsStore.write(
+                user = user,
+                folderId = folderId,
+                policy = policy,
+                index = index,
+                useSeriesForPrimary = useSeriesForPrimary,
+            ) {
+                sameSession() &&
+                    stillOwner() &&
+                    serverRepository.currentUser == user &&
+                    serverRepository.currentUserDto?.let { it.id == user.id && it.policy == policy } == true
             }
         }
 
@@ -1254,19 +2303,38 @@ class CollectionFolderViewModel
                 items.refreshItem(position, itemId)
             } else {
                 val updated = api.userLibraryApi.getItem(itemId).content
-                synchronized(markLock) {
-                    if (!sameSession()) return
-                    val old = collections ?: openingIndex ?: return
-                    if (updated.userData == null || old.cards.none { it.id == itemId }) return
-                    refreshedIds += itemId
-                    val next = old.withMarks(mapOf(itemId to updated.userData))
-                    if (next !== old && old === openingIndex) {
-                        showOpening(next)
-                    } else if (next !== old) {
-                        if (stillOwner()) groupKey?.let { savedCollections.put(it, next) }
-                        showCollections(next)
+                val changed =
+                    synchronized(markLock) {
+                        if (!sameSession()) return
+                        val old = collections ?: openingIndex ?: return
+                        if (updated.userData == null || old.cards.none { it.id == itemId }) return
+                        refreshedIds += itemId
+                        val next = old.withMarks(mapOf(itemId to updated.userData))
+                        if (next !== old && old === openingIndex) {
+                            showOpening(next)
+                            null
+                        } else if (next !== old) {
+                            if (stillOwner()) {
+                                groupKey?.let { key ->
+                                    val existing = savedCollections.getIfPresent(key)
+                                    savedCollections.put(
+                                        key,
+                                        CachedCollections(
+                                            index = next,
+                                            fetchedAtNanos = existing?.fetchedAtNanos ?: System.nanoTime(),
+                                            freshnessMark = existing?.freshnessMark ?: revision,
+                                            statusComplete = existing?.statusComplete ?: false,
+                                        ),
+                                    )
+                                }
+                            }
+                            showCollections(next)
+                            next
+                        } else {
+                            null
+                        }
                     }
-                }
+                if (changed != null) updateSharedMemory(changed, fromDisk = false)
             }
         }
 
@@ -1284,12 +2352,20 @@ class CollectionFolderViewModel
                             recursive = recursive,
                             filter = filter,
                         )
+                    val collectionType = state.value.item.successValue?.data?.collectionType
+                    val pageSize =
+                        if (collectionType == CollectionType.MOVIES || collectionType == CollectionType.TVSHOWS) {
+                            LIBRARY_TAB_PAGE_SIZE
+                        } else {
+                            DEFAULT_PAGE_SIZE
+                        }
                     val newPager =
                         ApiRequestPager(
                             api,
                             request,
                             GetItemsRequestHandler,
                             viewModelScope,
+                            pageSize = pageSize,
                             useSeriesForPrimary = useSeriesForPrimary,
                         )
                     newPager
@@ -1321,10 +2397,10 @@ class CollectionFolderViewModel
             // Only the folder's ID and kind shape the request
             item: BaseItem? = state.value.item.successValue,
         ): GetItemsRequest {
+            val collectionType = item?.data?.collectionType
+            val isLibraryTab = collectionType == CollectionType.MOVIES || collectionType == CollectionType.TVSHOWS
             val includeItemTypes =
-                item
-                    ?.data
-                    ?.collectionType
+                collectionType
                     ?.baseItemKinds
                     .orEmpty()
             val request =
@@ -1339,6 +2415,7 @@ class CollectionFolderViewModel
                                 ImageType.BACKDROP,
                                 ImageType.LOGO,
                             ),
+                        imageTypeLimit = if (isLibraryTab) 1 else null,
                         includeItemTypes = includeItemTypes,
                         recursive = recursive,
                         excludeItemIds = item?.let { listOf(item.id) },
@@ -1349,7 +2426,7 @@ class CollectionFolderViewModel
                                     if (sortAndDirection.sort != ItemSortBy.SORT_NAME) {
                                         add(ItemSortBy.SORT_NAME)
                                     }
-                                    if (item?.data?.collectionType == CollectionType.MOVIES) {
+                                    if (collectionType == CollectionType.MOVIES) {
                                         add(ItemSortBy.PRODUCTION_YEAR)
                                     }
                                 }
@@ -1361,14 +2438,14 @@ class CollectionFolderViewModel
                                     if (sortAndDirection.sort != ItemSortBy.SORT_NAME) {
                                         add(SortOrder.ASCENDING)
                                     }
-                                    if (item?.data?.collectionType == CollectionType.MOVIES) {
+                                    if (collectionType == CollectionType.MOVIES) {
                                         add(SortOrder.ASCENDING)
                                     }
                                 }
                             },
                         // Collections show their title count on the card
                         fields =
-                            if (item?.data?.collectionType == CollectionType.BOXSETS) {
+                            if (collectionType == CollectionType.BOXSETS) {
                                 SlimItemFields + ItemFields.CHILD_COUNT
                             } else {
                                 SlimItemFields
@@ -1378,7 +2455,7 @@ class CollectionFolderViewModel
                     // ordering selection below relies on the effective query, not just the page title.
                     overwriteIncludeTypes =
                         BuildConfig.FLAVOR != "weaselfin" ||
-                            item?.data?.collectionType != CollectionType.BOXSETS || filter.includeItemTypes != null,
+                            collectionType != CollectionType.BOXSETS || filter.includeItemTypes != null,
                 )
             return state.value.collectionGroup?.let { request.copy(tags = listOf(CollectionGroups.tag(it))) } ?: request
         }
@@ -1455,6 +2532,7 @@ class CollectionFolderViewModel
         }
 
         override fun navigateTo(destination: Destination) {
+            stampDestination(destination)
             release()
             navigationManager.navigateTo(destination)
         }
@@ -1539,4 +2617,13 @@ interface CollectionFolderViewActions {
 
     /** Show one of the Collections page's groups, or all collections when [group] is null. */
     fun onCollectionGroupChange(group: String?) {}
+
+    /** Prioritize background status/marks fetching for [ids] (e.g. visible viewport on scroll/group pick). */
+    fun prioritizeMarks(ids: List<UUID>) {}
+
+    /** Stamp [destination] with the live adult session epoch and userId, returning true when stamped. */
+    fun stampDestination(destination: Destination): Boolean = false
+
+    /** Record the measured card width so poster preloads match Coil's memory cache key. */
+    fun recordCardWidth(widthPx: Int) {}
 }

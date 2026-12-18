@@ -1,8 +1,12 @@
 package com.github.damontecres.wholphin.services
 
+import android.content.Context
+import android.content.SharedPreferences
 import com.github.damontecres.wholphin.BuildConfig
+import com.github.damontecres.wholphin.api.seerr.PersistedSeerrCookie
 import com.github.damontecres.wholphin.api.seerr.SeerrApiClient
 import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnectException
+import com.github.damontecres.wholphin.api.seerr.infrastructure.ClientException
 import com.github.damontecres.wholphin.api.seerr.model.AuthJellyfinPostRequest
 import com.github.damontecres.wholphin.api.seerr.model.AuthLocalPostRequest
 import com.github.damontecres.wholphin.api.seerr.model.PublicSettings
@@ -18,7 +22,10 @@ import com.github.damontecres.wholphin.kids.KidSessionGate
 import com.github.damontecres.wholphin.services.hilt.StandardOkHttpClient
 import com.github.damontecres.wholphin.ui.setup.seerr.createSeerrApiUrl
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.WholphinDispatchers
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,10 +35,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jellyfin.sdk.model.api.ImageType
 import timber.log.Timber
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -44,6 +55,7 @@ import kotlin.time.Duration.Companion.seconds
 class SeerrServerRepository
     @Inject
     constructor(
+        @param:ApplicationContext private val context: Context,
         @param:com.github.damontecres.wholphin.services.hilt.DefaultCoroutineScope private val requestScope:
             kotlinx.coroutines.CoroutineScope,
         private val seerrApi: SeerrApi,
@@ -53,6 +65,31 @@ class SeerrServerRepository
         private val kidSessionGate: Provider<KidSessionGate>,
         private val signInCooldown: SeerrSignInCooldown,
     ) {
+        private data class CookieScope(
+            val serverId: UUID,
+            val rowId: Int,
+            val userId: UUID,
+        )
+
+        private enum class CookieResumeResult {
+            CONNECTED,
+            EXPIRED,
+            FAILED,
+        }
+
+        private data class CachedPublicSettings(
+            val settings: PublicSettings,
+            val needsRefresh: Boolean,
+        )
+
+        private val cookieJson = Json { ignoreUnknownKeys = true }
+        private val cookiePrefs: SharedPreferences? by lazy {
+            runCatching { context.getSharedPreferences(COOKIE_PREFS_NAME, Context.MODE_PRIVATE) }.getOrNull()
+        }
+
+        @Volatile
+        private var lastConnectedUser: CookieScope? = null
+
         private val _connection =
             MutableStateFlow<SeerrConnectionStatus>(SeerrConnectionStatus.NotConfigured)
         val connection: StateFlow<SeerrConnectionStatus> = _connection
@@ -77,7 +114,153 @@ class SeerrServerRepository
         val active: Flow<Boolean> =
             connection.map { (it is SeerrConnectionStatus.Success || it is SeerrConnectionStatus.Expired) && seerrApi.active }
 
+        private fun cookieKey(
+            jellyfinServerId: UUID,
+            jellyfinUserRowId: Int,
+            jellyfinUserId: UUID,
+            seerrBaseUrl: String,
+        ): String = "$jellyfinServerId|$jellyfinUserRowId|$jellyfinUserId|${createSeerrApiUrl(seerrBaseUrl)}"
+
+        private suspend fun loadPersistedCookie(
+            user: JellyfinUser,
+            seerrBaseUrl: String,
+        ): PersistedSeerrCookie? {
+            if (!seerrAllowedFor(user)) return null
+            val key = cookieKey(user.serverId, user.rowId, user.id, seerrBaseUrl)
+            return withContext(WholphinDispatchers.IO) {
+                val raw = runCatching { cookiePrefs?.getString(key, null) }.getOrNull() ?: return@withContext null
+                val parsed = runCatching { cookieJson.decodeFromString<PersistedSeerrCookie>(raw) }.getOrNull()
+                if (parsed != null && parsed.isValidAt()) {
+                    parsed
+                } else {
+                    runCatching { cookiePrefs?.edit()?.remove(key)?.apply() }
+                    null
+                }
+            }
+        }
+
+        private fun savePersistedCookieSync(
+            user: JellyfinUser,
+            seerrBaseUrl: String,
+            cookie: PersistedSeerrCookie,
+        ) {
+            if (!seerrAllowedFor(user) || !cookie.isValidAt()) return
+            val key = cookieKey(user.serverId, user.rowId, user.id, seerrBaseUrl)
+            runCatching {
+                cookiePrefs?.edit()?.putString(key, cookieJson.encodeToString(cookie))?.apply()
+            }
+        }
+
+        private fun publicSettingsKey(seerrBaseUrl: String): String = "pub|${createSeerrApiUrl(seerrBaseUrl)}"
+
+        private fun publicSettingsTsKey(seerrBaseUrl: String): String = "pub_ts|${createSeerrApiUrl(seerrBaseUrl)}"
+
+        private fun loadCachedPublicSettings(seerrBaseUrl: String): CachedPublicSettings? {
+            val prefs = cookiePrefs ?: return null
+            val ts = runCatching { prefs.getLong(publicSettingsTsKey(seerrBaseUrl), 0L) }.getOrDefault(0L)
+            val age = System.currentTimeMillis() - ts
+            if (ts <= 0L || age < 0L || age > PUBLIC_SETTINGS_TTL_MS) return null
+            val raw = runCatching { prefs.getString(publicSettingsKey(seerrBaseUrl), null) }.getOrNull() ?: return null
+            val settings = runCatching { cookieJson.decodeFromString<PublicSettings>(raw) }.getOrNull() ?: return null
+            return CachedPublicSettings(settings, needsRefresh = age >= PUBLIC_SETTINGS_REFRESH_INTERVAL_MS)
+        }
+
+        private fun saveCachedPublicSettings(
+            seerrBaseUrl: String,
+            settings: PublicSettings,
+        ) {
+            runCatching {
+                cookiePrefs
+                    ?.edit()
+                    ?.putString(publicSettingsKey(seerrBaseUrl), cookieJson.encodeToString(settings))
+                    ?.putLong(publicSettingsTsKey(seerrBaseUrl), System.currentTimeMillis())
+                    ?.apply()
+            }
+        }
+
+        private fun refreshPublicSettingsInBackground(
+            client: SeerrApiClient,
+            server: SeerrServer,
+            account: SeerrUser,
+            userConfig: SeerrUserConfig,
+            user: JellyfinUser,
+            previous: PublicSettings,
+        ) {
+            requestScope.launch(WholphinDispatchers.IO) {
+                // Defer past initial Requests background sync so settings/public never contends on the Seerr socket.
+                delay(PUBLIC_SETTINGS_BACKGROUND_DELAY_MS)
+                if (!seerrAllowedFor(user)) return@launch
+                runCatching {
+                    val fresh = client.settingsApi.settingsPublicGet()
+                    saveCachedPublicSettings(server.url, fresh)
+                    if (fresh != previous && seerrAllowedFor(user)) {
+                        _connection.update { current ->
+                            if (current is SeerrConnectionStatus.Success &&
+                                current.current.server.id == server.id &&
+                                current.current.user.jellyfinUserRowId == account.jellyfinUserRowId
+                            ) {
+                                SeerrConnectionStatus.Success(current.current.copy(serverConfig = fresh))
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun clearPersistedCookie(
+            user: JellyfinUser,
+            seerrBaseUrl: String,
+        ) {
+            val key = cookieKey(user.serverId, user.rowId, user.id, seerrBaseUrl)
+            runCatching { cookiePrefs?.edit()?.remove(key)?.apply() }
+        }
+
+        private fun clearPersistedCookiesFor(
+            jellyfinUserRowId: Int,
+            jellyfinServerId: UUID? = null,
+        ) {
+            runCatching {
+                val prefs = cookiePrefs ?: return
+                val allKeys = prefs.all.keys
+                if (allKeys.isEmpty()) return
+                val rowStr = jellyfinUserRowId.toString()
+                val serverStr = jellyfinServerId?.toString()
+                val matching =
+                    allKeys.filter { k ->
+                        val parts = k.split('|', limit = 4)
+                        parts.size >= 2 && parts[1] == rowStr && (serverStr == null || parts[0] == serverStr)
+                    }
+                if (matching.isNotEmpty()) {
+                    prefs
+                        .edit()
+                        .apply { matching.forEach { remove(it) } }
+                        .apply()
+                }
+            }
+        }
+
+        private fun attachCookiePersistence(
+            client: SeerrApiClient,
+            user: JellyfinUser,
+            seerrBaseUrl: String,
+        ) {
+            client.currentSessionCookie()?.let { savePersistedCookieSync(user, seerrBaseUrl, it) }
+            client.onCookieUpdated = { updated ->
+                if (seerrAllowedFor(user)) {
+                    savePersistedCookieSync(user, seerrBaseUrl, updated)
+                }
+            }
+        }
+
         fun clear() {
+            val previous = lastConnectedUser
+            val current = serverRepository.currentUser
+            if (previous != null && (current == null || current.id != previous.userId || current.serverId != previous.serverId)) {
+                clearPersistedCookiesFor(previous.rowId, previous.serverId)
+                lastConnectedUser = null
+            }
             _connection.update { SeerrConnectionStatus.NotConfigured }
             seerrApi.update("", null)
         }
@@ -130,19 +313,23 @@ class SeerrServerRepository
             user: SeerrUser,
             userConfig: SeerrUserConfig,
             forUser: JellyfinUser? = serverRepository.currentUser,
+            prefetchedSettings: PublicSettings? = null,
         ) {
             // Last line of defence: never publish a Seerr session for a kid profile.
             if (!seerrAllowedFor(forUser)) {
+                forUser?.let { clearPersistedCookiesFor(it.rowId, it.serverId) }
                 dropStale()
                 return
             }
-            val publicSettings = seerrApi.api.settingsApi.settingsPublicGet()
+            val publicSettings = prefetchedSettings ?: seerrApi.api.settingsApi.settingsPublicGet()
             if (serverRepository.currentUser?.rowId != user.jellyfinUserRowId) return
             // The session may have changed during that request
             if (!seerrAllowedFor(forUser)) {
+                forUser?.let { clearPersistedCookiesFor(it.rowId, it.serverId) }
                 dropStale()
                 return
             }
+            lastConnectedUser = forUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
             _connection.update {
                 SeerrConnectionStatus.Success(
                     CurrentSeerr(server, user, userConfig, publicSettings),
@@ -209,6 +396,9 @@ class SeerrServerRepository
                             credential = null,
                         )
                     seerrServerDao.addUser(user)
+                    if (seerrAllowedFor(jellyfinUser)) {
+                        attachCookiePersistence(seerrApi.api, jellyfinUser, server.url)
+                    }
                     set(server, user, userConfig, jellyfinUser)
                 }
             }
@@ -224,10 +414,71 @@ class SeerrServerRepository
             return seerrServerDao.getServer(url)?.server
         }
 
+        private suspend fun tryResumeWithCookie(
+            user: JellyfinUser,
+            server: SeerrServer,
+            account: SeerrUser,
+            existing: SeerrUser?,
+            savedCookie: PersistedSeerrCookie,
+        ): CookieResumeResult {
+            if (!seerrAllowedFor(user)) return CookieResumeResult.FAILED
+            seerrApi.update(server.url, account.credential)
+            val client = seerrApi.api
+            if (!client.seedSessionCookie(savedCookie)) {
+                clearPersistedCookie(user, server.url)
+                return CookieResumeResult.EXPIRED
+            }
+            return try {
+                // Sequential on a cold socket avoids opening 2 competing TLS sockets to the Seerr
+                // proxy (which caused 10s read timeouts). Reuse cached PublicSettings for 1-RTT
+                // connect and refresh PublicSettings silently over the already-warm HTTP/2 socket.
+                val me = client.usersApi.authMeGet()
+                val cachedSettings = loadCachedPublicSettings(server.url)
+                val publicSettings =
+                    cachedSettings?.settings ?: client.settingsApi.settingsPublicGet().also {
+                        saveCachedPublicSettings(server.url, it)
+                    }
+                if (!seerrAllowedFor(user)) {
+                    clearPersistedCookiesFor(user.rowId, user.serverId)
+                    dropStale()
+                    return CookieResumeResult.FAILED
+                }
+                if (existing == null) seerrServerDao.addUser(account)
+                attachCookiePersistence(client, user, server.url)
+                set(server, account, me, user, publicSettings)
+                if (cachedSettings?.needsRefresh == true) {
+                    refreshPublicSettingsInBackground(client, server, account, me, user, cachedSettings.settings)
+                }
+                CookieResumeResult.CONNECTED
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                val code = (ex as? ClientException)?.statusCode
+                if (code == 401 || code == 403) {
+                    Timber.d("Persisted Seerr session rejected (HTTP %s); falling back to login", code)
+                    client.clearCookies()
+                    clearPersistedCookie(user, server.url)
+                    CookieResumeResult.EXPIRED
+                } else {
+                    if (SeerrReconnectPolicy.isThrottled(ex)) {
+                        signInCooldown.finish(server.id, user.rowId, ex)
+                    }
+                    Timber.w(ex, "Persisted Seerr session resume failed")
+                    when {
+                        !seerrAllowedFor(user) -> dropStale()
+                        existing == null -> clear()
+                        else -> error(server, existing, ex)
+                    }
+                    CookieResumeResult.FAILED
+                }
+            }
+        }
+
         /** First-time provisioning, user switches and foreground retries share one sign-in gate. */
         suspend fun connectForUser(user: JellyfinUser): Boolean =
             connectMutex.withLock {
                 if (!seerrAllowedFor(user)) {
+                    clearPersistedCookiesFor(user.rowId, user.serverId)
                     clear()
                     return@withLock false
                 }
@@ -235,6 +486,16 @@ class SeerrServerRepository
                 if (connected?.user?.jellyfinUserRowId == user.rowId) return@withLock true
                 if (connected != null) clear()
 
+                // Confirmed adult session only: overlap SharedPreferences XML load and OS DNS resolution
+                // with the local Room account/server lookup so authMeGet avoids cold local + DNS waits.
+                requestScope.launch(WholphinDispatchers.IO) { cookiePrefs }
+                if (!PerfFeatures.benchmark && BuildConfig.DEFAULT_SEERR_URL.isNotBlank()) {
+                    BuildConfig.DEFAULT_SEERR_URL.toHttpUrlOrNull()?.host?.let { host ->
+                        requestScope.launch(WholphinDispatchers.IO) {
+                            runCatching { okHttpClient.dns.lookup(host) }
+                        }
+                    }
+                }
                 val existing = seerrServerDao.getUsersByJellyfinUser(user.rowId).lastOrNull()
                 val server =
                     if (existing == null) {
@@ -242,11 +503,6 @@ class SeerrServerRepository
                     } else {
                         seerrServerDao.getServer(existing.serverId)?.server ?: return@withLock false
                     }
-                if (!signInCooldown.begin(server.id, user.rowId)) {
-                    Timber.d("Requests sign-in deferred until the retry deadline")
-                    return@withLock false
-                }
-                if (!seerrAllowedFor(user)) return@withLock false
                 val account =
                     existing ?: SeerrUser(
                         jellyfinUserRowId = user.rowId,
@@ -256,23 +512,54 @@ class SeerrServerRepository
                         password = null,
                         credential = null,
                     )
+
+                // Fast path (1 RTT): reuse a valid unexpired persisted connect.sid for this confirmed adult.
+                if (account.authMethod != SeerrAuthMethod.API_KEY) {
+                    val savedCookie = loadPersistedCookie(user, server.url)
+                    if (savedCookie != null) {
+                        when (tryResumeWithCookie(user, server, account, existing, savedCookie)) {
+                            CookieResumeResult.CONNECTED -> return@withLock true
+                            CookieResumeResult.FAILED -> return@withLock false
+                            CookieResumeResult.EXPIRED -> Unit // Stale cookie cleared; fall through to cooldown-gated login.
+                        }
+                    }
+                }
+
+                if (!signInCooldown.begin(server.id, user.rowId)) {
+                    Timber.d("Requests sign-in deferred until the retry deadline")
+                    return@withLock false
+                }
+                if (!seerrAllowedFor(user)) return@withLock false
                 try {
                     seerrApi.update(server.url, account.credential)
+                    val client = seerrApi.api
                     val userConfig =
                         seerrLogin(
-                            seerrApi.api,
+                            client,
                             account.authMethod,
                             account.username,
                             account.password,
                         ) { code ->
                             serverRepository.authorizeQuickConnect(code)
                         }
+                    val cachedSettings = loadCachedPublicSettings(server.url)
+                    val publicSettings =
+                        cachedSettings?.settings ?: client.settingsApi.settingsPublicGet().also {
+                            saveCachedPublicSettings(server.url, it)
+                        }
                     if (existing == null) seerrServerDao.addUser(account)
-                    set(server, account, userConfig, user)
+                    if (account.authMethod != SeerrAuthMethod.API_KEY && seerrAllowedFor(user)) {
+                        attachCookiePersistence(client, user, server.url)
+                    }
+                    set(server, account, userConfig, user, publicSettings)
+                    if (cachedSettings?.needsRefresh == true) {
+                        refreshPublicSettingsInBackground(client, server, account, userConfig, user, cachedSettings.settings)
+                    }
                 } catch (ex: CancellationException) {
                     // The short in-flight deadline covers an interrupted sign-in.
                     throw ex
                 } catch (ex: Exception) {
+                    clearPersistedCookie(user, server.url)
                     signInCooldown.finish(server.id, user.rowId, ex)
                     Timber.w(ex, "Requests sign-in failed")
                     when {
@@ -305,6 +592,7 @@ class SeerrServerRepository
                             return@withLock false
                         }
                         _connection.value = SeerrConnectionStatus.Expired(expected)
+                        clearPersistedCookie(user, expected.server.url)
                         true
                     }
                 if (expired && expected.user.authMethod in listOf(SeerrAuthMethod.QUICK_CONNECT, SeerrAuthMethod.API_KEY) &&
@@ -363,9 +651,18 @@ class SeerrServerRepository
                     is SeerrConnectionStatus.Expired -> conn.current.user
                     is SeerrConnectionStatus.Success -> conn.current.user
                 }
+            clearPersistedCookiesFor(user.jellyfinUserRowId, serverRepository.currentUser?.serverId)
             val rows = seerrServerDao.deleteUser(user)
+            lastConnectedUser = null
             clear()
             return rows > 0
+        }
+
+        companion object {
+            private const val COOKIE_PREFS_NAME = "seerr_session_cookies"
+            private const val PUBLIC_SETTINGS_TTL_MS = 24L * 60L * 60L * 1000L
+            private const val PUBLIC_SETTINGS_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L
+            private const val PUBLIC_SETTINGS_BACKGROUND_DELAY_MS = 5_000L
         }
     }
 
@@ -433,8 +730,8 @@ suspend fun seerrQuickConnectLogin(
                 "Could not approve the request service automatically.",
             )
         }
-        client.quickConnectAuthenticate(started.secret)
-        client.usersApi.authMeGet()
+        val authenticated = client.quickConnectAuthenticate(started.secret)?.takeIf { it.id > 0 && it.permissions != null }
+        authenticated ?: client.usersApi.authMeGet()
     } ?: throw SeerrQuickConnectException(
         "The request service did not respond. Please try again.",
     )

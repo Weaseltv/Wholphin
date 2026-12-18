@@ -121,6 +121,8 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         )
     }
 
+    override fun hasInitialContent(): Boolean = true
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -138,7 +140,7 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         savedInstanceState: Bundle?,
     ) {
         super.onViewCreated(view, savedInstanceState)
-        viewModel.state.collectWhileStarted { page?.bind(it) }
+        viewModel.state.renderWhileVisible { page?.bind(it) }
     }
 
     override fun onDestroyView() {
@@ -219,21 +221,26 @@ class PlaylistDetailsFragment : DetailPageFragment() {
                 clipToPadding = false
             }
         private val title = GridTitleView(context)
+        private var lastTitleText: String? = null
         private var focusedIndex = savedIndex
         private var loading: LoadingState = LoadingState.Pending
         private var items: List<BaseItem?> = emptyList()
         private var canMove = false
+        private var maxDigitWidthPx = -1f
+        private var dotWidthPx = -1f
+        private var cachedDigits = -1
+        private var cachedNumberWidthPx = -1
 
         // Left: the header
         private val playButton =
             DetailButtons.play(context, R.string.play, R.drawable.lb_widget_ctl_ic_play_arrow) {
-                viewModel.state.value.playlist
-                    ?.let { play(0, it, false) }
+                val s = viewModel.state.value
+                if (s.verified) s.playlist?.let { play(0, it, false) }
             }
         private val shuffleButton =
             DetailButtons.fa(context, R.string.shuffle, R.string.fa_shuffle) {
-                viewModel.state.value.playlist
-                    ?.let { play(0, it, true) }
+                val s = viewModel.state.value
+                if (s.verified) s.playlist?.let { play(0, it, true) }
             }
         private val filterButton =
             FilterButton(this@PlaylistDetailsFragment, context, DefaultPlaylistItemsOptions, viewModel::getFilterOptionValues) { filter ->
@@ -394,7 +401,13 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         fun bind(state: PlaylistDetailsState) {
             val wasLoading = loading !is LoadingState.Success && loading !is LoadingState.Error
             loading = state.loading
-            title.bind(if (state.loading is LoadingState.Success) state.playlist?.name ?: getString(R.string.playlist) else "")
+            val titleText =
+                state.playlist?.name
+                    ?: if (state.loading is LoadingState.Success) getString(R.string.playlist) else ""
+            if (titleText != lastTitleText) {
+                lastTitleText = titleText
+                title.bind(titleText)
+            }
             filterButton.bind(state.filterAndSort.filter)
             sortButton.bind(state.filterAndSort.sortAndDirection)
             val filterCount = state.filterAndSort.filter.countFilters(DefaultPlaylistItemsOptions)
@@ -573,6 +586,28 @@ class PlaylistDetailsFragment : DetailPageFragment() {
             private val refreshPayload = Any()
         }
 
+        /** Compute the max digit + dot column width once per [PlaylistPage] instead of on every [onBindViewHolder]. */
+        private fun numberColumnWidthPx(
+            paint: android.text.TextPaint,
+            count: Int,
+        ): Int {
+            if (maxDigitWidthPx < 0f) {
+                var maxW = 0f
+                for (c in '0'..'9') {
+                    val w = paint.measureText(c.toString())
+                    if (w > maxW) maxW = w
+                }
+                maxDigitWidthPx = maxW
+                dotWidthPx = paint.measureText(".")
+            }
+            val digits = count.coerceAtLeast(1).toString().length
+            if (digits != cachedDigits) {
+                cachedDigits = digits
+                cachedNumberWidthPx = kotlin.math.ceil(maxDigitWidthPx * digits + dotWidthPx).toInt()
+            }
+            return cachedNumberWidthPx
+        }
+
         /** `PlaylistItem`: the list row (at least 80dp tall) and its move / More buttons */
         private inner class PlaylistItemView(
             context: Context,
@@ -674,9 +709,7 @@ class PlaylistDetailsFragment : DetailPageFragment() {
                 this.index = index
                 this.item = item
                 // Every row's number is as wide as the widest one, so pictures and titles line up ("1." vs "10.")
-                val digits = count.coerceAtLeast(1).toString().length
-                val digitWidth = (0..9).maxOf { number.paint.measureText(it.toString()) }
-                val numberWidth = kotlin.math.ceil(digitWidth * digits + number.paint.measureText(".")).toInt()
+                val numberWidth = numberColumnWidthPx(number.paint, count)
                 if (numberWidth != numberWidthPx) {
                     numberWidthPx = numberWidth
                     number.setWidth(numberWidth)

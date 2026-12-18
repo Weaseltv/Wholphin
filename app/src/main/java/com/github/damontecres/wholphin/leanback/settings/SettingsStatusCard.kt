@@ -90,75 +90,114 @@ internal class SettingsStatusCardPreference(
         isIconSpaceReserved = false
     }
 
+    private class StatusCardViews(
+        val pill: View,
+        val pillBg: GradientDrawable,
+        val profileLabel: TextView,
+        val profileValue: TextView,
+        val divider: View,
+        val serverLabel: TextView,
+        val serverValue: TextView,
+        var accent: Int,
+    )
+
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         val frame = holder.itemView as ViewGroup
+        val ctx = frame.context
         frame.isFocusable = false
-        frame.removeAllViews()
-        frame.background = SettingsCardBackground(frame.context, accent, borderDp = 1.5f, glow = true)
-        frame.addView(
-            content(frame.context),
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
-        )
+        val existingBg = frame.background as? SettingsCardBackground
+        if (existingBg == null || existingBg.accent != accent) {
+            frame.background = SettingsCardBackground(ctx, accent, borderDp = 1.5f, glow = true)
+        }
+        val views =
+            (frame.tag as? StatusCardViews) ?: run {
+                frame.removeAllViews()
+                val created = buildViews(ctx)
+                frame.addView(
+                    created.first,
+                    FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
+                )
+                created.second.also { frame.tag = it }
+            }
+        if (views.accent != accent) {
+            views.accent = accent
+            views.pillBg.setColor(accent)
+            views.divider.setBackgroundColor(withAlpha(accent, SettingsCardLook.DIVIDER_ALPHA))
+        }
+        views.pill.visibility = if (connected) View.VISIBLE else View.GONE
+        val name = profileName
+        val hasProfile = name != null
+        views.profileLabel.visibility = if (hasProfile) View.VISIBLE else View.GONE
+        views.profileValue.visibility = if (hasProfile) View.VISIBLE else View.GONE
+        if (hasProfile && views.profileValue.text != name) views.profileValue.text = name
+        val host = serverHost
+        val hasServer = host != null
+        views.divider.visibility = if (hasProfile && hasServer) View.VISIBLE else View.GONE
+        views.serverLabel.visibility = if (hasServer) View.VISIBLE else View.GONE
+        views.serverValue.visibility = if (hasServer) View.VISIBLE else View.GONE
+        if (hasServer) {
+            val wantTop = if (hasProfile) 0 else ctx.dp(21)
+            val lp = views.serverLabel.layoutParams as LinearLayout.LayoutParams
+            if (lp.topMargin != wantTop) {
+                lp.topMargin = wantTop
+                views.serverLabel.layoutParams = lp
+            }
+            if (views.serverValue.text != host) views.serverValue.text = host
+        }
     }
 
-    private fun content(ctx: Context): View =
-        LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(ctx.dp(17), ctx.dp(17), ctx.dp(17), ctx.dp(19))
-            val top =
-                LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = ctx.dp(PILL_DP)
-                }
-            if (connected) top.addView(pill(ctx), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ctx.dp(PILL_DP)))
-            top.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
-            top.addView(wordmark(ctx))
-            addView(top)
-            profileName?.let { name ->
-                addView(text(ctx, ctx.getString(R.string.settings_signed_in_as), 16f, 400, SettingsCardLook.MID), margins(ctx, top = 21))
-                addView(text(ctx, name, 28f, 700, SettingsCardLook.TEXT), margins(ctx, top = 4))
+    private fun buildViews(ctx: Context): Pair<View, StatusCardViews> {
+        val pillBg =
+            GradientDrawable().apply {
+                setColor(accent)
+                cornerRadius = ctx.dpF(PILL_DP / 2f)
             }
-            serverHost?.let { host ->
-                if (profileName != null) {
-                    addView(
-                        View(ctx).apply { setBackgroundColor(withAlpha(accent, SettingsCardLook.DIVIDER_ALPHA)) },
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
-                            topMargin = ctx.dp(17)
-                            bottomMargin = ctx.dp(15)
-                        },
-                    )
-                }
+        val pillView = pill(ctx, pillBg)
+        val profileLabel = text(ctx, ctx.getString(R.string.settings_signed_in_as), 16f, 400, SettingsCardLook.MID)
+        val profileValue = text(ctx, "", 28f, 700, SettingsCardLook.TEXT)
+        val divider = View(ctx).apply { setBackgroundColor(withAlpha(accent, SettingsCardLook.DIVIDER_ALPHA)) }
+        val serverLabel = text(ctx, ctx.getString(R.string.settings_server), 16f, 400, SettingsCardLook.MID)
+        val serverValue = text(ctx, "", 22f, 700, SettingsCardLook.TEXT)
+        val root =
+            LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(ctx.dp(17), ctx.dp(17), ctx.dp(17), ctx.dp(19))
+                val top =
+                    LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = ctx.dp(PILL_DP)
+                    }
+                top.addView(pillView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ctx.dp(PILL_DP)))
+                top.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+                top.addView(wordmark(ctx))
+                addView(top)
+                addView(profileLabel, margins(ctx, top = 21))
+                addView(profileValue, margins(ctx, top = 4))
                 addView(
-                    text(ctx, ctx.getString(R.string.settings_server), 16f, 400, SettingsCardLook.MID),
-                    margins(
-                        ctx,
-                        top =
-                            if (profileName ==
-                                null
-                            ) {
-                                21
-                            } else {
-                                0
-                            },
-                    ),
+                    divider,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
+                        topMargin = ctx.dp(17)
+                        bottomMargin = ctx.dp(15)
+                    },
                 )
-                addView(text(ctx, host, 22f, 700, SettingsCardLook.TEXT), margins(ctx, top = 4))
+                addView(serverLabel, margins(ctx, top = 0))
+                addView(serverValue, margins(ctx, top = 4))
             }
-        }
+        return root to StatusCardViews(pillView, pillBg, profileLabel, profileValue, divider, serverLabel, serverValue, accent)
+    }
 
     /** The yellow CONNECTED pill: a dark dot and tracked capitals */
-    private fun pill(ctx: Context): View =
+    private fun pill(
+        ctx: Context,
+        pillBg: GradientDrawable,
+    ): View =
         LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.dp(15), 0, ctx.dp(15), 0)
-            background =
-                GradientDrawable().apply {
-                    setColor(accent)
-                    cornerRadius = ctx.dpF(PILL_DP / 2f)
-                }
+            background = pillBg
             addView(
                 View(ctx).apply {
                     background =
@@ -290,7 +329,7 @@ internal class SettingsNotesPreference(
  */
 internal class SettingsCardBackground(
     context: Context,
-    private val accent: Int,
+    internal val accent: Int,
     borderDp: Float,
     private val borderAlpha: Float = 1f,
     private val glow: Boolean,
@@ -306,7 +345,7 @@ internal class SettingsCardBackground(
     override fun draw(canvas: Canvas) {
         rect.set(bounds)
         if (glow) {
-            val steps = GLOW_DP.toInt() * 2
+            val steps = 10
             val step = glowSpread / steps
             stroke.strokeWidth = step + .5f
             for (i in 0 until steps) {

@@ -151,6 +151,8 @@ class LibraryGridView(
     private val presenter = LibraryGridPresenter()
     private var options = ViewOptions()
     private var changesJob: Job? = null
+    private var shownItems: List<BaseItem?>? = null
+    private var shownOwner: LifecycleOwner? = null
     private var showLogo = true
     private var toggles: Set<DisplayToggle> = emptySet()
     private var focusedItem: BaseItem? = null
@@ -190,6 +192,7 @@ class LibraryGridView(
         partial: Boolean = false,
     ) {
         val optionsChanged = viewOptions != options
+        val detailsChanged = viewOptions.showDetails != options.showDetails
         options = viewOptions
         this.showLogo = showLogo
         this.toggles = toggles
@@ -237,11 +240,15 @@ class LibraryGridView(
             grid.grid.windowAlignment = BaseGridView.WINDOW_ALIGN_BOTH_EDGE
         }
         if (optionsChanged) grid.refresh()
-        changesJob?.cancel()
-        changesJob = (items as? RequestPager<*>)?.let { grid.observeChanges(owner, it.changes) }
+        if (items !== shownItems || owner !== shownOwner) {
+            shownItems = items
+            shownOwner = owner
+            changesJob?.cancel()
+            changesJob = (items as? RequestPager<*>)?.let { grid.observeChanges(owner, it.changes) }
+        }
         headerFrame.setExpanded(viewOptions.showDetails)
         if (viewOptions.showDetails) bindHeader()
-        requestLayout()
+        if (optionsChanged || detailsChanged) requestLayout()
     }
 
     /** The focused item changed (or loaded) */
@@ -280,9 +287,10 @@ class LibraryGridView(
                     options.showTitles,
                     24f,
                 )
-            headerFit.maxHeightPx = max(height - row, context.dp(1))
+            val nextMax = max(height - row, context.dp(1))
+            if (headerFit.maxHeightPx != nextMax) headerFit.maxHeightPx = nextMax
         } else {
-            headerFit.maxHeightPx = null
+            if (headerFit.maxHeightPx != null) headerFit.maxHeightPx = null
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
@@ -295,6 +303,9 @@ class LibraryGridView(
 
     override fun onDetachedFromWindow() {
         changesJob?.cancel()
+        changesJob = null
+        shownItems = null
+        shownOwner = null
         super.onDetachedFromWindow()
     }
 }
@@ -381,6 +392,7 @@ class LibraryListView(
         callbacks: LibraryGridCallbacks,
         partial: Boolean = false,
     ) {
+        val ownerChanged = owner !== this.owner
         this.owner = owner
         this.callbacks = callbacks
         val newList = items !== this.items
@@ -407,18 +419,20 @@ class LibraryListView(
         } else if (appended) {
             adapter.append()
         }
-        changesJob?.cancel()
-        changesJob =
-            (items as? RequestPager<*>)?.let { pager ->
-                owner.lifecycleScope.launch {
-                    owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        pager.changes.collect {
-                            adapter.refresh()
-                            updateFocused()
+        if (newList || ownerChanged) {
+            changesJob?.cancel()
+            changesJob =
+                (items as? RequestPager<*>)?.let { pager ->
+                    owner.lifecycleScope.launch {
+                        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            pager.changes.collect {
+                                adapter.refresh()
+                                updateFocused()
+                            }
                         }
                     }
                 }
-            }
+        }
         updateFocused()
     }
 

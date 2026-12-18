@@ -12,6 +12,7 @@ import androidx.leanback.widget.VerticalGridView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
+import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
@@ -21,6 +22,7 @@ import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
+import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
@@ -77,6 +79,12 @@ interface HomeRowsCallbacks {
 
     /** A real streaming service card kept focus through the D-pad delay. */
     fun onServiceDwell(item: BaseItem) {}
+
+    /** A settled streaming service card kept focus past the prevalidation dwell. */
+    fun onServicePrevalidate(item: BaseItem) {}
+
+    /** Focus moved off a streaming service card or scroll began. */
+    fun onCancelServicePrevalidation() {}
 
     /** The focused card's item, for the backdrop */
     fun onUpdateBackdrop(item: BaseItem) {}
@@ -215,14 +223,16 @@ class HomeRowsView(
 
     private var rows: List<HomeRowLoadingState> = emptyList()
     private var rowKeys: List<String>? = null
+    private var lastRefreshState: LoadingState? = null
     private var settings: List<HomeRowConfigDisplay> = emptyList()
     private var firstContent = -1
     private var firstFocused = false
-    private val trace = PerfTrace.token()
+    private var trace = PerfTrace.token()
     private var firstBound = false
     private var firstCardFocused = false
     private var shownItem: BaseItem? = null
     private var headerBound = false
+    private var cardPoolSeeded = 0
     private val kidRowFocus = KidRowFocus()
 
     // Per row key: card adapter, last selected card, measured row and title heights
@@ -270,6 +280,16 @@ class HomeRowsView(
         showClock = false
         grid.adapter = adapter
         grid.rowsView = this
+        grid.addOnScrollListener(
+            object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(
+                    recyclerView: RecyclerView,
+                    newState: Int,
+                ) {
+                    if (newState != RecyclerView.SCROLL_STATE_IDLE) cancelServiceDwell()
+                }
+            },
+        )
         grid.setOnChildLaidOutListener { _, view, laidOut, _ ->
             val pending = pendingFocus
             if (pending != null && pending.first == laidOut && view.hasFocusable()) {
@@ -277,6 +297,17 @@ class HomeRowsView(
                 // A deferred request must re-check page and drawer focus after layout.
                 takeFocus(view, pending.second)
             }
+        }
+    }
+
+    /** Pre-create empty, account-free banner cards in the shared pool during cold-start idle wait. */
+    internal fun preseedCardPool(count: Int = MAX_PRESEED_CARDS) {
+        val toAdd = (MAX_PRESEED_CARDS - cardPoolSeeded).coerceAtMost(count)
+        if (toAdd <= 0) return
+        val seedAdapter = CardRowAdapter(HomeCardPresenter())
+        repeat(toAdd) {
+            cardPool.putRecycledView(seedAdapter.createViewHolder(grid, 0))
+            cardPoolSeeded++
         }
     }
 
@@ -316,11 +347,17 @@ class HomeRowsView(
         refreshState: LoadingState?,
         settings: List<HomeRowConfigDisplay> = emptyList(),
     ) {
-        val oldSettings = this.settings
-        val oldFirst = firstContent
-        this.settings = settings
+        val normalizedKeys = keys?.takeIf { it.size == rows.size }
         val old = this.rows
         val oldKeys = rowKeys
+        val oldSettings = this.settings
+        if (rows === old && normalizedKeys == oldKeys && refreshState == lastRefreshState && settings == oldSettings) {
+            return
+        }
+        if (!firstBound) trace = PerfTrace.token()
+        val oldFirst = firstContent
+        this.settings = settings
+        lastRefreshState = refreshState
         val ready = refreshState == LoadingState.Success
         if (PerfFeatures.streaming && ready && !serviceReady && hasFocus() && reorder == null) {
             // A viewer may already be resting on this service when the live rows finish.
@@ -331,7 +368,7 @@ class HomeRowsView(
         if (!ready) cancelServiceDwell()
         serviceReady = ready
         this.rows = rows
-        rowKeys = keys?.takeIf { it.size == rows.size }
+        rowKeys = normalizedKeys
         // Kids wait for the actual first row in order. Reserve the space above any later arrivals.
         firstContent = if (keyed) -1 else rows.indexOfFirst(::hasContent)
         spinner.visibility =
@@ -403,18 +440,25 @@ class HomeRowsView(
      * menu: `homeVisit` changed). [focusNow] takes focus at once (the page is being shown).
      */
     fun resetToTop(focusNow: Boolean) {
+        val first = rows.indexOfFirst(::hasContent)
+        if (focusNow && first >= 0) {
+            val oldRow = position.row
+            val firstColumn = selectedCards[rowKey(first)]?.coerceAtLeast(0) ?: 0
+            position = RowColumn(first, firstColumn)
+            firstFocused = true
+            rowKeys?.let { kidRowFocus.onFocusedRow(first, it) }
+            bindHeader()
+            if (oldRow != first) {
+                registerCoachRow()
+                column.requestLayout()
+            }
+            focusRow(first, force = true)
+            return
+        }
         position = RowColumn(-1, -1)
         firstFocused = false
-        bindHeader()
-        if (focusNow) {
-            val first = rows.indexOfFirst(::hasContent)
-            if (first >= 0) {
-                firstFocused = true
-                focusRow(first, force = true)
-            }
-        } else {
-            takeFirstFocus()
-        }
+        if (first < 0) bindHeader()
+        if (!focusNow) takeFirstFocus()
     }
 
     /** Focus the row the page is on (the old `onEnter`), or the first row with content */
@@ -467,10 +511,20 @@ class HomeRowsView(
         grid.setSelectedPosition(index)
         // With focus in the list, Leanback moves it to the selected row itself
         if (grid.hasFocus()) return
-        val view = grid.findViewHolderForAdapterPosition(index)?.itemView
+        val holder = grid.findViewHolderForAdapterPosition(index) as? RowHolder
+        val view = holder?.itemView
         if (view != null && !view.isLayoutRequested && view.hasFocusable()) {
             pendingFocus = null
-            takeFocus(view, force)
+            val target =
+                if (force) {
+                    val col = selectedCards[rowKey(index)]?.coerceAtLeast(0) ?: 0
+                    holder.cardRow?.strip?.findViewHolderForAdapterPosition(col)?.itemView?.takeIf {
+                        !it.isLayoutRequested && it.hasFocusable()
+                    } ?: view
+                } else {
+                    view
+                }
+            takeFocus(target, force)
         } else {
             // Not laid out yet: once it is (one request, when the row exists)
             pendingFocus = index to force
@@ -514,44 +568,80 @@ class HomeRowsView(
 
     private fun setPosition(newPosition: RowColumn) {
         if (newPosition == position) return
-        val rowChanged = newPosition.row != position.row
+        val oldRow = position.row
+        val rowChanged = newPosition.row != oldRow
         position = newPosition
         rowKeys?.let { kidRowFocus.onFocusedRow(newPosition.row, it) }
         callbacks.onFocusPosition(newPosition)
         bindHeader()
         if (rowChanged) {
             registerCoachRow()
-            column.requestLayout()
+            if (oldRow < 0 && newPosition.row == firstContent && !keyed) {
+                // First measure already computed the header budget for firstContent; onRowMeasured handles any delta.
+            } else if (isInLayout || grid.isInLayout || column.isInLayout) {
+                removeCallbacks(relayout)
+                post(relayout)
+            } else {
+                column.requestLayout()
+            }
         }
     }
 
     private fun focusedItem(): BaseItem? = (rows.getOrNull(position.row) as? HomeRowLoadingState.Success)?.items?.getOrNull(position.column)
 
+    /**
+     * Before the first layout pass focuses a card, pre-bind the header for the opening card of [firstContent]
+     * so `onChildLaidOut -> takeFocus -> setPosition(firstContent, 0)` finds `item == shownItem` and does not
+     * mutate header TextViews or call `requestLayout()` during layout.
+     */
+    private fun headerTargetItem(): BaseItem? {
+        focusedItem()?.let { return it }
+        if (takeFocus && position.row < 0 && firstContent >= 0 && !keyed) {
+            val col = selectedCards[rowKey(firstContent)]?.coerceAtLeast(0) ?: 0
+            val row = rows.getOrNull(firstContent) as? HomeRowLoadingState.Success
+            return row?.items?.getOrNull(col) ?: row?.items?.firstOrNull()
+        }
+        return null
+    }
+
     private var serviceReady = false
     private var serviceDwell: Runnable? = null
+    private var servicePrevalidateDwell: Runnable? = null
 
     private fun cancelServiceDwell() {
         serviceDwell?.let { removeCallbacks(it) }
         serviceDwell = null
+        servicePrevalidateDwell?.let { removeCallbacks(it) }
+        servicePrevalidateDwell = null
+        if (::callbacks.isInitialized) callbacks.onCancelServicePrevalidation()
     }
 
     private fun scheduleServiceDwell(item: BaseItem) {
+        cancelServiceDwell()
         val card = findFocus() ?: return
         val at = position
-        val pending =
+        val pendingDecode =
             Runnable {
                 serviceDwell = null
                 if (reorder == null && hasWindowFocus() && card.isFocused && position == at && focusedItem()?.id == item.id) {
                     callbacks.onServiceDwell(item)
                 }
             }
-        serviceDwell = pending
-        // Give the poster and backdrop priority over a multi-megabyte disk decode.
-        postDelayed(pending, 650L)
+        val pendingPrevalidate =
+            Runnable {
+                servicePrevalidateDwell = null
+                if (reorder == null && hasWindowFocus() && card.isFocused && position == at && focusedItem()?.id == item.id) {
+                    callbacks.onServicePrevalidate(item)
+                }
+            }
+        serviceDwell = pendingDecode
+        servicePrevalidateDwell = pendingPrevalidate
+        postDelayed(pendingDecode, SERVICE_DWELL_MS)
+        postDelayed(pendingPrevalidate, SERVICE_PREVALIDATE_DWELL_MS)
     }
 
     private fun bindHeader() {
-        val item = focusedItem()
+        val item = headerTargetItem()
         val h = header ?: return
         // A new header has no previous title to clear. Skip its text, image and overview work until a card exists.
         if (PerfFeatures.home && !headerBound && item == null && shownItem == null) return
@@ -559,7 +649,7 @@ class HomeRowsView(
             h.bind(item)
             headerBound = true
         }
-        if (item != null && !sameBackdrop(item, shownItem)) callbacks.onUpdateBackdrop(item)
+        if (item != null && !sameBackdrop(item, shownItem) && ::callbacks.isInitialized) callbacks.onUpdateBackdrop(item)
         shownItem = item
     }
 
@@ -573,27 +663,58 @@ class HomeRowsView(
     ): Boolean = a.data == b?.data && a.useSeriesForPrimary == b.useSeriesForPrimary && a.imageUrlOverride == b.imageUrlOverride
 
     /**
+     * Initial Neon row height estimate directly from [ApprovedHomeLayout.CARD_HEIGHT_DP] / [HomeRowViewOptions]
+     * so the header fits in a single layout pass without hiding at `alpha = 0f` for a second pass.
+     */
+    private fun estimatedRowMetrics(rowIndex: Int): Pair<Int, Int> {
+        val row = rows.getOrNull(rowIndex) as? HomeRowLoadingState.Success
+        val options =
+            row?.viewOptions
+                ?: settings.getOrNull(rowIndex)?.config?.viewOptions
+                ?: ApprovedHomeLayout.apply(HomeRowViewOptions())
+        val titleSize = options.titleSizeSp.toFloat()
+        val titleLineDp = titleSize * 1.2f
+        val kickerLineDp = if (splitHomeTitles) titleSize * 0.5f * 1.2f else 0f
+        val ruleDp = options.titleDividerGapDp + options.dividerThicknessDp
+        val titleHeightPx = context.dp(titleLineDp + kickerLineDp + ruleDp)
+        val cardHeightPx = context.dp(options.heightDp)
+        val baseVerticalPx = context.dp(options.verticalPaddingDp + (options.extraVerticalPaddingDp ?: 0))
+        val clearancePx = focusClearancePx(context, options.cardAppearance, cardHeightPx)
+        val stripVerticalPx = max(baseVerticalPx, clearancePx) * 2
+        val rowHeightPx = titleHeightPx + context.dp(options.dividerGapDp) + cardHeightPx + stripVerticalPx + context.dp(options.rowGapDp)
+        return rowHeightPx to titleHeightPx
+    }
+
+    /**
      * The header's height budget (WeaselTV): keep the next kicker, title and rule above the viewport edge, using the
-     * actual row measurements so font, card, caption and spacing tuning all share it.
+     * actual row measurements once available and an immediate [ApprovedHomeLayout]-based estimate on the first pass.
      */
     private fun updateHeaderBudget(totalHeight: Int) {
-        val focusedRow = max(position.row, 0)
+        val focusedRow = if (position.row >= 0) position.row else max(firstContent, 0)
         val nextRow = ((focusedRow + 1) until rows.size).firstOrNull { hasContent(it) }
-        val focusedRowHeight = rowHeights[rowKey(focusedRow)]
-        val focusedTitleHeight = titleHeights[rowKey(focusedRow)]
-        val nextTitleHeight = nextRow?.let { titleHeights[rowKey(it)] ?: focusedTitleHeight }
+        val focusedKey = rowKey(focusedRow)
+        val measuredRowHeight = rowHeights[focusedKey]
+        val measuredTitleHeight = titleHeights[focusedKey]
         val oldMax = headerFit.maxHeightPx
         val oldFill = headerFit.fillHeight
-        if (neon && focusedRowHeight != null) {
-            headerFit.maxHeightPx = max(totalHeight - (focusedRowHeight + (nextTitleHeight ?: 0)) - context.dp(16), 1)
-            // Reserve the measured budget for every title in this row: shorter copy must not lift the cards
+        if (neon && totalHeight > 0) {
+            val (estRowHeight, estTitleHeight) =
+                if (measuredRowHeight == null || measuredTitleHeight == null) {
+                    estimatedRowMetrics(focusedRow)
+                } else {
+                    measuredRowHeight to measuredTitleHeight
+                }
+            val focusedRowHeight = measuredRowHeight ?: estRowHeight
+            val focusedTitleHeight = measuredTitleHeight ?: estTitleHeight
+            val nextTitleHeight = nextRow?.let { titleHeights[rowKey(it)] ?: focusedTitleHeight } ?: 0
+            headerFit.maxHeightPx = max(totalHeight - (focusedRowHeight + nextTitleHeight) - context.dp(16), 1)
+            // Reserve the budget for every title in this row: shorter copy must not lift the cards
             headerFit.fillHeight = true
             headerFit.alpha = 1f
         } else {
             headerFit.maxHeightPx = Int.MAX_VALUE
             headerFit.fillHeight = false
-            // Don't show the header at its unfitted size before the focused row is measured
-            headerFit.alpha = if (neon) 0f else 1f
+            headerFit.alpha = 1f
         }
         if (oldMax != headerFit.maxHeightPx || oldFill != headerFit.fillHeight) headerFit.forceLayout()
     }
@@ -817,6 +938,16 @@ class HomeRowsView(
         init {
             container.holder = this
             cardRow?.strip?.setRecycledViewPool(cardPool)
+            cardRow?.strip?.addOnScrollListener(
+                object : RecyclerView.OnScrollListener() {
+                    override fun onScrollStateChanged(
+                        recyclerView: RecyclerView,
+                        newState: Int,
+                    ) {
+                        if (newState != RecyclerView.SCROLL_STATE_IDLE) cancelServiceDwell()
+                    }
+                },
+            )
             cardRow?.let { container.addView(it, LayoutParams(MATCH, WRAP)) }
             placeholder?.let { container.addView(it, LayoutParams(MATCH, WRAP)) }
             pending?.let { container.addView(it, LayoutParams(MATCH, WRAP)) }
@@ -937,7 +1068,12 @@ class HomeRowsView(
                             PerfTrace.stage("home_card_focused", trace)
                         }
                         boundKey?.let { selectedCards[it] = column }
-                        setPosition(RowColumn(bindingAdapterPosition, column))
+                        val pos = RowColumn(bindingAdapterPosition, column)
+                        if (pos == this@HomeRowsView.position) {
+                            callbacks.onFocusPosition(pos)
+                        } else {
+                            setPosition(pos)
+                        }
                         cancelServiceDwell()
                         if (PerfFeatures.streaming && serviceReady && item != null && presenter.keyByItem && reorder == null) {
                             scheduleServiceDwell(item)
@@ -1049,6 +1185,9 @@ class HomeRowsView(
         const val TYPE_PLACEHOLDER = 1
         const val TYPE_EMPTY = 2
         const val TYPE_PENDING = 3
+        const val SERVICE_DWELL_MS = 220L
+        const val SERVICE_PREVALIDATE_DWELL_MS = 380L
+        const val MAX_PRESEED_CARDS = 6
     }
 }
 

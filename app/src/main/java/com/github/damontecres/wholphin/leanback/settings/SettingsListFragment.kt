@@ -2,19 +2,26 @@ package com.github.damontecres.wholphin.leanback.settings
 
 import android.content.Context
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.ContextThemeWrapper
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.os.bundleOf
 import androidx.leanback.preference.BaseLeanbackPreferenceFragmentCompat
 import androidx.leanback.widget.BaseGridView
 import androidx.leanback.widget.VerticalGridView
+import androidx.preference.PreferenceDataStore
 import androidx.preference.PreferenceGroupAdapter
 import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
+import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.theme.dp
 
@@ -69,6 +76,9 @@ interface SettingsListHost {
      * lists, balanced by rows and keeping their order.
      */
     fun placesColumns(key: String): Boolean = false
+
+    /** Shared preference theme context for columns on the same page, or null to build one per list */
+    fun preferenceThemeContext(activity: Context): Context? = null
 }
 
 /**
@@ -100,6 +110,13 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
 
     /** Whether this list's view was created before (BACK to its level) */
     private var viewCreatedBefore = false
+    private var refreshedInCreate = false
+    private var selectFirstPosted = false
+    private val selectFirstRunnable =
+        Runnable {
+            selectFirstPosted = false
+            (listView as? VerticalGridView)?.let(::selectFirstRowIfNeeded)
+        }
 
     private val page: SettingsListHost get() = requireParentFragment() as SettingsListHost
 
@@ -114,7 +131,8 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
     override fun getContext(): Context? {
         themedContext?.let { return it }
         val activity = activity ?: return null
-        return ContextThemeWrapper(activity, R.style.lb_settings_PreferenceTheme).also { themedContext = it }
+        val shared = (parentFragment as? SettingsListHost)?.preferenceThemeContext(activity)
+        return (shared ?: SettingsThemeContext.forActivity(activity)).also { themedContext = it }
     }
 
     override fun onCreatePreferences(
@@ -122,14 +140,18 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         rootKey: String?,
     ) {
         val manager = preferenceManager
+        // Settings rows are backed by AppPreferences DataStore, never default SharedPreferences.
+        // Assigning a no-op PreferenceDataStore avoids synchronous SharedPreferences XML disk reads on Main.
+        manager.preferenceDataStore = NoOpPreferenceDataStore
         // Inserted and removed rows keep the focused row (stable preference identities)
         manager.preferenceComparisonCallback = PreferenceManager.SimplePreferenceComparisonCallback()
         val screen = manager.createPreferenceScreen(manager.context)
-        preferenceScreen = screen
         page.buildScreen(this, screenKey, screen)
         title = page.screenTitle(screenKey)
         refresh()
+        refreshedInCreate = true
         if (column >= 0 && requireArguments().getBoolean(ARG_SPLIT) && !page.placesColumns(screenKey)) keepColumn(screen)
+        preferenceScreen = screen
         hadFocus = savedInstanceState?.getBoolean(STATE_HAD_FOCUS) ?: false
     }
 
@@ -178,8 +200,31 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         refreshers.forEach { it() }
         // Rows that appear later (state loaded after the level opened) must not leave the focus on a heading; this
         // runs after the preference adapter has applied the visibility changes (posted the same way)
-        view?.post { (listView as? VerticalGridView)?.let(::selectFirstRowIfNeeded) }
+        val v = view
+        if (v != null && !selectFirstPosted) {
+            selectFirstPosted = true
+            v.post(selectFirstRunnable)
+        }
     }
+
+    override fun onCreateRecyclerView(
+        inflater: LayoutInflater,
+        parent: ViewGroup,
+        savedInstanceState: Bundle?,
+    ): RecyclerView =
+        VerticalGridView(parent.context).apply {
+            id = androidx.preference.R.id.recycler_view
+            setWindowAlignment(BaseGridView.WINDOW_ALIGN_BOTH_EDGE)
+            setFocusScrollStrategy(BaseGridView.FOCUS_SCROLL_ALIGNED)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            clipToPadding = false
+            layoutParams =
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+        }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -241,10 +286,16 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
 
     override fun onStart() {
         super.onStart()
+        if (refreshedInCreate) {
+            refreshedInCreate = false
+            return
+        }
         refresh()
     }
 
     override fun onDestroyView() {
+        view?.removeCallbacks(selectFirstRunnable)
+        selectFirstPosted = false
         header = null
         super.onDestroyView()
     }
@@ -373,4 +424,207 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
             return best
         }
     }
+}
+
+private object NoOpPreferenceDataStore : PreferenceDataStore()
+
+/**
+ * Preference theme wrapper shared across a settings page's columns that supplies [SettingsLayoutInflater] so hot
+ * section-card row/category/switch layouts are constructed in code without XML pull-parsing or reflection.
+ */
+internal class SettingsThemeContext(
+    base: Context,
+) : ContextThemeWrapper(base, R.style.lb_settings_PreferenceTheme) {
+    private var inflater: LayoutInflater? = null
+
+    override fun getSystemService(name: String): Any? {
+        if (LAYOUT_INFLATER_SERVICE == name) {
+            return inflater ?: SettingsLayoutInflater(LayoutInflater.from(baseContext), this).also { inflater = it }
+        }
+        return super.getSystemService(name)
+    }
+
+    companion object {
+        private val byActivity = java.util.WeakHashMap<Context, SettingsThemeContext>()
+
+        fun forActivity(activity: Context): SettingsThemeContext =
+            byActivity[activity] ?: SettingsThemeContext(activity).also { byActivity[activity] = it }
+    }
+}
+
+private class SettingsLayoutInflater(
+    original: LayoutInflater,
+    newContext: Context,
+) : LayoutInflater(original, newContext) {
+    override fun cloneInContext(newContext: Context): LayoutInflater = SettingsLayoutInflater(this, newContext)
+
+    override fun inflate(
+        resource: Int,
+        root: ViewGroup?,
+        attachToRoot: Boolean,
+    ): View =
+        when (resource) {
+            R.layout.lb_settings_row_card -> {
+                attachOrReturn(
+                    buildRowCard(context),
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    root,
+                    attachToRoot,
+                )
+            }
+
+            R.layout.lb_settings_category -> {
+                attachOrReturn(
+                    buildCategory(context),
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    root,
+                    attachToRoot,
+                )
+            }
+
+            R.layout.settings_standalone_card -> {
+                attachOrReturn(
+                    buildStandaloneCard(context),
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    root,
+                    attachToRoot,
+                )
+            }
+
+            R.layout.lb_settings_widget_switch -> {
+                attachOrReturn(
+                    buildSwitchWidget(context),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    root,
+                    attachToRoot,
+                )
+            }
+
+            else -> {
+                super.inflate(resource, root, attachToRoot)
+            }
+        }
+
+    private fun attachOrReturn(
+        view: View,
+        params: ViewGroup.LayoutParams,
+        root: ViewGroup?,
+        attachToRoot: Boolean,
+    ): View {
+        if (root != null && attachToRoot) {
+            root.addView(view, params)
+            return root
+        }
+        view.layoutParams = params
+        return view
+    }
+
+    /** Matches `res/layout/lb_settings_row_card.xml` */
+    private fun buildRowCard(ctx: Context): View {
+        val padH = ctx.dp(15)
+        val padV = ctx.dp(11)
+        val iconBox = ctx.dp(30)
+        val iconSize = ctx.dp(19)
+        val gap = ctx.dp(13)
+        val root =
+            SettingsCardRowLayout(ctx).apply {
+                isClickable = true
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                isFocusable = true
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = ctx.dp(60)
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(padH, padV, padH, padV)
+            }
+        val iconFrame =
+            FrameLayout(ctx).apply {
+                id = androidx.preference.R.id.icon_frame
+                isDuplicateParentStateEnabled = true
+                visibility = View.GONE
+                addView(
+                    ImageView(ctx).apply {
+                        id = android.R.id.icon
+                        isDuplicateParentStateEnabled = true
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    },
+                    FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER),
+                )
+            }
+        root.addView(
+            iconFrame,
+            LinearLayout.LayoutParams(iconBox, iconBox).apply { marginEnd = gap },
+        )
+        val textColumn =
+            LinearLayout(ctx).apply {
+                isDuplicateParentStateEnabled = true
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    AppCompatTextView(ctx).apply {
+                        id = android.R.id.title
+                        isDuplicateParentStateEnabled = true
+                        ellipsize = TextUtils.TruncateAt.END
+                        maxLines = 3
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
+                addView(
+                    AppCompatTextView(ctx).apply {
+                        id = android.R.id.summary
+                        isDuplicateParentStateEnabled = true
+                        ellipsize = TextUtils.TruncateAt.END
+                        maxLines = 6
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = ctx.dp(2)
+                    },
+                )
+            }
+        root.addView(textColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val widgetFrame =
+            LinearLayout(ctx).apply {
+                id = android.R.id.widget_frame
+                isDuplicateParentStateEnabled = true
+                gravity = Gravity.CENTER_VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+            }
+        root.addView(
+            widgetFrame,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                marginStart = gap
+            },
+        )
+        return root
+    }
+
+    /** Matches `res/layout/lb_settings_category.xml` */
+    private fun buildCategory(ctx: Context): View =
+        FrameLayout(ctx).apply {
+            isFocusable = false
+            addView(
+                AppCompatTextView(ctx).apply {
+                    id = android.R.id.title
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                },
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
+
+    /** Matches `res/layout/settings_standalone_card.xml` */
+    private fun buildStandaloneCard(ctx: Context): View =
+        FrameLayout(ctx).apply {
+            clipChildren = false
+            clipToPadding = false
+            isFocusable = false
+        }
+
+    /** Matches `res/layout/lb_settings_widget_switch.xml` */
+    private fun buildSwitchWidget(ctx: Context): View =
+        SettingsSwitchView(ctx).apply {
+            id = androidx.preference.R.id.switchWidget
+            background = null
+            isClickable = false
+            isDuplicateParentStateEnabled = true
+            isFocusable = false
+        }
 }

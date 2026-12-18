@@ -8,6 +8,7 @@ import com.github.damontecres.wholphin.data.model.CollectionFolderFilter
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
+import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.data.model.TitleKey
 import com.github.damontecres.wholphin.preferences.PlayerBackend
 import com.github.damontecres.wholphin.ui.components.ViewOptions
@@ -71,6 +72,28 @@ sealed class Destination(
         val type: BaseItemKind,
         val seasonEpisode: SeasonEpisodeIds? = null,
     ) : Destination() {
+        // Same-process hints from the card that was just clicked. Never serialize into a restored session.
+        @kotlinx.serialization.Transient
+        var openingCard: BaseItem? = null
+
+        @kotlinx.serialization.Transient
+        var openingSeries: BaseItem? = null
+
+        @kotlinx.serialization.Transient
+        var openingEpoch: Long = -1L
+
+        @kotlinx.serialization.Transient
+        var openingUserId: UUID? = null
+
+        fun stampOpening(
+            epoch: Long,
+            userId: UUID?,
+        ): SeriesOverview =
+            apply {
+                openingEpoch = epoch
+                openingUserId = userId
+            }
+
         override fun toString(): String = "SeriesOverview(itemId=$itemId, type=$type, seasonEpisode=$seasonEpisode)"
     }
 
@@ -82,13 +105,47 @@ sealed class Destination(
         /** Present only on eligible Seerr results that link straight to library details. */
         val monitoredTitle: TitleKey? = null,
     ) : Destination() {
-        // A hint from the card that was just clicked. Never serialize it into a restored session.
+        // Same-process hints from the card or person that was just clicked. Never serialize into a restored session.
         @kotlinx.serialization.Transient
         var openingCard: BaseItem? = null
-            private set
+
+        @kotlinx.serialization.Transient
+        var openingPerson: Person? = null
+
+        @kotlinx.serialization.Transient
+        var openingEpoch: Long = -1L
+
+        @kotlinx.serialization.Transient
+        var openingUserId: UUID? = null
+
+        fun stampOpening(
+            epoch: Long,
+            userId: UUID?,
+        ): MediaItem =
+            apply {
+                openingEpoch = epoch
+                openingUserId = userId
+            }
 
         constructor(item: BaseItem) : this(item.id, item.type, item.data.collectionType) {
-            if (item.type == BaseItemKind.BOX_SET) openingCard = item
+            if (item.type in OPENING_CARD_KINDS) openingCard = item
+        }
+
+        constructor(person: Person) : this(person.id, BaseItemKind.PERSON) {
+            openingPerson = person
+        }
+
+        companion object {
+            private val OPENING_CARD_KINDS =
+                setOf(
+                    BaseItemKind.BOX_SET,
+                    BaseItemKind.MOVIE,
+                    BaseItemKind.VIDEO,
+                    BaseItemKind.MUSIC_VIDEO,
+                    BaseItemKind.SERIES,
+                    BaseItemKind.EPISODE,
+                    BaseItemKind.PLAYLIST,
+                )
         }
     }
 

@@ -9,12 +9,15 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import timber.log.Timber
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.minutes
@@ -41,14 +44,54 @@ class JustWatchRowService
         private val api: ApiClient,
         private val displayPreferencesService: DisplayPreferencesService,
     ) {
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val lists = ConcurrentHashMap<Pair<UUID, String>, Pair<Long, Deferred<Map<String, String?>>>>()
+        private class PrefsEntry(
+            val readAt: Long,
+            val deferred: Deferred<Map<String, String?>>,
+            val failed: AtomicBoolean,
+        ) {
+            val parsedIds = ConcurrentHashMap<String, List<UUID>>()
 
-        /** The first [JustWatchHomeList.size] titles ranked by [list] that the member can watch. */
+            @Volatile
+            var serviceCodesParsed: Boolean = false
+
+            @Volatile
+            var serviceCodes: Map<String, String>? = null
+        }
+
+        private class HomeBatch(
+            val prefs: PrefsEntry,
+            val freshness: Long,
+            val startedAt: Long,
+            val items: Deferred<Map<UUID, BaseItem>>,
+            val failed: AtomicBoolean,
+        )
+
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val lists = ConcurrentHashMap<Pair<UUID, String>, PrefsEntry>()
+        private val homeBatches = ConcurrentHashMap<UUID, HomeBatch>()
+
+        /**
+         * The first [JustWatchHomeList.size] titles ranked by [list] that the member can watch.
+         * Merges all 4 [JustWatchHomeList] rows into parallel `GetItems(ids = chunk)` requests.
+         * [STREAMING_PREFS_ID] is prefetched after Home finishes refreshing via [prefetchStreamingLists].
+         */
         suspend fun items(
             userId: UUID,
             list: JustWatchHomeList,
-        ): List<BaseItem> = ranked(userId, list.name.lowercase(), list.size)
+        ): List<BaseItem> {
+            val prefsEntry = prefsEntry(userId, PREFS_ID)
+            val batch = homeBatch(userId, prefsEntry)
+            val itemsById = batch.items.await()
+            val prefs = prefsEntry.deferred.await()
+            val ids = parsedIds(prefsEntry, prefs, list.name.lowercase())
+            if (ids.isEmpty()) return emptyList()
+            return ids.mapNotNull { itemsById[it] }.take(list.size)
+        }
+
+        /** Start reading [STREAMING_PREFS_ID] alongside Home so opening a streaming service skips an RTT. */
+        fun prefetchStreamingLists(userId: UUID) {
+            prefsEntry(userId, STREAMING_PREFS_ID)
+        }
 
         /**
          * A streaming service's top 10 movies or shows this week: the highest-ranked titles on JustWatch's
@@ -63,6 +106,20 @@ class JustWatchRowService
             movies: Boolean,
         ): List<BaseItem> = ranked(userId, "top_10_${if (movies) "movies" else "shows"}_$code", 10)
 
+        /** Parsed [SERVICE_CODES] map for [userId], cached for the lifetime of the [PREFS_ID] read. */
+        internal suspend fun serviceCodes(userId: UUID): Map<String, String>? {
+            val entry = prefsEntry(userId, PREFS_ID)
+            val prefs = entry.deferred.await()
+            if (entry.serviceCodesParsed) return entry.serviceCodes
+            val parsed =
+                runCatching { StreamingCollections.parseServiceCodes(prefs[SERVICE_CODES]) }
+                    .onFailure { Timber.w(it, "Couldn't read the streaming service codes") }
+                    .getOrNull()
+            entry.serviceCodes = parsed
+            entry.serviceCodesParsed = true
+            return parsed
+        }
+
         /**
          * The streaming collection [collectionId] named [name]'s lists, by the server's [SERVICE_CODES]
          * when it has saved them, else by the built-in names ([StreamingCollections.justWatch]).
@@ -71,13 +128,7 @@ class JustWatchRowService
             userId: UUID,
             collectionId: UUID,
             name: String?,
-        ): StreamingCollections.JustWatchLists? {
-            val codes =
-                runCatching { StreamingCollections.parseServiceCodes(lists(userId, PREFS_ID).await()[SERVICE_CODES]) }
-                    .onFailure { Timber.w(it, "Couldn't read the streaming service codes") }
-                    .getOrNull()
-            return StreamingCollections.justWatch(collectionId, name, codes)
-        }
+        ): StreamingCollections.JustWatchLists? = StreamingCollections.justWatch(collectionId, name, serviceCodes(userId))
 
         /**
          * A streaming service page's POPULAR, TRENDING or TOP 10 list: the IDs of the service collection's
@@ -102,13 +153,91 @@ class JustWatchRowService
             list: StreamingQuickList,
         ): ServiceRanking? {
             val key = userId to STREAMING_PREFS_ID
-            val response = lists(userId, STREAMING_PREFS_ID)
-            val saved = response.await()["service_${list.name.lowercase()}_$code"] ?: return null
-            return ServiceRanking(saved.split(',').mapNotNull { it.toUUIDOrNull() }) {
-                val entry = lists[key]
-                entry != null && entry.second === response &&
-                    System.currentTimeMillis() - entry.first in 0 until REUSE_FOR.inWholeMilliseconds
+            val entry = prefsEntry(userId, STREAMING_PREFS_ID)
+            val prefs = entry.deferred.await()
+            val prefKey = "service_${list.name.lowercase()}_$code"
+            if (prefs[prefKey] == null) return null
+            val ids = parsedIds(entry, prefs, prefKey)
+            return ServiceRanking(ids) {
+                val current = lists[key]
+                current != null && current === entry &&
+                    System.currentTimeMillis() - current.readAt in 0 until REUSE_FOR.inWholeMilliseconds
             }
+        }
+
+        private fun parsedIds(
+            entry: PrefsEntry,
+            prefs: Map<String, String?>,
+            prefKey: String,
+        ): List<UUID> =
+            entry.parsedIds.computeIfAbsent(prefKey) {
+                prefs[prefKey]
+                    .orEmpty()
+                    .split(',')
+                    .mapNotNull { it.toUUIDOrNull() }
+            }
+
+        private fun homeBatch(
+            userId: UUID,
+            prefsEntry: PrefsEntry,
+        ): HomeBatch {
+            val now = System.currentTimeMillis()
+            val freshness = HomeFreshness.mark()
+            return homeBatches.compute(userId) { _, current ->
+                if (current != null &&
+                    current.prefs === prefsEntry &&
+                    current.freshness == freshness &&
+                    !current.failed.get() &&
+                    !current.items.isCancelled &&
+                    (!current.items.isCompleted || now - current.startedAt in 0 until HOME_BATCH_COALESCE_MS)
+                ) {
+                    current
+                } else {
+                    val failed = AtomicBoolean(false)
+                    val task =
+                        scope.async {
+                            try {
+                                val prefs = prefsEntry.deferred.await()
+                                val distinctIds =
+                                    JustWatchHomeList.entries
+                                        .flatMap { parsedIds(prefsEntry, prefs, it.name.lowercase()) }
+                                        .distinct()
+                                if (distinctIds.isEmpty()) return@async emptyMap()
+                                val chunks =
+                                    coroutineScope {
+                                        distinctIds
+                                            .chunked(BATCH_CHUNK_SIZE)
+                                            .map { chunk ->
+                                                async {
+                                                    GetItemsRequestHandler
+                                                        .execute(
+                                                            api,
+                                                            GetItemsRequest(
+                                                                userId = userId,
+                                                                ids = chunk,
+                                                                fields = HomeItemFields,
+                                                                imageTypeLimit = 1,
+                                                                enableTotalRecordCount = false,
+                                                            ),
+                                                        ).content.items
+                                                }
+                                            }.awaitAll()
+                                    }
+                                val fetched = LinkedHashMap<UUID, BaseItem>(distinctIds.size)
+                                chunks.forEach { chunkItems ->
+                                    chunkItems.forEach { dto ->
+                                        fetched[dto.id] = BaseItem(dto, true)
+                                    }
+                                }
+                                fetched
+                            } catch (ex: Throwable) {
+                                failed.set(true)
+                                throw ex
+                            }
+                        }
+                    HomeBatch(prefsEntry, freshness, now, task, failed)
+                }
+            }!!
         }
 
         private suspend fun ranked(
@@ -116,12 +245,9 @@ class JustWatchRowService
             key: String,
             size: Int,
         ): List<BaseItem> {
-            val ids =
-                lists(userId, PREFS_ID)
-                    .await()[key]
-                    .orEmpty()
-                    .split(',')
-                    .mapNotNull { it.toUUIDOrNull() }
+            val entry = prefsEntry(userId, PREFS_ID)
+            val prefs = entry.deferred.await()
+            val ids = parsedIds(entry, prefs, key)
             if (ids.isEmpty()) return emptyList()
             val items =
                 GetItemsRequestHandler
@@ -131,6 +257,7 @@ class JustWatchRowService
                             userId = userId,
                             ids = ids,
                             fields = HomeItemFields,
+                            imageTypeLimit = 1,
                             enableTotalRecordCount = false,
                         ),
                     ).content.items
@@ -140,23 +267,30 @@ class JustWatchRowService
         }
 
         /** The member's saved lists in [prefsId], read once for all of Home's rows or a service page. */
-        private fun lists(
+        private fun prefsEntry(
             userId: UUID,
             prefsId: String,
-        ): Deferred<Map<String, String?>> =
-            lists
-                .compute(userId to prefsId) { _, current ->
-                    // A failed read counts as cancelled, so it's tried again
-                    current?.takeIf { (readAt, saved) ->
-                        System.currentTimeMillis() - readAt in 0 until REUSE_FOR.inWholeMilliseconds && !saved.isCancelled
-                    } ?: (
-                        System.currentTimeMillis() to
-                            scope.async {
+        ): PrefsEntry =
+            lists.compute(userId to prefsId) { _, current ->
+                // A failed read counts as cancelled, so it's tried again
+                current?.takeIf { entry ->
+                    System.currentTimeMillis() - entry.readAt in 0 until REUSE_FOR.inWholeMilliseconds &&
+                        !entry.failed.get() &&
+                        !entry.deferred.isCancelled
+                } ?: run {
+                    val failed = AtomicBoolean(false)
+                    val deferred =
+                        scope.async {
+                            try {
                                 displayPreferencesService.getDisplayPreferences(userId, prefsId, PREFS_CLIENT).customPrefs
+                            } catch (ex: Throwable) {
+                                failed.set(true)
+                                throw ex
                             }
-                    )
-                }!!
-                .second
+                        }
+                    PrefsEntry(System.currentTimeMillis(), deferred, failed)
+                }
+            }!!
 
         companion object {
             const val PREFS_ID = "justwatch-home"
@@ -166,5 +300,7 @@ class JustWatchRowService
             const val SERVICE_CODES = "service_codes"
             const val PREFS_CLIENT = "WeaselPlex"
             private val REUSE_FOR = 5.minutes
+            private const val HOME_BATCH_COALESCE_MS = 5_000L
+            private const val BATCH_CHUNK_SIZE = 50
         }
     }

@@ -232,6 +232,7 @@ class StreamingCollectionsTest {
                     mockk {
                         coEvery { sessionOf(any<ApiClient>()) } returns null
                     },
+                    mockk(relaxed = true),
                 )
             service.prefetch(userId, StreamingCollections.justWatch("Showtime"))
             coVerify(timeout = 5_000) { rows.serviceList(userId, "sho", StreamingQuickList.POPULAR) }

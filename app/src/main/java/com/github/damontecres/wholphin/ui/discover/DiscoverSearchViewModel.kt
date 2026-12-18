@@ -8,6 +8,7 @@ import com.github.damontecres.wholphin.services.SeerrService
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.ui.components.VoiceInputManager
 import com.github.damontecres.wholphin.ui.search.SearchResult
+import com.github.damontecres.wholphin.ui.search.WHOLE_EDIT_DELAY_MS
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -21,7 +22,10 @@ import timber.log.Timber
 import java.lang.ref.WeakReference
 import javax.inject.Inject
 
-/** Requests waits 300 ms after typing. A submitted search runs at once. */
+/**
+ * Requests waits 16 ms for whole-text edits, 200 ms for >= 3-char typing, and 300 ms for 2-char typing.
+ * A submitted search runs at once.
+ */
 @HiltViewModel
 class DiscoverSearchViewModel
     @Inject
@@ -50,6 +54,7 @@ class DiscoverSearchViewModel
         fun search(
             query: String,
             immediate: Boolean = false,
+            whole: Boolean = false,
         ) {
             val title = query.trim()
             if (title == currentQuery) {
@@ -84,7 +89,15 @@ class DiscoverSearchViewModel
                         return false
                     }
 
-                    if (!immediate) delay(300L)
+                    if (!immediate) {
+                        val delayMs =
+                            when {
+                                whole -> WHOLE_EDIT_DELAY_MS
+                                title.length >= 3 -> 200L
+                                else -> 300L
+                            }
+                        delay(delayMs)
+                    }
                     if (!stillCurrent()) return@launch
                     sent = true
                     Timber.v("Starting seerr search")

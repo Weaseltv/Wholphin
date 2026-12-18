@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.leanback.library
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -29,11 +30,14 @@ import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.ApprovedCollectionCardAppearanceView
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
+import com.github.damontecres.wholphin.leanback.widget.card.CardViewHolder
+import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.CircularProgressView
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
+import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.StreamingCollections
@@ -117,9 +121,15 @@ class CollectionFolderContentView(
     private var positionSet = false
     private var pendingFocus: OneShotPreDrawListener? = null
     private var focusedLoader: LoadingPageView? = null
+    private var loadingFocus: View? = null
+    private var warmedGridView: LibraryGridView? = null
+    private var warmingCards = false
+    private var warmedCardCount = 0
+    private var detached = false
     private var preparedForMenu = false
     private var measuredLayout = false
     private var waitingForAll = false
+    private var pendingTabTrace: Long? = null
     private var selectedGroup: String? = null
     private var boundGroup = false
 
@@ -133,6 +143,7 @@ class CollectionFolderContentView(
 
     var pageStyle: PageStyle = fragment.pageStyle
         set(value) {
+            if (field == value) return
             field = value
             refreshCards()
         }
@@ -156,6 +167,13 @@ class CollectionFolderContentView(
     private var shownItemsKind: Int = -1
     private var shownItems: List<BaseItem?>? = null
     private var shownType: ViewOptionsType? = null
+    private var shownViewOptions: ViewOptions? = null
+    private var shownSortByName: Boolean = false
+    private var shownLook: LibraryCardLook? = null
+    private var shownCollectionType: CollectionType? = null
+    private var shownPartial: Boolean = false
+    private var shownShowLogo: Boolean = false
+    private var shownToggles: Set<DisplayToggle>? = null
     private var focusedItem: BaseItem? = null
     private var changesJob: Job? = null
 
@@ -279,6 +297,8 @@ class CollectionFolderContentView(
             // renderWhileVisible replays on entry. Sending the identical list to the grid would
             // refresh every attached card, including the ones whose posters are already drawn.
             if (this.state === state) return
+        } else if (this.state === state && shownItemKind != -1) {
+            return
         }
         if (!positionSet && state.items is DataLoadingState.Success) {
             position = savedPosition
@@ -289,13 +309,16 @@ class CollectionFolderContentView(
             DataLoadingState.Loading, DataLoadingState.Pending -> {
                 if (shownItemKind != KIND_LOADING) {
                     shownItemKind = KIND_LOADING
-                    showOverlay(LoadingPageView(context))
+                    showOverlay(LoadingPageView(context, focusEnabled = false))
+                    warmGridCards(state, item = null)
                 }
             }
 
             is DataLoadingState.Error -> {
                 if (shownItemKind != KIND_ERROR) {
                     shownItemKind = KIND_ERROR
+                    pendingTabTrace = null
+                    stopCardWarming()
                     showOverlay(ErrorView(context, st, errorViewModel::sendLogs))
                 }
             }
@@ -318,10 +341,12 @@ class CollectionFolderContentView(
         val old = pageOverlay
         pageOverlay = view
         if (view != null) {
+            if (view is LoadingPageView && loadingFocus == null) loadingFocus = rootView?.findFocus()
             addView(view, LayoutParams(MATCH, MATCH))
             successColumn.visibility = GONE
         }
         old?.let(::removeAfterHandoff)
+        if (view == null && focusedLoader == null && shownItemsKind != KIND_LOADING) loadingFocus = null
     }
 
     // A focused loader is the page's focus owner until the selected card is laid out. Detaching
@@ -339,13 +364,120 @@ class CollectionFolderContentView(
         val loader = focusedLoader ?: pageOverlay as? LoadingPageView ?: staleContent.firstOrNull() as? LoadingPageView
         if (loader == null || loader.hasFocus()) return false
         val now = rootView.findFocus() ?: return false
-        return !hasFocus() && (now.parent as? PageContainer)?.sink !== now
+        if (hasFocus() || (now.parent as? PageContainer)?.sink === now) return false
+        if (!loader.focusEnabled && now === loadingFocus) return false
+        return true
     }
 
     private fun releaseLoader() {
+        loadingFocus = null
         val loader = focusedLoader ?: return
         focusedLoader = null
         (loader.parent as? ViewGroup)?.removeView(loader)
+    }
+
+    /**
+     * Pre-warm the grid's recycled card pool while this tab view is prepared off-screen during idle.
+     * Touches no focus, backdrop or timing markers; call [cancelPrewarm] if the view is discarded unused.
+     */
+    internal fun prewarmForTab(
+        state: CollectionFolderState,
+        collectionType: CollectionType?,
+    ) {
+        warmGridCards(state, item = null, collectionTypeHint = collectionType)
+    }
+
+    internal fun cancelPrewarm() {
+        detached = true
+        stopCardWarming()
+    }
+
+    /** Record the bound and first laid-out frame of a tab switch to this folder view. */
+    internal fun traceTabSwitch(token: Long? = PerfTrace.token()) {
+        if (token == null) return
+        val items = shownItems
+        if (shownItemsKind == KIND_SUCCESS && !items.isNullOrEmpty()) {
+            pendingTabTrace = null
+            emitTabGridReady(token, forceInvalidate = true)
+        } else {
+            pendingTabTrace = token
+        }
+    }
+
+    private fun emitTabGridReady(
+        token: Long,
+        forceInvalidate: Boolean = false,
+    ) {
+        PerfTrace.stage("tab_grid_bound", token)
+        contentHolder.doOnPreDraw {
+            if (fragment.isTopScreen && isShown) PerfTrace.stage("tab_grid_ready", token)
+        }
+        if (forceInvalidate) contentHolder.invalidate()
+    }
+
+    /**
+     * While waiting on a cold open, pre-create up to [WARM_CARD_COUNT] [GridCardView]s (2 per idle slice)
+     * into a prepared [LibraryGridView]'s recycled pool using its real adapter, eliminating first-layout
+     * card inflation stalls when items arrive.
+     */
+    private fun warmGridCards(
+        state: CollectionFolderState,
+        item: BaseItem?,
+        collectionTypeHint: CollectionType? = null,
+    ) {
+        if (!PerfFeatures.collections || warmingCards || gridView != null || detached ||
+            state.viewOptions.type != ViewOptionsType.GRID
+        ) {
+            return
+        }
+        val effectiveType = item?.data?.collectionType ?: collectionTypeHint
+        val hideTypeBadge = neon && effectiveType in listOf(CollectionType.MOVIES, CollectionType.TVSHOWS)
+        val target =
+            warmedGridView ?: LibraryGridView(context).also { candidate ->
+                val viewOptions = if (isCollectionsLayout(item)) state.viewOptions.copy(showTitles = false) else state.viewOptions
+                candidate.setItems(
+                    owner = fragment.viewLifecycleOwner,
+                    items = emptyList(),
+                    viewOptions = viewOptions,
+                    sortByName = state.sortAndDirection.sort == ItemSortBy.SORT_NAME,
+                    look = cardLook(item, collectionTypeHint),
+                    initialPosition = 0,
+                    callbacks = gridCallbacks(state),
+                    showLogo = fragment.preferences.appPreferences.interfacePreferences.showLogos,
+                    toggles = enabledDisplayToggles(fragment.preferences.appPreferences),
+                    partial = false,
+                )
+                warmedGridView = candidate
+            }
+        val verticalGrid = target.grid.grid
+        val adapter = verticalGrid.adapter ?: return
+        if (warmedCardCount >= WARM_CARD_COUNT) return
+        warmingCards = true
+        Looper.myQueue().addIdleHandler {
+            val active = !detached && warmedGridView === target && gridView == null
+            if (!active) {
+                warmingCards = false
+                return@addIdleHandler false
+            }
+            repeat(2) {
+                if (!detached && warmedGridView === target && gridView == null && warmedCardCount < WARM_CARD_COUNT) {
+                    val holder = adapter.createViewHolder(verticalGrid, 0)
+                    if (PerfFeatures.cards && AppTheme.isNeon && !pageStyle.hidePosterTypeBadge && !hideTypeBadge) {
+                        ((holder as? CardViewHolder)?.card as? GridCardView)?.image?.prepareTypeBadge()
+                    }
+                    verticalGrid.recycledViewPool.putRecycledView(holder)
+                    warmedCardCount++
+                }
+            }
+            warmingCards = !detached && warmedGridView === target && gridView == null && warmedCardCount < WARM_CARD_COUNT
+            warmingCards
+        }
+    }
+
+    private fun stopCardWarming() {
+        warmingCards = false
+        warmedCardCount = 0
+        warmedGridView = null
     }
 
     private fun isCollectionsLayout(item: BaseItem?): Boolean =
@@ -492,13 +624,16 @@ class CollectionFolderContentView(
             DataLoadingState.Loading, DataLoadingState.Pending -> {
                 if (shownItemsKind != KIND_LOADING) {
                     shownItemsKind = KIND_LOADING
-                    replaceContent(LoadingPageView(context))
+                    replaceContent(LoadingPageView(context, focusEnabled = false))
+                    warmGridCards(state, item)
                 }
             }
 
             is DataLoadingState.Error -> {
                 if (shownItemsKind != KIND_ERROR) {
                     shownItemsKind = KIND_ERROR
+                    pendingTabTrace = null
+                    stopCardWarming()
                     replaceContent(ErrorView(context, items, errorViewModel::sendLogs))
                     takeFocus(actions.focusOnEmpty?.let { { it() } } ?: { focusHeader() })
                 }
@@ -538,8 +673,17 @@ class CollectionFolderContentView(
                     val trace = PerfTrace.token()
                     PerfTrace.stage("collections_bound", trace)
                     contentHolder.doOnPreDraw {
+                        gridView?.grid?.grid?.let { g ->
+                            val cellWidth = g.cellWidthFor(g.width)
+                            if (cellWidth > 0) viewActions.recordCardWidth(cellWidth)
+                        }
                         if (fragment.isTopScreen && isShown) PerfTrace.stage("collections_layout", trace)
                     }
+                }
+                val tabTrace = pendingTabTrace
+                if (tabTrace != null && items.data.isNotEmpty()) {
+                    pendingTabTrace = null
+                    emitTabGridReady(tabTrace)
                 }
                 if (entered || keepFocus || (stable && pendingFocus != null)) {
                     val target: (() -> Boolean)? =
@@ -578,30 +722,42 @@ class CollectionFolderContentView(
         return (0 until toolbarStart.childCount).any { toolbarStart.getChildAt(it).requestFocus() }
     }
 
-    /** A fresh drawer entry starts on ALL at card zero. Keep the ordinary path for other selections. */
+    /** A fresh drawer entry starts on ALL at card zero, resetting group and selection in place when possible. */
     internal fun prepareMenuEntry(current: CollectionFolderState): Boolean {
         val displayed = state ?: return false
         val grid = gridView?.grid?.grid ?: return false
         val previous = shownItems ?: return false
         val cards = (current.items as? DataLoadingState.Success)?.data ?: return false
-        if (!neon || position != 0 || grid.selectedPosition != 0 || displayed.collectionGroup != null ||
+        if (!neon || current.collectionGroup != null ||
             current.viewOptions.showBackdrop || filterDropdownShowing || optionsPanel?.isShowing == true ||
             actions.isContextMenuShowing() || pendingFocus != null || grid.hasPendingAdapterUpdates() ||
             grid.scrollState != RecyclerView.SCROLL_STATE_IDLE ||
-            grid.findViewHolderForAdapterPosition(0)?.itemView?.isAttachedToWindow != true ||
             previous is RequestPager<*> || cards is RequestPager<*> || cards.isEmpty()
         ) {
             return false
         }
+        val resettingGroup = displayed.collectionGroup != null
         if (displayed !== current) {
-            // A status pass may have completed while hidden. Apply counts and marks before show.
-            // A different order, missing collection or changed display setting needs a new page.
-            if (displayed.copy(items = current.items) != current || previous.size != cards.size ||
-                previous.indices.any { previous[it]?.id != cards[it]?.id }
+            // A status pass or group reset may apply in place. A different order, missing collection
+            // or changed display setting needs a new page.
+            if (displayed.copy(items = current.items, collectionGroup = current.collectionGroup) != current) {
+                return false
+            }
+            if (!resettingGroup &&
+                (previous.size != cards.size || previous.indices.any { previous[it]?.id != cards[it]?.id })
             ) {
                 return false
             }
             bind(current, 0)
+        }
+        if (resettingGroup || position != 0 || grid.selectedPosition != 0 || !showHeader) {
+            position = 0
+            selectedGroup = null
+            showHeader = true
+            headerFrame.setExpanded(true, animate = false)
+            actions.positionCallback?.invoke(current.viewOptions.columns, 0)
+            if (grid.selectedPosition != 0) grid.selectedPosition = 0
+            updateFocusedItem()
         }
         preparedForMenu = true
         return true
@@ -642,8 +798,18 @@ class CollectionFolderContentView(
         if (items.isEmpty() || !fragment.isTopScreen || !isShown) return false
         clearPendingFocus()
         val target = position.coerceIn(items.indices)
-        if (grid.selectedPosition != target) grid.selectedPosition = target
         val trace = PerfTrace.token()
+        if (grid.selectedPosition == target && !grid.isLayoutRequested && !grid.hasPendingAdapterUpdates() &&
+            fragment.isResumed && !actions.isContextMenuShowing() && !filterDropdownShowing && optionsPanel?.isShowing != true
+        ) {
+            val card = grid.findViewHolderForAdapterPosition(target)?.itemView
+            if (card != null && card.isAttachedToWindow && card.isLaidOut && (card.hasFocus() || card.requestFocus())) {
+                releaseLoader()
+                PerfTrace.stage("collections_focus", trace)
+                return true
+            }
+        }
+        if (grid.selectedPosition != target) grid.selectedPosition = target
         val previous = rootView.findFocus()
         pendingFocus =
             grid.doOnPreDraw {
@@ -675,13 +841,18 @@ class CollectionFolderContentView(
 
     /** Show [view] in the content area; it is added before the old content goes, so focus never leaves the page */
     private fun replaceContent(view: View) {
+        val priorLoadingFocus = if (view is LoadingPageView) loadingFocus else null
         cancelCollectionFocus()
         changesJob?.cancel()
+        if (view is LoadingPageView) loadingFocus = priorLoadingFocus ?: rootView?.findFocus()
         val old = (0 until contentHolder.childCount).map { contentHolder.getChildAt(it) }
         gridView = null
         listView = null
         shownItems = null
         shownType = null
+        shownViewOptions = null
+        shownLook = null
+        shownToggles = null
         contentHolder.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
         old.forEach { contentHolder.removeView(it) }
     }
@@ -691,15 +862,19 @@ class CollectionFolderContentView(
     private fun removeStaleContent() {
         staleContent.forEach(::removeAfterHandoff)
         staleContent.clear()
+        if (focusedLoader == null && pageOverlay !is LoadingPageView) loadingFocus = null
     }
 
-    private fun cardLook(item: BaseItem?): LibraryCardLook =
+    private fun cardLook(
+        item: BaseItem?,
+        collectionTypeHint: CollectionType? = null,
+    ): LibraryCardLook =
         LibraryCardLook(
             pageStyle = pageStyle,
             collectionAppearance = config.collectionHomeOptions.cardAppearance,
             streamingAppearance = streamingAppearance,
             watchlistLibraries = config.watchlistLibraries,
-            hideTypeBadge = neon && item?.data?.collectionType in listOf(CollectionType.MOVIES, CollectionType.TVSHOWS),
+            hideTypeBadge = neon && (item?.data?.collectionType ?: collectionTypeHint) in listOf(CollectionType.MOVIES, CollectionType.TVSHOWS),
         )
 
     private fun showItems(
@@ -714,6 +889,19 @@ class CollectionFolderContentView(
         val callbacks = gridCallbacks(state)
         val owner = fragment.viewLifecycleOwner
         val prefs = fragment.preferences.appPreferences
+        val viewOptions = if (isCollectionsLayout(item)) state.viewOptions.copy(showTitles = false) else state.viewOptions
+        val partial = isOpening(state)
+        val look = cardLook(item)
+        val showLogo = prefs.interfacePreferences.showLogos
+        val toggles = enabledDisplayToggles(prefs)
+        if (!entered && items === shownItems && type == shownType && (gridView != null || listView != null) &&
+            viewOptions == shownViewOptions && sortByName == shownSortByName && look == shownLook &&
+            collectionType == shownCollectionType && partial == shownPartial &&
+            showLogo == shownShowLogo && toggles == shownToggles
+        ) {
+            updateFocusedItem()
+            return
+        }
         if (type != shownType || (gridView == null && listView == null)) {
             changesJob?.cancel()
             // The old content (loading picture, the other layout) goes once the new one is in place and focused
@@ -721,25 +909,28 @@ class CollectionFolderContentView(
             gridView = null
             listView = null
             if (type == ViewOptionsType.GRID) {
-                gridView = LibraryGridView(context).also { contentHolder.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
+                val adopted = warmedGridView
+                warmedGridView = null
+                warmingCards = false
+                warmedCardCount = 0
+                gridView = (adopted ?: LibraryGridView(context)).also { contentHolder.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
             } else {
+                stopCardWarming()
                 listView = LibraryListView(context).also { contentHolder.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
             }
             shownType = type
             shownItems = null
         }
-        val viewOptions = if (isCollectionsLayout(item)) state.viewOptions.copy(showTitles = false) else state.viewOptions
-        val partial = isOpening(state)
         gridView?.setItems(
             owner = owner,
             items = items,
             viewOptions = viewOptions,
             sortByName = sortByName,
-            look = cardLook(item),
+            look = look,
             initialPosition = position,
             callbacks = callbacks,
-            showLogo = prefs.interfacePreferences.showLogos,
-            toggles = enabledDisplayToggles(prefs),
+            showLogo = showLogo,
+            toggles = toggles,
             partial = partial,
         )
         listView?.setItems(
@@ -753,6 +944,13 @@ class CollectionFolderContentView(
             callbacks = callbacks,
             partial = partial,
         )
+        shownViewOptions = viewOptions
+        shownSortByName = sortByName
+        shownLook = look
+        shownCollectionType = collectionType
+        shownPartial = partial
+        shownShowLogo = showLogo
+        shownToggles = toggles
         if (items !== shownItems) {
             shownItems = items
             changesJob?.cancel()
@@ -774,7 +972,14 @@ class CollectionFolderContentView(
         return LibraryGridCallbacks(
             onClickItem = { index, item ->
                 position = index
-                actions.onClickItem(index, item)
+                val stampedItem =
+                    if (item.destinationOverride == null && item.type != BaseItemKind.PHOTO) {
+                        val dest = item.destination(index)
+                        if (viewActions.stampDestination(dest)) item.copy(destinationOverride = dest) else item
+                    } else {
+                        item
+                    }
+                actions.onClickItem(index, stampedItem)
             },
             onLongClickItem = { index, item, view ->
                 position = index
@@ -797,8 +1002,24 @@ class CollectionFolderContentView(
                 position = pos
                 actions.positionCallback?.invoke(columns, pos)
                 updateFocusedItem()
+                prioritizeVisibleMarks(columns, pos)
             },
         )
+    }
+
+    private fun prioritizeVisibleMarks(
+        columns: Int,
+        pos: Int,
+    ) {
+        val items = shownItems ?: return
+        if (items is RequestPager<*> || items.isEmpty() || columns <= 0) return
+        val end = (pos + columns * 3).coerceAtMost(items.size)
+        val missing =
+            (pos until end).mapNotNull { i ->
+                val card = items[i]
+                if (card != null && card.type == BaseItemKind.BOX_SET && card.data.childCount == null) card.id else null
+            }
+        if (missing.isNotEmpty()) viewActions.prioritizeMarks(missing)
     }
 
     /** `onClickPlayRemoteButton`'s default: a photo album starts its slideshow, anything else plays */
@@ -890,7 +1111,15 @@ class CollectionFolderContentView(
     /** Focus the items (grid or list), else the header */
     fun focusContent(): Boolean = focusItems() || focusHeader()
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        detached = false
+    }
+
     override fun onDetachedFromWindow() {
+        detached = true
+        pendingTabTrace = null
+        stopCardWarming()
         cancelCollectionFocus()
         changesJob?.cancel()
         optionsPanel?.dismiss()
@@ -902,5 +1131,6 @@ class CollectionFolderContentView(
         const val KIND_LOADING = 0
         const val KIND_ERROR = 1
         const val KIND_SUCCESS = 2
+        const val WARM_CARD_COUNT = 18
     }
 }

@@ -265,6 +265,8 @@ class ControlSurfaceDrawable(
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.style = Paint.Style.STROKE }
+    private var lastGlowRadiusPx = -1f
+    private var lastGlowColor = 0
 
     var style: ControlSurfaceStyle = style
         set(value) {
@@ -302,8 +304,13 @@ class ControlSurfaceDrawable(
         val radius = corner()
         val glow = style.glow.of(state)
         if (glow.isVisible) {
-            glowPaint.color = withAlpha(glow.color, 0f)
-            glowPaint.setShadowLayer(glow.radiusDp * density, 0f, 0f, glow.color)
+            val glowRadiusPx = glow.radiusDp * density
+            if (glowRadiusPx != lastGlowRadiusPx || glow.color != lastGlowColor) {
+                lastGlowRadiusPx = glowRadiusPx
+                lastGlowColor = glow.color
+                glowPaint.color = withAlpha(glow.color, 0f)
+                glowPaint.setShadowLayer(glowRadiusPx, 0f, 0f, glow.color)
+            }
             canvas.drawRoundRect(rect, radius, radius, glowPaint)
         }
         val fill = style.container.of(state)
@@ -913,33 +920,43 @@ class NeonTallyDrawable(
     private val density = context.resources.displayMetrics.density
     private val paint = Paint()
     private val glowPaint = Paint()
+    private var cachedLeft = Float.NaN
+    private var cachedAccent = 0
 
     var accent: Int = accent
         set(value) {
-            field = value
-            invalidateSelf()
+            if (field != value) {
+                field = value
+                invalidateSelf()
+            }
         }
 
     var enabled: Boolean = true
         set(value) {
-            field = value
-            invalidateSelf()
+            if (field != value) {
+                field = value
+                invalidateSelf()
+            }
         }
 
     override fun draw(canvas: Canvas) {
         if (!enabled || !AppTheme.isNeon || bounds.isEmpty) return
         val left = bounds.left.toFloat()
         val glowW = NeonGlowSpec.TALLY * density
-        glowPaint.shader =
-            LinearGradient(
-                left,
-                0f,
-                left + glowW,
-                0f,
-                withAlpha(neonGlowAccent(accent), .45f),
-                0,
-                Shader.TileMode.CLAMP,
-            )
+        if (glowPaint.shader == null || left != cachedLeft || accent != cachedAccent) {
+            cachedLeft = left
+            cachedAccent = accent
+            glowPaint.shader =
+                LinearGradient(
+                    left,
+                    0f,
+                    left + glowW,
+                    0f,
+                    withAlpha(neonGlowAccent(accent), .45f),
+                    0,
+                    Shader.TileMode.CLAMP,
+                )
+        }
         canvas.drawRect(left, bounds.top.toFloat(), left + glowW, bounds.bottom.toFloat(), glowPaint)
         paint.color = accent
         canvas.drawRect(left, bounds.top.toFloat(), left + NeonSizes.TALLY * density, bounds.bottom.toFloat(), paint)
@@ -967,11 +984,15 @@ class NeonRuleBelowDrawable(
     private val density = context.resources.displayMetrics.density
     private val paint = Paint()
     private val glowPaint = Paint()
+    private var cachedBottom = Float.NaN
+    private var cachedAccent = 0
 
     var accent: Int = accent
         set(value) {
-            field = value
-            invalidateSelf()
+            if (field != value) {
+                field = value
+                invalidateSelf()
+            }
         }
 
     override fun draw(canvas: Canvas) {
@@ -980,16 +1001,20 @@ class NeonRuleBelowDrawable(
         val h = thicknessDp * density
         val glowH = glowHeightDp * density
         if (glowH > 0f && glowStrength > 0f) {
-            glowPaint.shader =
-                LinearGradient(
-                    0f,
-                    bottom - glowH,
-                    0f,
-                    bottom,
-                    0,
-                    withAlpha(neonGlowAccent(accent), glowStrength.coerceIn(0f, 1f)),
-                    Shader.TileMode.CLAMP,
-                )
+            if (glowPaint.shader == null || bottom != cachedBottom || accent != cachedAccent) {
+                cachedBottom = bottom
+                cachedAccent = accent
+                glowPaint.shader =
+                    LinearGradient(
+                        0f,
+                        bottom - glowH,
+                        0f,
+                        bottom,
+                        0,
+                        withAlpha(neonGlowAccent(accent), glowStrength.coerceIn(0f, 1f)),
+                        Shader.TileMode.CLAMP,
+                    )
+            }
             canvas.drawRect(bounds.left.toFloat(), bottom - glowH, bounds.right.toFloat(), bottom, glowPaint)
         }
         paint.color = accent
@@ -1015,19 +1040,27 @@ class NeonOverlineDrawable(
     private val density = context.resources.displayMetrics.density
     private val paint = Paint()
     private val glowPaint = Paint()
+    private var cachedTop = Float.NaN
+    private var cachedAccent = 0
 
     var accent: Int = accent
         set(value) {
-            field = value
-            invalidateSelf()
+            if (field != value) {
+                field = value
+                invalidateSelf()
+            }
         }
 
     override fun draw(canvas: Canvas) {
         if (!AppTheme.isNeon || bounds.isEmpty) return
         val top = bounds.top.toFloat()
         val glowH = NeonGlowSpec.RULE * density
-        glowPaint.shader =
-            LinearGradient(0f, top, 0f, top + glowH, withAlpha(neonGlowAccent(accent), .35f), 0, Shader.TileMode.CLAMP)
+        if (glowPaint.shader == null || top != cachedTop || accent != cachedAccent) {
+            cachedTop = top
+            cachedAccent = accent
+            glowPaint.shader =
+                LinearGradient(0f, top, 0f, top + glowH, withAlpha(neonGlowAccent(accent), .35f), 0, Shader.TileMode.CLAMP)
+        }
         canvas.drawRect(bounds.left.toFloat(), top, bounds.right.toFloat(), top + glowH, glowPaint)
         paint.color = accent
         canvas.drawRect(bounds.left.toFloat(), top, bounds.right.toFloat(), top + 2f * density, paint)
@@ -1049,17 +1082,25 @@ class NeonIconGlowDrawable(
     accent: Int,
 ) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var cachedCx = Float.NaN
+    private var cachedCy = Float.NaN
+    private var cachedR = Float.NaN
+    private var cachedAccent = 0
 
     var accent: Int = accent
         set(value) {
-            field = value
-            invalidateSelf()
+            if (field != value) {
+                field = value
+                invalidateSelf()
+            }
         }
 
     var enabled: Boolean = true
         set(value) {
-            field = value
-            invalidateSelf()
+            if (field != value) {
+                field = value
+                invalidateSelf()
+            }
         }
 
     override fun draw(canvas: Canvas) {
@@ -1067,16 +1108,22 @@ class NeonIconGlowDrawable(
         val cx = bounds.exactCenterX()
         val cy = bounds.exactCenterY()
         val r = min(bounds.width(), bounds.height()) * .95f
-        val glow = neonGlowAccent(accent)
-        paint.shader =
-            android.graphics.RadialGradient(
-                cx,
-                cy,
-                r,
-                intArrayOf(withAlpha(glow, NeonGlowSpec.ICON_ALPHA * .5f), withAlpha(glow, .12f), 0),
-                null,
-                Shader.TileMode.CLAMP,
-            )
+        if (paint.shader == null || cx != cachedCx || cy != cachedCy || r != cachedR || accent != cachedAccent) {
+            cachedCx = cx
+            cachedCy = cy
+            cachedR = r
+            cachedAccent = accent
+            val glow = neonGlowAccent(accent)
+            paint.shader =
+                android.graphics.RadialGradient(
+                    cx,
+                    cy,
+                    r,
+                    intArrayOf(withAlpha(glow, NeonGlowSpec.ICON_ALPHA * .5f), withAlpha(glow, .12f), 0),
+                    null,
+                    Shader.TileMode.CLAMP,
+                )
+        }
         canvas.drawCircle(cx, cy, r, paint)
     }
 

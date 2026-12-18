@@ -49,11 +49,34 @@ class LocaleChoiceViewModel
 
         private val _state = MutableStateFlow(LocaleChoiceState())
         val state: StateFlow<LocaleChoiceState> = _state
+        private var localesLoaded = false
 
         init {
             viewModelScope.launchDefault {
+                serverRepository.currentUserFlow.collectLatest { user ->
+                    val userLocale = user?.uiLanguage?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
+                    _state.update { it.copy(userLocale = userLocale) }
+                }
+            }
+        }
+
+        /** Lazily parse the generated locale config only when the Language preference row is opened. */
+        fun loadAvailableLocalesIfNeeded() {
+            if (localesLoaded) return
+            localesLoaded = true
+            cachedAvailableLocales?.let { cached ->
+                _state.update {
+                    it.copy(
+                        loading = LoadingState.Success,
+                        availableLocales = cached,
+                    )
+                }
+                return
+            }
+            viewModelScope.launchDefault {
                 serverRepository.currentUser?.let {
                     val availableLocales = extractAvailableLocales()
+                    cachedAvailableLocales = availableLocales
                     Timber.v("availableLocales=%s", availableLocales)
                     _state.update {
                         it.copy(
@@ -61,12 +84,6 @@ class LocaleChoiceViewModel
                             availableLocales = availableLocales,
                         )
                     }
-                }
-            }
-            viewModelScope.launchDefault {
-                serverRepository.currentUserFlow.collectLatest { user ->
-                    val userLocale = user?.uiLanguage?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
-                    _state.update { it.copy(userLocale = userLocale) }
                 }
             }
         }
@@ -115,6 +132,11 @@ class LocaleChoiceViewModel
             } else {
                 context.assets.locales.map { Locale.forLanguageTag(it) }
             }
+        }
+
+        private companion object {
+            @Volatile
+            private var cachedAvailableLocales: List<Locale>? = null
         }
     }
 

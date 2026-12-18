@@ -236,6 +236,38 @@ class CardGridInteractionTest {
     }
 
     @Test
+    fun statusOnlyUpdateOverMaxChangedRebindsAttachedWithoutResetting() {
+        val initial =
+            List(120) {
+                BaseItem(BaseItemDto(id = UUID(5, it.toLong()), type = BaseItemKind.MOVIE, name = "Movie $it"))
+            }
+        show(initial)
+        assertTrue(card(2).frame.requestFocus())
+        settle()
+        var resets = 0
+        requireNotNull(cards.grid.adapter).registerAdapterDataObserver(
+            object : RecyclerView.AdapterDataObserver() {
+                override fun onChanged() {
+                    resets++
+                }
+            },
+        )
+        val updated =
+            initial.mapIndexed { index, item ->
+                item.copy(data = item.data.copy(name = "Watched $index"))
+            }
+        show(updated)
+        assertEquals(0, resets)
+        assertClickable(2, updated[2])
+        assertEquals(
+            "Watched 0",
+            card(0)
+                .caption.title.text
+                .toString(),
+        )
+    }
+
+    @Test
     fun equalSizeFiltersCanReplaceEveryTitleFromTheToolbarWithoutResetting() {
         val movies =
             List(96) {

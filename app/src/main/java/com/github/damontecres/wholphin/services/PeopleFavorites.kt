@@ -4,10 +4,13 @@ import android.content.Context
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.data.model.mergeRepeated
-import com.github.damontecres.wholphin.ui.letNotEmpty
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
+import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,29 +24,38 @@ class PeopleFavorites
         @param:ApplicationContext private val context: Context,
         private val api: ApiClient,
     ) {
-        suspend fun getPeopleFor(item: BaseItem): List<Person> =
-            item.data.people.orEmpty().map { it.id }.chunked(50).let { chunks ->
-                val favorites =
+        suspend fun getPeopleFor(item: BaseItem): List<Person> {
+            val dtoPeople = item.data.people
+            if (dtoPeople.isNullOrEmpty()) return emptyList()
+            val chunks = dtoPeople.map { it.id }.distinct().chunked(50)
+            val favorites =
+                coroutineScope {
                     chunks
-                        .map {
-                            api.itemsApi
-                                .getItems(ids = it)
-                                .content.items
-                        }.flatten()
-                        .associateBy({ it.id }, { it.userData?.isFavorite ?: false })
-                val people =
-                    item.data.people
-                        ?.letNotEmpty { people ->
-                            people.map {
-                                Person.fromDto(
-                                    context,
-                                    it,
-                                    favorites[it.id] ?: false,
-                                    api,
-                                )
+                        .map { chunk ->
+                            async {
+                                api.itemsApi
+                                    .getItems(
+                                        GetItemsRequest(
+                                            ids = chunk,
+                                            fields = emptyList(),
+                                            enableImages = false,
+                                            enableUserData = true,
+                                            enableTotalRecordCount = false,
+                                        ),
+                                    ).content.items
                             }
-                        }.orEmpty()
-                        .mergeRepeated()
-                people
-            }
+                        }.awaitAll()
+                        .flatten()
+                        .associateBy({ it.id }, { it.userData?.isFavorite ?: false })
+                }
+            return dtoPeople
+                .map {
+                    Person.fromDto(
+                        context,
+                        it,
+                        favorites[it.id] ?: false,
+                        api,
+                    )
+                }.mergeRepeated()
+        }
     }

@@ -41,6 +41,7 @@ class NavHostLibraryTest {
     class Library : DestinationFragment() {
         var ready = true
         var entries = 0
+        var keptFromMenu = 0
 
         override fun onCreateView(
             inflater: LayoutInflater,
@@ -50,8 +51,40 @@ class NavHostLibraryTest {
 
         override fun canReuseFromMenu() = ready
 
+        override fun onKeptFromMenu() {
+            keptFromMenu++
+        }
+
         override fun onScreenFocus(restoring: Boolean) {
             if (!restoring) entries++
+            requireView().requestFocus()
+        }
+    }
+
+    class PopRetainedDetail : DestinationFragment() {
+        var ready = true
+        var reopenAllowed = true
+        var keptOnPop = 0
+        var prepared = 0
+
+        override fun onCreateView(
+            inflater: LayoutInflater,
+            container: ViewGroup?,
+            savedInstanceState: Bundle?,
+        ) = Button(requireContext()).apply { isFocusableInTouchMode = true }
+
+        override fun canReuseOnPop() = ready
+
+        override fun onKeptOnPop() {
+            keptOnPop++
+        }
+
+        override fun preparePopReopen(destination: Destination): Boolean {
+            prepared++
+            return reopenAllowed
+        }
+
+        override fun onScreenFocus(restoring: Boolean) {
             requireView().requestFocus()
         }
     }
@@ -59,11 +92,14 @@ class NavHostLibraryTest {
     private val home = Destination.Home()
     private val movies = Destination.MediaItem(UUID.randomUUID(), BaseItemKind.COLLECTION_FOLDER, CollectionType.MOVIES)
     private val shows = Destination.MediaItem(UUID.randomUUID(), BaseItemKind.COLLECTION_FOLDER, CollectionType.TVSHOWS)
+    private val collection = Destination.MediaItem(UUID.randomUUID(), BaseItemKind.BOX_SET)
+    private val movie = Destination.MediaItem(UUID.randomUUID(), BaseItemKind.MOVIE)
     private val main = shadowOf(Looper.getMainLooper())
     private val controller = Robolectric.buildActivity(FragmentActivity::class.java)
     private lateinit var host: NavHost
     private val prefs = UserPreferences(AppPreferences.getDefaultInstance(), null)
     private var session: NavHost.MenuSession? = NavHost.MenuSession(5, 1, mockk<UserPolicy>(), prefs)
+    private var menuOnlyCollections = false
 
     @Before
     fun setup() {
@@ -74,7 +110,16 @@ class NavHostLibraryTest {
             object : NavHost.Callbacks {
                 override val preferences = prefs
 
-                override fun menuSession(destination: Destination) = session
+                override fun menuSession(destination: Destination): NavHost.MenuSession? =
+                    if (menuOnlyCollections && destination is Destination.MediaItem &&
+                        (destination.type == BaseItemKind.BOX_SET || destination.type == BaseItemKind.MOVIE)
+                    ) {
+                        null
+                    } else {
+                        session
+                    }
+
+                override fun adultSession(destination: Destination): NavHost.MenuSession? = session
 
                 override fun pageStyle(
                     stack: List<Destination>,
@@ -103,7 +148,16 @@ class NavHostLibraryTest {
                     view: View,
                 ) {}
             }
-        host = NavHost(activity.supportFragmentManager, container, callback) { _, _ -> Library() }
+        host =
+            NavHost(activity.supportFragmentManager, container, callback) { destination, _ ->
+                if (destination is Destination.MediaItem &&
+                    (destination.type == BaseItemKind.BOX_SET || destination.type == BaseItemKind.MOVIE)
+                ) {
+                    PopRetainedDetail()
+                } else {
+                    Library()
+                }
+            }
         host.activate(listOf(home))
         advance()
     }
@@ -123,26 +177,92 @@ class NavHostLibraryTest {
     }
 
     @Test
-    fun drawerSwitchReusesOnlyOneAttachedLibraryAndBackSkipsIt() {
+    fun drawerSwitchReusesMultiSlotPoolAndKeepsHiddenViewsInvisible() {
         val first = open(movies)
         val second = open(shows)
         assertTrue(first.isHidden)
+        assertEquals(View.INVISIBLE, first.requireView().visibility)
         assertFalse(first.isTopScreen)
         assertFalse(first.requireView().hasFocus())
         assertEquals(listOf(home, shows), host.destinations)
         assertSame(first, open(movies))
+        assertEquals(View.VISIBLE, first.requireView().visibility)
         assertTrue(first.requireView().hasFocus())
         assertEquals(2, first.entries)
         assertSame(second, open(shows))
+
+        // Back to Home keeps both drawer shells in the 6-slot LRU pool
         host.apply(listOf(home))
         advance()
         assertEquals(listOf(home), host.destinations)
-        assertFalse(first.isAdded)
-        assertFalse(NavHostState.has(first.requireArguments().getString(DestinationFragment.ARG_DESTINATION_KEY)!!))
+        assertTrue(first.isAdded)
+        assertTrue(second.isAdded)
         assertSame(second, open(shows))
+        assertSame(first, open(movies))
+
+        // Watchlist and Discover (without focusRequestId) are also retained
+        val watchlist = open(Destination.Favorites)
+        val requests = open(Destination.Discover())
+        assertSame(watchlist, open(Destination.Favorites))
+        assertSame(requests, open(Destination.Discover()))
+
+        // Explicit discard removes all retained off-stack shells and cleans NavHostState
         host.apply(listOf(home))
+        val firstKey = first.requireArguments().getString(DestinationFragment.ARG_DESTINATION_KEY)!!
         host.discardLibrary()
+        assertFalse(first.isAdded)
+        assertFalse(NavHostState.has(firstKey))
         assertEquals(listOf(host.top), controller.get().supportFragmentManager.fragments)
+    }
+
+    @Test
+    fun drawerLruPoolEvictsEldestBeyondSixSlots() {
+        val libs = List(8) { Destination.MediaItem(UUID.randomUUID(), BaseItemKind.COLLECTION_FOLDER, CollectionType.MOVIES) }
+        val created = libs.map { open(it) }
+        // Opening 8 distinct drawer libraries keeps the active 8th + 6 most recent in pool -> 1st (index 0) evicted
+        assertFalse(created[0].isAdded)
+        assertTrue(created[1].isAdded)
+        assertSame(created[1], open(libs[1]))
+        assertNotSame(created[0], open(libs[0]))
+    }
+
+    @Test
+    fun popRetainsAdultCollectionAndMovieDetailSlotsWithPrepareHook() {
+        menuOnlyCollections = true
+        host.apply(listOf(home, collection))
+        advance()
+        val firstCollection = host.top as PopRetainedDetail
+        host.apply(listOf(home, collection, movie))
+        advance()
+        val firstMovie = host.top as PopRetainedDetail
+
+        // Pop movie -> retained for 30s
+        host.apply(listOf(home, collection))
+        advance()
+        assertTrue(firstMovie.isHidden)
+        assertEquals(View.INVISIBLE, firstMovie.requireView().visibility)
+        assertEquals(1, firstMovie.keptOnPop)
+
+        // Reopen same movie -> reused after preparePopReopen
+        host.apply(listOf(home, collection, movie))
+        advance()
+        assertSame(firstMovie, host.top)
+        assertEquals(1, firstMovie.prepared)
+
+        // Pop back to collection, then to home -> both detail slots retained
+        host.apply(listOf(home, collection))
+        advance()
+        host.apply(listOf(home))
+        advance()
+        assertTrue(firstCollection.isHidden)
+        assertEquals(1, firstCollection.keptOnPop)
+
+        // Rejecting preparePopReopen discards the retained fragment
+        firstCollection.reopenAllowed = false
+        host.apply(listOf(home, collection))
+        advance()
+        assertNotSame(firstCollection, host.top)
+        assertFalse(firstCollection.isAdded)
     }
 
     @Test
@@ -167,7 +287,7 @@ class NavHostLibraryTest {
         val replacement = open(movies)
         assertNotSame(first, replacement)
         open(shows)
-        main.idleFor(Duration.ofSeconds(31))
+        main.idleFor(Duration.ofSeconds(301))
         assertFalse(replacement.isAdded)
         val afterTimeout = open(movies)
         open(shows)

@@ -5,10 +5,14 @@
 
 package com.github.damontecres.wholphin.services
 
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.github.damontecres.wholphin.data.model.BaseItem
-import com.github.damontecres.wholphin.ui.SlimItemFields
+import com.github.damontecres.wholphin.ui.HomeItemFields
 import com.github.damontecres.wholphin.util.LocalDateTimeSerializer
 import com.github.damontecres.wholphin.util.WholphinDispatchers
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,15 +46,39 @@ import kotlin.time.Duration.Companion.milliseconds
  * Get continue watching and next up items for users
  */
 @Singleton
-class LatestNextUpService
+class LatestNextUpService private constructor(
+    private val migrationPrefsProvider: (() -> SharedPreferences)?,
+    private val api: ApiClient,
+    private val datePlayedService: DatePlayedService,
+    private val displayPreferencesService: DisplayPreferencesService,
+) {
     @Inject
     constructor(
-        private val api: ApiClient,
-        private val datePlayedService: DatePlayedService,
-        private val displayPreferencesService: DisplayPreferencesService,
-    ) {
-        private val migrationMutex = Mutex()
-        private val migratedAccounts = mutableSetOf<String>()
+        @ApplicationContext context: Context,
+        api: ApiClient,
+        datePlayedService: DatePlayedService,
+        displayPreferencesService: DisplayPreferencesService,
+    ) : this(
+        migrationPrefsProvider = { context.getSharedPreferences(MIGRATION_PREFS_NAME, Context.MODE_PRIVATE) },
+        api = api,
+        datePlayedService = datePlayedService,
+        displayPreferencesService = displayPreferencesService,
+    )
+
+    internal constructor(
+        api: ApiClient,
+        datePlayedService: DatePlayedService,
+        displayPreferencesService: DisplayPreferencesService,
+    ) : this(
+        migrationPrefsProvider = null,
+        api = api,
+        datePlayedService = datePlayedService,
+        displayPreferencesService = displayPreferencesService,
+    )
+
+    private val migrationMutex = Mutex()
+    private val migratedAccounts = mutableSetOf<String>()
+    private val migrationPrefs by lazy { migrationPrefsProvider?.invoke() }
 
         /**
          * Get resume (continue watching) items for a user
@@ -65,7 +93,8 @@ class LatestNextUpService
             val request =
                 GetResumeItemsRequest(
                     userId = userId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
+                    imageTypeLimit = 1,
                     limit = limit,
                     mediaTypes = listOf(MediaType.VIDEO),
                     excludeItemTypes = if (!includeEpisodes) listOf(BaseItemKind.EPISODE) else null,
@@ -103,7 +132,7 @@ class LatestNextUpService
             val request =
                 GetNextUpRequest(
                     userId = userId,
-                    fields = SlimItemFields,
+                    fields = HomeItemFields,
                     imageTypeLimit = 1,
                     parentId = null,
                     limit = limit,
@@ -140,7 +169,7 @@ class LatestNextUpService
         ): List<BaseItem> =
             withContext(WholphinDispatchers.IO) {
                 val start = System.currentTimeMillis()
-                val semaphore = Semaphore(3)
+                val semaphore = Semaphore(8)
                 val deferred =
                     nextUp
                         .filter { it.data.seriesId != null }
@@ -222,6 +251,12 @@ class LatestNextUpService
                 if (!stillValid()) return
                 val account = "${api.baseUrl}|$userId"
                 if (account in migratedAccounts) return
+                val prefs = migrationPrefs
+                val prefKey = "${DisplayPreferencesService.DEFAULT_CLIENT}|$account"
+                if (prefs?.getBoolean(prefKey, false) == true) {
+                    migratedAccounts.add(account)
+                    return
+                }
                 val legacy = displayPreferencesService.getDisplayPreferences(userId)
                 if (!stillValid()) return
                 if (legacy.customPrefs[SHARED_MIGRATION_KEY] != "1") {
@@ -248,7 +283,12 @@ class LatestNextUpService
                         put(SHARED_MIGRATION_KEY, "1")
                     }
                 }
-                if (stillValid()) migratedAccounts.add(account)
+                if (stillValid()) {
+                    migratedAccounts.add(account)
+                    if (!api.baseUrl.isNullOrBlank()) {
+                        prefs?.edit { putBoolean(prefKey, true) }
+                    }
+                }
             }
         }
 
@@ -351,6 +391,7 @@ class LatestNextUpService
             // Existing customer TV storage, also used by WeaselPlex iOS/Android phone.
             const val SHARED_CLIENT = "Wholphin"
             const val SHARED_MIGRATION_KEY = "removeNextUpSharedMigration"
+            private const val MIGRATION_PREFS_NAME = "next_up_alpha_migrations"
         }
     }
 

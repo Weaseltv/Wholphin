@@ -52,24 +52,34 @@ class TvProviderSchedulerService
         init {
             // Kid content rules (review round 2): driven by the session epoch, which goes up on every change, so a quick
             // kid -> adult -> same kid can't be conflated away (the session value would look unchanged)
+            var hadSession = false
             serverRepository.sessionEpoch.collectLatestIn(activity.lifecycleScope) {
                 val user = serverRepository.current.value
-                workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
-                if (supportsTvProvider) {
-                    activity.lifecycleScope.launchIO(ExceptionHandler()) {
-                        if (BuildConfig.KID_PROFILES_ENABLED) {
-                            // Kid content rules (contract section 10, review round 3): a protected TV shows no
-                            // launcher rows for any profile, since the TV's home screen is outside the profile gate.
-                            // Unprotected, any change still stops runs started for the previous session
-                            if (kidProtectionStore.isProtected()) {
-                                LauncherRows.clear(context)
-                                return@launchIO
-                            }
-                            LauncherRows.invalidate()
-                        }
-                        // Schedule a new worker whenever the user changes
-                        if (user != null) schedulePeriodic(user)
+                val shouldCancel = hadSession || user != null
+                if (user != null) hadSession = true
+                if (!shouldCancel && !(supportsTvProvider && BuildConfig.KID_PROFILES_ENABLED)) {
+                    return@collectLatestIn
+                }
+                activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                    if (shouldCancel) {
+                        workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
                     }
+                    if (!supportsTvProvider) return@launchIO
+                    if (BuildConfig.KID_PROFILES_ENABLED) {
+                        // Kid content rules (contract section 10, review round 3): a protected TV shows no
+                        // launcher rows for any profile, since the TV's home screen is outside the profile gate.
+                        // Unprotected, any change still stops runs started for the previous session
+                        if (kidProtectionStore.isProtected()) {
+                            if (!shouldCancel) {
+                                workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
+                            }
+                            LauncherRows.clear(context)
+                            return@launchIO
+                        }
+                        if (shouldCancel) LauncherRows.invalidate()
+                    }
+                    // Schedule a new worker whenever the user changes
+                    if (user != null) schedulePeriodic(user)
                 }
             }
         }
@@ -107,8 +117,10 @@ class TvProviderSchedulerService
                     val before = wasProtected
                     wasProtected = protected
                     if (protected) {
-                        workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
-                        activity.lifecycleScope.launchIO(ExceptionHandler()) { LauncherRows.clear(context) }
+                        activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                            workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
+                            LauncherRows.clear(context)
+                        }
                     } else if (before == true) {
                         activity.lifecycleScope.launchIO(ExceptionHandler()) {
                             LauncherRows.invalidate()

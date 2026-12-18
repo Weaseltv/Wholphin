@@ -10,11 +10,30 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
 import kotlin.math.roundToInt
 
-/** One seamless length of cable, rasterized once at the TV's density. Clip the last repeat at the bezel. */
+private val lightsCacheLock = Any()
+
+@Volatile
+private var cachedLightsWidth = 0
+
+@Volatile
+private var cachedLightsTile: Bitmap? = null
+
+/** One seamless length of cable, rasterized once at the TV's density (safe off the main thread). Clip the last repeat at the bezel. */
 internal fun christmasLights(density: Float): Bitmap {
-    val width = (216 * density).roundToInt()
+    val width = (216 * density).roundToInt().coerceAtLeast(1)
+    cachedLightsTile?.takeIf { cachedLightsWidth == width }?.let { return it }
+    synchronized(lightsCacheLock) {
+        cachedLightsTile?.takeIf { cachedLightsWidth == width }?.let { return it }
+        val tile = renderChristmasLights(width)
+        cachedLightsWidth = width
+        cachedLightsTile = tile
+        return tile
+    }
+}
+
+private fun renderChristmasLights(width: Int): Bitmap {
     val scale = width / 216f
-    val tile = createBitmap(width, (22 * scale).roundToInt()).apply { this.density = Bitmap.DENSITY_NONE }
+    val tile = createBitmap(width, (22 * scale).roundToInt().coerceAtLeast(1)).apply { this.density = Bitmap.DENSITY_NONE }
     val canvas = Canvas(tile)
     canvas.scale(scale, scale)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
