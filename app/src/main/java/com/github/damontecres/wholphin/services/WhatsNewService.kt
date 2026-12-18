@@ -61,6 +61,9 @@ private val notes1259 =
 
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        // v1.2.60 (Advanced Settings crash fix) shipped the same day as v1.2.59, so most viewers
+        // jump straight to v1.2.60; both show v1.2.59's notes, like v1.2.54 did for v1.2.53.
+        "1.2.60" to notes1259,
         "1.2.59" to notes1259,
         "1.2.58" to notes1256,
         "1.2.57" to notes1256,
