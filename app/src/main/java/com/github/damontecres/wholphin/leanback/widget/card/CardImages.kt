@@ -7,10 +7,13 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.appcompat.widget.AppCompatImageView
+import coil3.SingletonImageLoader
 import coil3.dispose
+import coil3.memory.MemoryCache
 import coil3.request.Disposable
 import coil3.request.crossfade
 import com.github.damontecres.wholphin.data.model.BaseItem
@@ -25,6 +28,8 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.ImageType
 import coil3.load as coilLoad
@@ -69,6 +74,35 @@ object CardImages {
         )
 }
 
+private fun View.explicitTargetSize(): Pair<Int, Int>? {
+    val w =
+        (layoutParams?.width?.takeIf { it > 0 } ?: width.takeIf { it > 0 })
+            ?.let { it - paddingLeft - paddingRight }
+            ?.takeIf { it > 0 }
+    val h =
+        (layoutParams?.height?.takeIf { it > 0 } ?: height.takeIf { it > 0 })
+            ?.let { it - paddingTop - paddingBottom }
+            ?.takeIf { it > 0 }
+    if (w != null && h != null) return w to h
+    if (layoutParams?.width == ViewGroup.LayoutParams.MATCH_PARENT &&
+        layoutParams?.height == ViewGroup.LayoutParams.MATCH_PARENT
+    ) {
+        var ancestor = parent as? View
+        repeat(3) {
+            val pw = ancestor?.layoutParams?.width ?: 0
+            val ph = ancestor?.layoutParams?.height ?: 0
+            if (pw > 0 && ph > 0) {
+                val tw = (pw - (ancestor?.paddingLeft ?: 0) - (ancestor?.paddingRight ?: 0)).takeIf { it > 0 }
+                val th = (ph - (ancestor?.paddingTop ?: 0) - (ancestor?.paddingBottom ?: 0)).takeIf { it > 0 }
+                return if (tw != null && th != null) tw to th else null
+            }
+            if (pw != ViewGroup.LayoutParams.MATCH_PARENT || ph != ViewGroup.LayoutParams.MATCH_PARENT) return null
+            ancestor = ancestor?.parent as? View
+        }
+    }
+    return null
+}
+
 /**
  * Load [url] into any ImageView with the app's Coil `ImageLoader`, as `AsyncImage` did: sized from the view, no
  * placeholder, crossfade only when asked (the loader's default is off), failures logged with [logCoilError] and
@@ -86,7 +120,9 @@ fun ImageView.loadImageUrl(
         setImageDrawable(null)
         return null
     }
+    val targetSize = explicitTargetSize()
     return coilLoad(url) {
+        if (targetSize != null) size(targetSize.first, targetSize.second)
         if (crossfade) crossfade(true)
         listener(
             onError = { _, result ->
@@ -166,17 +202,20 @@ open class CardImageView(
     private val fillMatrix = Matrix()
     private var preview: Bitmap? = null
     private var previewJob: Job? = null
+    private var attachScope: CoroutineScope? = null
     private val bounds = Rect()
     private val previewPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private fun startPreview() {
         val requested = url ?: return
         if (drawable != null || preview != null || previewJob?.isActive == true) return
+        if (SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(requested)) != null) return
         val hash = CardImages.imageUrlService(context).previewHash(requested) ?: return
         preview = PosterPreview.cached(hash)
         if (preview == null) {
+            val scope = attachScope ?: return
             previewJob =
-                CoroutineScope(Dispatchers.Main.immediate).launch {
+                scope.launch {
                     val decoded = PosterPreview.decode(hash)
                     if (requested == url && drawable == null) {
                         preview = decoded
@@ -188,11 +227,17 @@ open class CardImageView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (attachScope == null) {
+            attachScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        }
         startPreview()
     }
 
     override fun onDetachedFromWindow() {
         previewJob?.cancel()
+        previewJob = null
+        attachScope?.cancel()
+        attachScope = null
         super.onDetachedFromWindow()
     }
 
@@ -231,7 +276,9 @@ open class CardImageView(
             clear()
             return
         }
+        val targetSize = explicitTargetSize()
         coilLoad(url) {
+            if (targetSize != null) size(targetSize.first, targetSize.second)
             if (crossfade) crossfade(true)
             listener(
                 onError = { _, result ->

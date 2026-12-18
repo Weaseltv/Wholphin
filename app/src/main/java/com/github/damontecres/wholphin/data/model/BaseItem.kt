@@ -270,11 +270,12 @@ data class BaseItem(
                     val seasonId = data.seasonId
                     val seriesId = data.seriesId
                     if (seasonId != null && seriesId != null) {
-                        Destination.SeriesOverview(
-                            seriesId,
-                            BaseItemKind.SERIES,
-                            SeasonEpisodeIds(seasonId, data.parentIndexNumber, id, indexNumber),
-                        )
+                        Destination
+                            .SeriesOverview(
+                                seriesId,
+                                BaseItemKind.SERIES,
+                                SeasonEpisodeIds(seasonId, data.parentIndexNumber, id, indexNumber),
+                            ).apply { openingCard = this@BaseItem }
                     } else {
                         Destination.MediaItem(this)
                     }
@@ -283,11 +284,12 @@ data class BaseItem(
                 BaseItemKind.SEASON -> {
                     val seriesId = data.seriesId
                     if (seriesId != null) {
-                        Destination.SeriesOverview(
-                            seriesId,
-                            BaseItemKind.SERIES,
-                            SeasonEpisodeIds(id, indexNumber, null, null),
-                        )
+                        Destination
+                            .SeriesOverview(
+                                seriesId,
+                                BaseItemKind.SERIES,
+                                SeasonEpisodeIds(id, indexNumber, null, null),
+                            ).apply { openingCard = this@BaseItem }
                     } else {
                         Destination.MediaItem(this)
                     }

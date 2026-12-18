@@ -10,10 +10,49 @@ val PrimarySearchTypes = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES, BaseIte
 internal fun searchDelayMs(query: String): Long = if (query.trim().length < 2) 450L else 275L
 
 /**
- * Main Search only: a [isWholeEdit] change waits this long, then only for local ranks already under way,
- * never past [searchDelayMs]. Long enough for the rest of a programmatic edit, such as a clear before a write.
+ * Main Search and Requests: a [isWholeEdit] change waits one frame (16 ms) so programmatic replacements
+ * coalesce cleanly, then only for local ranks already under way, never past [searchDelayMs].
  */
-internal const val WHOLE_EDIT_DELAY_MS = 100L
+internal const val WHOLE_EDIT_DELAY_MS = 16L
+
+/**
+ * Window for detecting an input method or remote that clears the field right before writing the next key,
+ * so clear-then-write still counts as ordinary typing instead of a whole-text replacement.
+ */
+internal const val CLEAR_WINDOW_MS = 100L
+
+/** Exact title match (>= 3 chars) with no mid-word extension in the local title index. */
+internal const val TYPING_EXACT_DELAY_MS = 25L
+
+/** Exact title match (>= 3 chars) that is also a mid-word prefix of a longer indexed title. */
+internal const val TYPING_EXACT_MID_WORD_DELAY_MS = 180L
+
+/** Non-exact >= 3-char typing pause (mid-word prefix, typo, server-only, episode, person, or cold index). */
+internal const val TYPING_NON_EXACT_DELAY_MS = 215L
+
+/**
+ * Index-aware adaptive debounce for letter-by-letter typing in Main Search:
+ * - < 2 chars: 450 ms (unchanged)
+ * - 2 chars: 275 ms (unchanged)
+ * - >= 3 chars, exact title match with no mid-word extension (and no trailing space): 25 ms
+ * - >= 3 chars, exact title match with a mid-word extension: 180 ms
+ * - >= 3 chars, non-exact / trailing whitespace / cold index: 215 ms
+ */
+internal fun adaptiveSearchDelayMs(
+    query: String,
+    hasExactTitle: Boolean,
+    hasMidWordExtension: Boolean,
+): Long {
+    val trimmed = query.trim()
+    return when {
+        trimmed.length < 2 -> 450L
+        trimmed.length == 2 -> 275L
+        query.last().isWhitespace() -> TYPING_NON_EXACT_DELAY_MS
+        hasExactTitle && !hasMidWordExtension -> TYPING_EXACT_DELAY_MS
+        hasExactTitle -> TYPING_EXACT_MID_WORD_DELAY_MS
+        else -> TYPING_NON_EXACT_DELAY_MS
+    }
+}
 
 /**
  * Whether [next] replaced [previous] in a way no single key press can: two or more characters arrived in one

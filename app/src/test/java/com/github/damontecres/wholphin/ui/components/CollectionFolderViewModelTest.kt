@@ -1,23 +1,31 @@
 package com.github.damontecres.wholphin.ui.components
 
+import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.LibraryDisplayInfoDao
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.CollectionFolderFilter
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.GetItemsFilterOverride
 import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
+import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.services.CollectionGroups
 import com.github.damontecres.wholphin.services.DeletedItem
 import com.github.damontecres.wholphin.services.HomeFreshness
+import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavDrawerItemState
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.SavedCollections
+import com.github.damontecres.wholphin.services.StreamingCollections
+import com.github.damontecres.wholphin.services.StreamingServicesCache
 import com.github.damontecres.wholphin.ui.main.settings.Library
+import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.successQueryResult
 import com.github.damontecres.wholphin.ui.successResponse
 import com.github.damontecres.wholphin.util.ApiRequestPager
@@ -36,6 +44,7 @@ import io.mockk.mockkObject
 import io.mockk.slot
 import io.mockk.unmockkObject
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -53,6 +62,7 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemFields
+import org.jellyfin.sdk.model.api.SyncPlayUserAccessType
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.UserPolicy
@@ -60,12 +70,15 @@ import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.util.UUID
 
 /**
@@ -74,6 +87,9 @@ import java.util.UUID
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CollectionFolderViewModelTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private val testDispatcher = StandardTestDispatcher()
 
     private val mockApi = mockk<ApiClient>(relaxed = true)
@@ -84,6 +100,11 @@ class CollectionFolderViewModelTest {
     private val drawer = MutableStateFlow(NavDrawerItemState())
     private val mockNavDrawerService = mockk<NavDrawerService>(relaxed = true)
     private val mockLibraryDisplayInfoDao = mockk<LibraryDisplayInfoDao>(relaxed = true)
+    private val mockKidContentGuard = mockk<KidContentGuard>(relaxed = true)
+    private lateinit var mockContext: Context
+    private lateinit var libraryDisplayInfoCache: LibraryDisplayInfoCache
+    private lateinit var savedCollectionsStore: SavedCollections
+    private lateinit var streamingServicesCache: StreamingServicesCache
 
     private val itemsRequest = slot<GetItemsRequest>()
 
@@ -100,6 +121,27 @@ class CollectionFolderViewModelTest {
     fun setUp() {
         WholphinDispatchers.configure(testDispatcher)
 
+        mockContext =
+            mockk(relaxed = true) {
+                every { cacheDir } returns tempFolder.root
+                every { resources } returns null
+            }
+        coEvery { mockKidContentGuard.currentPolicy() } returns null
+        coEvery { mockKidContentGuard.sessionOf(mockApi) } returns null
+        libraryDisplayInfoCache =
+            LibraryDisplayInfoCache(mockLibraryDisplayInfoDao, CoroutineScope(testDispatcher)).apply {
+                debounceMs = 0L
+            }
+        savedCollectionsStore =
+            SavedCollections(
+                context = mockContext,
+                api = mockApi,
+                serverRepository = mockServerRepository,
+                kidContentGuard = mockKidContentGuard,
+                imageUrlService = mockk(relaxed = true),
+            )
+        streamingServicesCache = StreamingServicesCache(mockKidContentGuard)
+
         every { mockApi.userLibraryApi } returns mockUserLibraryApi
         coEvery { mockUserLibraryApi.getItem(libraryId) } returns successResponse(library)
 
@@ -111,6 +153,7 @@ class CollectionFolderViewModelTest {
         every { mockNavDrawerService.state } returns drawer
         // A member who never changed this page's sort or filter
         every { mockLibraryDisplayInfoDao.getItem(any<JellyfinUser>(), any<String>()) } returns null
+        every { mockLibraryDisplayInfoDao.getItem(any<Int>(), any<String>()) } returns null
 
         // mockkObject spies by default, so every handler must be stubbed or the real one runs
         // against the relaxed ApiClient
@@ -134,12 +177,18 @@ class CollectionFolderViewModelTest {
         recursive: Boolean = true,
         manageMedia: Boolean = false,
         savedState: SavedStateHandle = SavedStateHandle(),
+        defaultViewOptions: ViewOptions = ViewOptionsSquare,
     ) = CollectionFolderViewModel(
         savedStateHandle = savedState,
         api = mockApi,
-        context = mockk(relaxed = true),
+        context = mockContext,
         serverRepository = mockServerRepository,
-        libraryDisplayInfoDao = mockLibraryDisplayInfoDao,
+        libraryDisplayInfoCache =
+            LibraryDisplayInfoCache(mockLibraryDisplayInfoDao, CoroutineScope(testDispatcher)).apply {
+                debounceMs = 0L
+            },
+        savedCollectionsStore = savedCollectionsStore,
+        streamingServicesCache = streamingServicesCache,
         favoriteWatchManager = mockk(relaxed = true),
         backdropService = mockk(relaxed = true),
         navigationManager = mockk(relaxed = true),
@@ -156,7 +205,7 @@ class CollectionFolderViewModelTest {
         recursive = recursive,
         collectionFilter = CollectionFolderFilter(filter = filter),
         useSeriesForPrimary = false,
-        defaultViewOptions = ViewOptionsSquare,
+        defaultViewOptions = defaultViewOptions,
         manageMedia = manageMedia,
     )
 
@@ -553,11 +602,13 @@ class CollectionFolderViewModelTest {
                 assertEquals(1, calls.count { !it.tags.isNullOrEmpty() })
                 assertEquals(3, calls.size)
                 epoch.value++
+                mockServerRepository.currentServer?.id?.let(savedCollectionsStore::purgeServer)
                 calls.clear()
                 createViewModel(GetItemsFilter(), recursive = false)
                 advanceUntilIdle()
                 assertEquals(if (code == 400 || code == 404) 0 else 1, calls.count { !it.tags.isNullOrEmpty() })
                 epoch.value++
+                mockServerRepository.currentServer?.id?.let(savedCollectionsStore::purgeServer)
             }
         }
 
@@ -1061,7 +1112,10 @@ class CollectionFolderViewModelTest {
                     ?.single()
                     ?.id,
             )
-            assertNull(vm.menuState(now + 91_000_000_000L))
+            // Successful refreshOnDrawerReturn at +31s extends verifiedAt, eliminating the 90s cliff.
+            assertNotNull(vm.menuState(now + 91_000_000_000L))
+            // Still expires 90s after the last successful verification (+31s + 91s = +122s).
+            assertNull(vm.menuState(now + 122_000_000_000L))
         }
 
     @Test
@@ -1195,9 +1249,9 @@ class CollectionFolderViewModelTest {
             assertEquals(listOf(first.id, second.id), cards.map { it.id })
             assertEquals("Details", cards.first().data.overview)
             assertTrue(cards.none { it.canDelete })
-            assertEquals(listOf(ItemFields.TAGS, ItemFields.OVERVIEW), calls.first().fields)
+            assertEquals(listOf(ItemFields.TAGS), calls.first().fields)
             assertEquals(1, calls.first().imageTypeLimit)
-            assertEquals(listOf(ImageType.PRIMARY, ImageType.THUMB, ImageType.BACKDROP, ImageType.LOGO), calls.first().enableImageTypes)
+            assertEquals(listOf(ImageType.PRIMARY), calls.first().enableImageTypes)
             vm.position = 1
             pending.complete(Unit)
             advanceUntilIdle()
@@ -1275,18 +1329,25 @@ class CollectionFolderViewModelTest {
             coEvery { GetItemsRequestHandler.execute(mockApi, capture(requests)) } returns successQueryResult(listOf(one))
             val vm = createViewModel(GetItemsFilter())
             advanceUntilIdle()
-            // Sent before the folder answered, for this member; nothing shows until the folder confirms it
-            assertEquals(1, requests.size)
-            assertEquals(false, requests.single().enableUserData)
-            assertEquals(listOf(BaseItemKind.BOX_SET), requests.single().includeItemTypes)
-            assertEquals(adult.id, requests.single().userId)
-            assertEquals(libraryId, requests.single().parentId)
-            assertTrue(vm.state.value.item !is DataLoadingState.Success)
-            assertTrue(vm.state.value.items !is DataLoadingState.Success)
+            // Adult fast path publishes the drawer library immediately without blocking on getItem(parentId).
+            assertEquals(2, requests.size)
+            assertEquals(false, requests.first().enableUserData)
+            assertEquals(listOf(BaseItemKind.BOX_SET), requests.first().includeItemTypes)
+            assertEquals(adult.id, requests.first().userId)
+            assertEquals(libraryId, requests.first().parentId)
+            assertTrue(vm.state.value.item is DataLoadingState.Success)
+            assertEquals(
+                one.id,
+                vm.state.value.items.successValue
+                    ?.single()
+                    ?.id,
+            )
+            // Drawer reuse still waits until getItem(parentId) verifies and populates parents cache.
+            assertNull(vm.menuState())
 
             folder.complete(Unit)
             advanceUntilIdle()
-            // That reply is the list; only the status pass follows it
+            // Parent confirmation triggers no duplicate query.
             assertEquals(2, requests.size)
             assertTrue(requests.last().enableUserData != false)
             assertEquals(
@@ -1401,6 +1462,358 @@ class CollectionFolderViewModelTest {
             assertEquals(false, itemsRequest.captured.enableImages)
             assertEquals(false, itemsRequest.captured.enableUserData)
             assertNull(itemsRequest.captured.fields)
+        }
+
+    @Test
+    fun `hintedParent fast path fails closed and purges caches when parent getItem returns 403`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.collections)
+            eligibleFolder()
+            val card = boxIn("Sports")
+            val folder = CompletableDeferred<Unit>()
+            coEvery { mockUserLibraryApi.getItem(libraryId) } coAnswers {
+                folder.await()
+                throw InvalidStatusException(403)
+            }
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } returns successQueryResult(listOf(card))
+            val vm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.items is DataLoadingState.Success)
+
+            folder.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.item is DataLoadingState.Error)
+            assertTrue(vm.state.value.items is DataLoadingState.Error)
+            assertNull(vm.menuState())
+        }
+
+    @Test
+    fun `showDetails view option retains OVERVIEW and full enableImageTypes`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.collections)
+            menuLibrary()
+            val card = boxIn("Sports").copy(overview = "Long description")
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, capture(calls)) } returns successQueryResult(listOf(card))
+            createViewModel(
+                GetItemsFilter(),
+                recursive = false,
+                defaultViewOptions = ViewOptionsPoster.copy(showDetails = true),
+            )
+            advanceUntilIdle()
+            assertEquals(listOf(ItemFields.TAGS, ItemFields.OVERVIEW), calls.first().fields)
+            assertEquals(
+                listOf(ImageType.PRIMARY, ImageType.THUMB, ImageType.BACKDROP, ImageType.LOGO),
+                calls.first().enableImageTypes,
+            )
+        }
+
+    @Test
+    fun `chunked status pass fetches viewport first reuses StreamingServicesCache and chunks remaining IDs`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.collections)
+            val user = eligibleFolder()
+            val regular =
+                List(70) { i ->
+                    BaseItemDto(
+                        id = UUID(0, 1000L + i),
+                        type = BaseItemKind.BOX_SET,
+                        name = "Collection %03d".format(i),
+                        tags = listOf(CollectionGroups.tag(if (i < 30) CollectionGroups.firstGroup else "Sports")),
+                    )
+                }
+            val streaming =
+                BaseItemDto(
+                    id = UUID(0, 2000L),
+                    type = BaseItemKind.BOX_SET,
+                    name = "Netflix",
+                    tags = listOf(CollectionGroups.tag("Streaming Services"), StreamingCollections.TAG),
+                )
+            val uncachedStreaming =
+                BaseItemDto(
+                    id = UUID(0, 2001L),
+                    type = BaseItemKind.BOX_SET,
+                    name = "Hulu",
+                    tags = listOf(CollectionGroups.tag("Streaming Services"), StreamingCollections.TAG),
+                )
+            val allItems = regular + streaming + uncachedStreaming
+            val byId = allItems.associateBy { it.id }
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, capture(calls)) } coAnswers {
+                val req = secondArg<GetItemsRequest>()
+                when {
+                    req.tags == listOf(StreamingCollections.TAG) -> {
+                        successQueryResult(listOf(streaming.copy(childCount = 2299)))
+                    }
+
+                    req.tags == listOf(CollectionGroups.tag(CollectionGroups.firstGroup)) -> {
+                        successQueryResult(regular.take(30))
+                    }
+
+                    !req.ids.isNullOrEmpty() -> {
+                        val fields = req.fields.orEmpty()
+                        val matching =
+                            req.ids!!.mapNotNull { id ->
+                                byId[id]?.copy(
+                                    childCount =
+                                        if (ItemFields.CHILD_COUNT in fields) {
+                                            when (id) {
+                                                streaming.id -> 2299
+                                                uncachedStreaming.id -> 555
+                                                else -> 11
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    canDelete = if (ItemFields.CAN_DELETE in fields) id == streaming.id else null,
+                                    userData = if (req.enableUserData != false) watched(id) else null,
+                                )
+                            }
+                        successQueryResult(matching)
+                    }
+
+                    else -> {
+                        successQueryResult(allItems)
+                    }
+                }
+            }
+            val vm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            val cards = requireNotNull(vm.state.value.items.successValue).filterNotNull()
+            assertEquals(72, cards.size)
+            assertTrue(
+                cards
+                    .filter { it.id != streaming.id && it.id != uncachedStreaming.id }
+                    .all { it.countBadge == 11 && it.played },
+            )
+            val netflixCard = cards.single { it.id == streaming.id }
+            assertEquals(2299, netflixCard.countBadge)
+            assertTrue(netflixCard.canDelete)
+            val huluCard = cards.single { it.id == uncachedStreaming.id }
+            assertEquals(555, huluCard.countBadge)
+            assertFalse(huluCard.canDelete)
+            // Streaming BoxSets are never queried with enableUserData = true.
+            val idQueries = calls.filter { !it.ids.isNullOrEmpty() }
+            assertTrue(idQueries.isNotEmpty())
+            assertTrue(
+                idQueries.none {
+                    (streaming.id in it.ids.orEmpty() || uncachedStreaming.id in it.ids.orEmpty()) &&
+                        it.enableUserData != false
+                },
+            )
+            // Cached streaming BoxSet only fetches CAN_DELETE (never slow CHILD_COUNT); uncached falls back to both.
+            val netflixQuery = idQueries.single { streaming.id in it.ids.orEmpty() }
+            assertEquals(listOf(ItemFields.CAN_DELETE), netflixQuery.fields)
+            val huluQuery = idQueries.single { uncachedStreaming.id in it.ids.orEmpty() }
+            assertEquals(listOf(ItemFields.CHILD_COUNT, ItemFields.CAN_DELETE), huluQuery.fields)
+            // Viewport top-28 splits into 2×14 micro-batches and remaining regular chunks stay <= 48.
+            val regularIdQueries = idQueries.filter { it.enableUserData == true }
+            assertEquals(2, regularIdQueries.count { it.ids!!.size == 14 })
+            assertTrue(regularIdQueries.all { it.ids!!.size <= 48 })
+            // Verify userId matches adult viewer on all chunk queries.
+            assertTrue(idQueries.all { it.userId == user.id && it.enableImages == false })
+        }
+
+    @Test
+    fun `Movies library tab uses hintedParent parallel load pageSize 36 and imageTypeLimit 1`() =
+        runTest(testDispatcher) {
+            val adult = JellyfinUser(9, UUID.randomUUID(), "adult", UUID.randomUUID(), "adult-token", policyState = PolicyState.ADULT)
+            every { mockServerRepository.currentUser } returns adult
+            drawer.value =
+                NavDrawerItemState(
+                    allLibraries = listOf(Library(libraryId, "Movies", BaseItemKind.COLLECTION_FOLDER, CollectionType.MOVIES)),
+                )
+            library = library.copy(collectionType = CollectionType.MOVIES, name = "Movies")
+            val folder = CompletableDeferred<Unit>()
+            coEvery { mockUserLibraryApi.getItem(libraryId) } coAnswers {
+                folder.await()
+                successResponse(library)
+            }
+            val captured = mutableListOf<GetItemsRequest>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, capture(captured)) } returns
+                successQueryResult(totalRecordCount = 200)
+
+            val vm =
+                createViewModel(
+                    filter = GetItemsFilter(includeItemTypes = listOf(BaseItemKind.MOVIE)),
+                    recursive = true,
+                    defaultViewOptions = ViewOptionsPoster,
+                )
+            advanceUntilIdle()
+            // Started in parallel with getItem(parentId) before folder completed.
+            assertTrue(vm.state.value.item is DataLoadingState.Success)
+            assertTrue(vm.state.value.items.successValue is ApiRequestPager<*>)
+            assertTrue(captured.isNotEmpty())
+            assertEquals(36, captured.first().limit)
+            assertEquals(1, captured.first().imageTypeLimit)
+            folder.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun `stampDestination stamps MediaItem for adult session and never stamps kid session`() =
+        runTest(testDispatcher) {
+            val adult = menuLibrary()
+            val adultVm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            val item = BaseItem(boxIn("Sports"))
+            val adultDest = Destination.MediaItem(item)
+            assertTrue(adultVm.stampDestination(adultDest))
+            assertEquals(epoch.value, adultDest.openingEpoch)
+            assertEquals(adult.id, adultDest.openingUserId)
+
+            epoch.value++
+            val kid =
+                JellyfinUser(
+                    12,
+                    UUID.randomUUID(),
+                    "kid",
+                    UUID.randomUUID(),
+                    "kid-token",
+                    policyState = PolicyState.KID,
+                    maxParentalRating = 10,
+                )
+            every { mockServerRepository.currentUser } returns kid
+            val kidVm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            val kidDest = Destination.MediaItem(item)
+            assertFalse(kidVm.stampDestination(kidDest))
+            assertEquals(-1L, kidDest.openingEpoch)
+            assertNull(kidDest.openingUserId)
+        }
+
+    private fun realUserPolicy(
+        isDisabled: Boolean = false,
+        maxParentalRating: Int? = null,
+        enableAllFolders: Boolean = true,
+    ) = UserPolicy(
+        isAdministrator = false,
+        isHidden = false,
+        isDisabled = isDisabled,
+        maxParentalRating = maxParentalRating,
+        enableUserPreferenceAccess = true,
+        enableRemoteControlOfOtherUsers = false,
+        enableSharedDeviceControl = false,
+        enableRemoteAccess = true,
+        enableLiveTvManagement = false,
+        enableLiveTvAccess = false,
+        enableMediaPlayback = true,
+        enableAudioPlaybackTranscoding = true,
+        enableVideoPlaybackTranscoding = true,
+        enablePlaybackRemuxing = true,
+        forceRemoteSourceTranscoding = false,
+        enableContentDeletion = false,
+        enableContentDownloading = false,
+        enableSyncTranscoding = false,
+        enableMediaConversion = false,
+        enableAllDevices = true,
+        enableAllChannels = true,
+        enableAllFolders = enableAllFolders,
+        invalidLoginAttemptCount = 0,
+        loginAttemptsBeforeLockout = 3,
+        maxActiveSessions = 0,
+        enablePublicSharing = false,
+        remoteClientBitrateLimit = 0,
+        authenticationProviderId = "default",
+        passwordResetProviderId = "default",
+        syncPlayAccess = SyncPlayUserAccessType.NONE,
+    )
+
+    @Test
+    fun `adult SavedCollections disk snapshot publishes immediately with SWR skips firstGroup and purges on 403`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.collections)
+            val adult = menuLibrary()
+            val policy = realUserPolicy(enableAllFolders = true)
+            val dto =
+                mockk<UserDto> {
+                    every { id } returns adult.id
+                    every { this@mockk.policy } returns policy
+                }
+            every { mockServerRepository.currentUserDto } returns dto
+
+            val cachedCard = boxIn(CollectionGroups.firstGroup).copy(name = "Cached Box", childCount = 4)
+            val refreshedCard = boxIn("Sports").copy(name = "Fresh Box", childCount = 9)
+            val diskIndex =
+                CollectionIndex.build(
+                    CollectionGroups.buckets(listOf(cachedCard), true),
+                    useSeries = false,
+                    previous = null,
+                )
+            savedCollectionsStore.write(
+                user = adult,
+                folderId = libraryId,
+                policy = policy,
+                index = diskIndex,
+                useSeriesForPrimary = false,
+            ) { true }
+
+            val liveRefresh = CompletableDeferred<Unit>()
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, capture(calls)) } coAnswers {
+                liveRefresh.await()
+                successQueryResult(listOf(refreshedCard))
+            }
+            val vm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+
+            // Disk snapshot published immediately with openingGroup=false and NO firstGroup extra query.
+            assertFalse(vm.state.value.openingGroup)
+            assertEquals(
+                listOf(cachedCard.id),
+                vm.state.value.items.successValue
+                    ?.map { it?.id },
+            )
+            assertTrue(calls.all { it.tags.isNullOrEmpty() })
+
+            // Background SWR finishes and updates to the live list + persists to disk.
+            liveRefresh.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(refreshedCard.id),
+                vm.state.value.items.successValue
+                    ?.map { it?.id },
+            )
+
+            // A kid profile on the same server never reads the adult's disk snapshot.
+            epoch.value++
+            val kid = adult.copy(policyState = PolicyState.KID, maxParentalRating = 10)
+            val kidPolicy = realUserPolicy(maxParentalRating = 10)
+            val kidDto =
+                mockk<UserDto> {
+                    every { id } returns kid.id
+                    every { this@mockk.policy } returns kidPolicy
+                }
+            every { mockServerRepository.currentUser } returns kid
+            every { mockServerRepository.currentUserDto } returns kidDto
+            val kidDeferred = CompletableDeferred<Unit>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } coAnswers {
+                kidDeferred.await()
+                successQueryResult(emptyList())
+            }
+            val kidVm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertNull(kidVm.state.value.items.successValue)
+            kidDeferred.complete(Unit)
+            advanceUntilIdle()
+
+            // Re-write adult disk snapshot, then verify 403 during SWR fails closed and purges disk + memory.
+            epoch.value++
+            every { mockServerRepository.currentUser } returns adult
+            every { mockServerRepository.currentUserDto } returns dto
+            savedCollectionsStore.write(
+                user = adult,
+                folderId = libraryId,
+                policy = policy,
+                index = diskIndex,
+                useSeriesForPrimary = false,
+            ) { true }
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } throws InvalidStatusException(403)
+            val deniedVm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertTrue(deniedVm.state.value.items is DataLoadingState.Error)
+            assertNull(savedCollectionsStore.read(adult, libraryId, policy, useSeriesForPrimary = false))
+            assertNull(savedCollectionsStore.getMemory(epoch.value, adult, libraryId, policy, useSeriesForPrimary = false))
         }
 
     companion object {

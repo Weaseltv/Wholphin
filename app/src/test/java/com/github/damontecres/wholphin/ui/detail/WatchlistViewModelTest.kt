@@ -6,7 +6,9 @@ import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.LibraryDisplayInfo
+import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
+import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.ui.components.WatchlistTypeFilters
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.successQueryResult
@@ -20,7 +22,11 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -42,6 +48,7 @@ class WatchlistViewModelTest {
     private val api = mockk<ApiClient>()
     private val repository = mockk<ServerRepository>()
     private val displayInfo = mockk<LibraryDisplayInfoDao>()
+    private val cacheScope = CoroutineScope(SupervisorJob() + dispatcher)
     private val favoriteWatchManager = mockk<FavoriteWatchManager>()
     private val requests = mutableListOf<GetItemsRequest>()
     private var saved: LibraryDisplayInfo? = null
@@ -54,6 +61,9 @@ class WatchlistViewModelTest {
         WholphinDispatchers.configure(dispatcher)
         every { repository.currentUser } returns user
         every { repository.currentUserDto } returns null
+        every { repository.currentServer } returns null
+        every { repository.sessionEpoch } returns MutableStateFlow(1L)
+        every { displayInfo.getItem(user.rowId, WatchlistViewModel.DISPLAY_ID) } answers { saved }
         every { displayInfo.getItem(user, WatchlistViewModel.DISPLAY_ID) } answers { saved }
         every { displayInfo.saveItem(any()) } answers {
             saved = firstArg()
@@ -71,6 +81,7 @@ class WatchlistViewModelTest {
     @After
     fun cleanup() {
         store.clear()
+        cacheScope.cancel()
         WholphinDispatchers.reset()
         unmockkObject(GetItemsRequestHandler)
     }
@@ -81,14 +92,22 @@ class WatchlistViewModelTest {
             api = api,
             navigationManager = mockk(relaxed = true),
             serverRepository = repository,
-            libraryDisplayInfoDao = displayInfo,
+            libraryDisplayInfoCache = LibraryDisplayInfoCache(displayInfo, cacheScope),
             favoriteWatchManager = favoriteWatchManager,
             backdropService = mockk(relaxed = true),
             mediaManagementService = mockk(relaxed = true),
             serverReportService = mockk(relaxed = true),
             filterOptionCache = mockk(relaxed = true),
             homeSettingsService = mockk(relaxed = true),
-            navDrawerService = mockk(relaxed = true),
+            navDrawerService =
+                mockk(relaxed = true) {
+                    every { state } returns
+                        MutableStateFlow(
+                            com.github.damontecres.wholphin.services
+                                .NavDrawerItemState(),
+                        )
+                },
+            kidContentGuard = mockk<KidContentGuard> { coEvery { currentPolicy() } returns null },
         ).also { store.put(UUID.randomUUID().toString(), it) }
 
     @Test

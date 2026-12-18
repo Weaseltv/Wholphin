@@ -7,13 +7,17 @@ import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.RequestPager
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -58,7 +62,9 @@ class RecentlyAddedShows
         data class Loaded(
             val counts: Map<UUID, Int> = emptyMap(),
             val overviews: Map<UUID, String> = emptyMap(),
-        )
+        ) {
+            fun isEmpty(): Boolean = counts.isEmpty() && overviews.isEmpty()
+        }
 
         private val _loaded = MutableStateFlow(Loaded())
         val loaded: StateFlow<Loaded> = _loaded
@@ -79,8 +85,26 @@ class RecentlyAddedShows
 
         private val counting = Semaphore(MAX_PARALLEL)
 
+        private val deferred = MutableStateFlow(false)
+        private var initialDelayUserId: UUID? = null
+        private var initialWake: CompletableDeferred<Unit>? = null
+
         /** Exposed for tests */
         internal var clock: () -> Long = System::currentTimeMillis
+
+        /** Exposed for tests */
+        internal var initialCountDelayMs: Long = INITIAL_COUNT_DELAY_MS
+
+        /**
+         * Pause or resume background episode-count fanout (e.g. while Home's critical rows are refreshing).
+         * Calling `setDeferLoading(false)` also wakes any pending cold-start deferral immediately.
+         */
+        fun setDeferLoading(defer: Boolean) {
+            deferred.value = defer
+            if (!defer) {
+                synchronized(lock) { initialWake?.complete(Unit) }
+            }
+        }
 
         /**
          * Loads, in [scope], what [rows]' Recently Added TV Shows cards are missing for [userId]: a Season or Series
@@ -90,7 +114,7 @@ class RecentlyAddedShows
             scope: CoroutineScope,
             userId: UUID?,
             rows: List<HomeRowLoadingState>,
-        ) = requestCards(scope, userId, rows.flatMap(::showCards))
+        ) = requestCards(scope, userId, rows.flatMap(::showCards), withOverviews = true, deferInitial = true)
 
         /**
          * Loads, in [scope], what the Recently Added TV Shows [cards] are missing for [userId]: a Season or Series card's
@@ -102,9 +126,18 @@ class RecentlyAddedShows
             userId: UUID?,
             cards: List<BaseItem>,
             withOverviews: Boolean = true,
+        ) = requestCards(scope, userId, cards, withOverviews, deferInitial = false)
+
+        private fun requestCards(
+            scope: CoroutineScope,
+            userId: UUID?,
+            cards: List<BaseItem>,
+            withOverviews: Boolean,
+            deferInitial: Boolean,
         ) {
             if (userId == null || cards.isEmpty()) return
-            val (toCount, toDescribe) =
+            var startWindowWake: CompletableDeferred<Unit>? = null
+            val (toCount, toDescribe, delayWake) =
                 synchronized(lock) {
                     if (this.userId != userId) {
                         this.userId = userId
@@ -112,7 +145,24 @@ class RecentlyAddedShows
                         failedAt.clear()
                         countedAt.clear()
                         _loaded.value = Loaded()
+                        initialDelayUserId = null
+                        initialWake?.complete(Unit)
+                        initialWake = null
                     }
+                    val wake =
+                        if (deferInitial && initialCountDelayMs > 0L) {
+                            if (initialDelayUserId != userId) {
+                                initialDelayUserId = userId
+                                CompletableDeferred<Unit>().also {
+                                    initialWake = it
+                                    startWindowWake = it
+                                }
+                            } else {
+                                initialWake?.takeIf { !it.isCompleted }
+                            }
+                        } else {
+                            null
+                        }
                     val loaded = _loaded.value
                     val now = clock()
                     val wanted = { id: UUID -> id !in inFlight && failedAt[id]?.let { now - it < RETRY_AFTER.inWholeMilliseconds } != true }
@@ -133,21 +183,55 @@ class RecentlyAddedShows
                             .filter { it !in loaded.overviews && wanted(it) }
                     inFlight += toCount
                     inFlight += toDescribe
-                    toCount to toDescribe
+                    Triple(toCount, toDescribe, wake)
                 }
+            startWindowWake?.let { wake ->
+                scope.launch(WholphinDispatchers.IO) {
+                    delay(initialCountDelayMs)
+                    wake.complete(Unit)
+                }
+            }
             // The overviews first: the banner shows the focused card's as soon as it's in
-            if (toDescribe.isNotEmpty()) scope.launch(WholphinDispatchers.IO) { describe(userId, toDescribe) }
-            toCount.forEach { id -> scope.launch(WholphinDispatchers.IO) { counting.withPermit { count(userId, id) } } }
+            if (toDescribe.isNotEmpty()) {
+                scope.launch(WholphinDispatchers.IO) {
+                    describe(userId, toDescribe, delayWake)
+                }
+            }
+            toCount.forEach { id ->
+                scope.launch(WholphinDispatchers.IO) {
+                    count(userId, id, delayWake)
+                }
+            }
+        }
+
+        private suspend fun awaitBeforeFetch(
+            delayMs: Long,
+            wake: CompletableDeferred<Unit>?,
+        ) {
+            if (deferred.value) {
+                withTimeoutOrNull(MAX_DEFER_MS) { deferred.first { !it } }
+            }
+            if (wake != null && delayMs > 0L && !wake.isCompleted) {
+                withTimeoutOrNull(delayMs) { wake.await() }
+            }
+            if (deferred.value) {
+                withTimeoutOrNull(MAX_DEFER_MS) { deferred.first { !it } }
+            }
         }
 
         private suspend fun count(
             userId: UUID,
             cardId: UUID,
+            wake: CompletableDeferred<Unit>?,
         ) {
             var count: Int? = null
+            var cancelled = false
             try {
-                count = latestBatch(userId, cardId)
+                awaitBeforeFetch(initialCountDelayMs, wake)
+                if (synchronized(lock) { this.userId != userId }) return
+                count = counting.withPermit { latestBatch(userId, cardId) }
             } catch (ex: CancellationException) {
+                cancelled = true
                 throw ex
             } catch (ex: Exception) {
                 Timber.w(ex, "Recently added: couldn't count %s", cardId)
@@ -159,7 +243,7 @@ class RecentlyAddedShows
                         if (counted != null) {
                             countedAt[cardId] = clock()
                             _loaded.update { it.copy(counts = it.counts + (cardId to counted)) }
-                        } else {
+                        } else if (!cancelled) {
                             // A count taken earlier stays until a new one is had
                             failedAt[cardId] = clock()
                         }
@@ -216,9 +300,13 @@ class RecentlyAddedShows
         private suspend fun describe(
             userId: UUID,
             seriesIds: List<UUID>,
+            wake: CompletableDeferred<Unit>?,
         ) {
             var found: Map<UUID, String>? = null
+            var cancelled = false
             try {
+                awaitBeforeFetch(INITIAL_OVERVIEW_DELAY_MS, wake)
+                if (synchronized(lock) { this.userId != userId }) return
                 found =
                     api.itemsApi
                         .getItems(
@@ -233,6 +321,7 @@ class RecentlyAddedShows
                         ).content.items
                         .associate { it.id to it.overview.orEmpty() }
             } catch (ex: CancellationException) {
+                cancelled = true
                 throw ex
             } catch (ex: Exception) {
                 Timber.w(ex, "Recently added: couldn't get the overviews of %s shows", seriesIds.size)
@@ -244,7 +333,7 @@ class RecentlyAddedShows
                         if (overviews != null) {
                             // A show the server didn't return has none to give: not asked again
                             _loaded.update { it.copy(overviews = it.overviews + seriesIds.associateWith { id -> overviews[id].orEmpty() }) }
-                        } else {
+                        } else if (!cancelled) {
                             seriesIds.forEach { failedAt[it] = clock() }
                         }
                     }
@@ -302,6 +391,11 @@ class RecentlyAddedShows
 
             /** Cards counted at once */
             private const val MAX_PARALLEL = 2
+
+            /** Yield cold-start episode-count fanout until Home's critical rows settle */
+            private const val INITIAL_COUNT_DELAY_MS = 1_500L
+            private const val INITIAL_OVERVIEW_DELAY_MS = 400L
+            private const val MAX_DEFER_MS = 4_000L
 
             /** A card or show that failed is asked again after this long, on a later Home update */
             val RETRY_AFTER = 1.minutes

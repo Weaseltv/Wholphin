@@ -200,4 +200,33 @@ class FuzzySearchTest {
         assertEquals(listOf(a, b, c, d, e, f), FuzzySearch.merge(index, listOf(c, a, d, e)) { it })
         assertEquals(listOf(c, d), FuzzySearch.merge(FuzzySearch.Ranked(emptyList(), emptyList()), listOf(c, d)) { it })
     }
+
+    @Test
+    fun `ranking reports exact title and mid-word extension flags for adaptive typing debounce`() {
+        val titles =
+            listOf(
+                movie("Jaws"),
+                movie("Jaws 2"),
+                movie("Car"),
+                movie("Cars"),
+                movie("Dune"),
+                movie("Dune: Part Two"),
+            )
+        // Mid-word prefix of "Jaws": not exact, is mid-word extension
+        val jaw = FuzzySearch.rank(titles, "jaw")
+        assertEquals(false, jaw.hasExactTitle)
+        assertEquals(true, jaw.hasMidWordExtension)
+        // Complete exact title followed only by a word-boundary sequel ("Jaws 2"): exact, NOT mid-word
+        val jaws = FuzzySearch.rank(titles, "jaws")
+        assertEquals(true, jaws.hasExactTitle)
+        assertEquals(false, jaws.hasMidWordExtension)
+        // Exact title "Car" that is also a mid-word prefix of "Cars"
+        val car = FuzzySearch.rank(titles, "car")
+        assertEquals(true, car.hasExactTitle)
+        assertEquals(true, car.hasMidWordExtension)
+        // Exact title "Dune" with word-boundary sequel "Dune: Part Two"
+        val dune = FuzzySearch.rank(titles, "dune")
+        assertEquals(true, dune.hasExactTitle)
+        assertEquals(false, dune.hasMidWordExtension)
+    }
 }

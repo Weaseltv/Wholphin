@@ -122,7 +122,7 @@ internal class BackdropView(
 
     /** Re-reads the theme's background colour */
     fun onThemeChanged() {
-        colors.invalidate()
+        colors.onThemeChanged()
     }
 
     /** The colours from the picture, each glowing from a corner over the theme background */
@@ -136,6 +136,23 @@ internal class BackdropView(
         private var hasColors = false
         private var animator: ValueAnimator? = null
         private val evaluator = ArgbEvaluator()
+
+        private var shaderW = 0f
+        private var shaderH = 0f
+        private var shaderRtl = false
+        private var cachedBase = 0
+        private var cachedPrimary = 0
+        private var cachedSecondary = 0
+        private var cachedTertiary = 0
+        private var shaderSecondary: RadialGradient? = null
+        private var shaderPrimary: RadialGradient? = null
+        private var shaderBase: RadialGradient? = null
+        private var shaderTertiary: RadialGradient? = null
+
+        fun onThemeChanged() {
+            shaderBase = null
+            invalidate()
+        }
 
         fun reset() {
             animator?.cancel()
@@ -176,6 +193,30 @@ internal class BackdropView(
                 }
         }
 
+        override fun onSizeChanged(
+            w: Int,
+            h: Int,
+            oldw: Int,
+            oldh: Int,
+        ) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w != oldw || h != oldh) {
+                shaderW = 0f
+                shaderH = 0f
+                shaderSecondary = null
+                shaderPrimary = null
+                shaderBase = null
+                shaderTertiary = null
+            }
+        }
+
+        private fun makeRadial(
+            color: Int,
+            cx: Float,
+            cy: Float,
+            radius: Float,
+        ): RadialGradient = RadialGradient(cx, cy, radius, color, color and 0x00FFFFFF, Shader.TileMode.CLAMP)
+
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
@@ -185,23 +226,46 @@ internal class BackdropView(
             val start = if (rtl) w else 0f
             val end = if (rtl) 0f else w
             val radius = w * .8f
+            val geometryChanged = w != shaderW || h != shaderH || rtl != shaderRtl
+            if (geometryChanged) {
+                shaderW = w
+                shaderH = h
+                shaderRtl = rtl
+                shaderSecondary = null
+                shaderPrimary = null
+                shaderBase = null
+                shaderTertiary = null
+            }
+            if (shaderSecondary == null || secondary != cachedSecondary) {
+                cachedSecondary = secondary
+                shaderSecondary = makeRadial(secondary, start, 0f, radius)
+            }
+            if (shaderPrimary == null || primary != cachedPrimary) {
+                cachedPrimary = primary
+                shaderPrimary = makeRadial(primary, end, h, radius)
+            }
+            if (shaderBase == null || base != cachedBase) {
+                cachedBase = base
+                shaderBase = makeRadial(base, start, h, radius)
+            }
+            if (shaderTertiary == null || tertiary != cachedTertiary) {
+                cachedTertiary = tertiary
+                shaderTertiary = makeRadial(tertiary, end, 0f, radius)
+            }
+
             paint.shader = null
             paint.color = base
             canvas.drawRect(0f, 0f, w, h, paint)
 
-            fun radial(
-                color: Int,
-                cx: Float,
-                cy: Float,
-            ) {
-                paint.shader = RadialGradient(cx, cy, radius, color, color and 0x00FFFFFF, Shader.TileMode.CLAMP)
-                canvas.drawRect(0f, 0f, w, h, paint)
-            }
             // Top start (vibrant/muted), bottom end (dark vibrant/dark muted), bottom start (bridge), top end (under the image)
-            radial(secondary, start, 0f)
-            radial(primary, end, h)
-            radial(base, start, h)
-            radial(tertiary, end, 0f)
+            paint.shader = shaderSecondary
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = shaderPrimary
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = shaderBase
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = shaderTertiary
+            canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = null
         }
     }
@@ -225,9 +289,51 @@ internal class BackdropView(
         private val scrim = Paint()
         private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
         private val fitMatrix = Matrix()
+        private var shaderW = 0f
+        private var shaderH = 0f
+        private var shaderRtl = false
+        private var scrimShader: LinearGradient? = null
+        private var maskHorizontalShader: LinearGradient? = null
+        private var maskVerticalShader: LinearGradient? = null
 
         init {
             scaleType = ScaleType.MATRIX
+        }
+
+        override fun onSizeChanged(
+            w: Int,
+            h: Int,
+            oldw: Int,
+            oldh: Int,
+        ) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) ensureShaders(w.toFloat(), h.toFloat())
+        }
+
+        private fun ensureShaders(
+            w: Float,
+            h: Float,
+        ) {
+            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+            if (scrimShader != null && w == shaderW && h == shaderH && rtl == shaderRtl) return
+            shaderW = w
+            shaderH = h
+            shaderRtl = rtl
+            scrimShader =
+                LinearGradient(
+                    0f,
+                    0f,
+                    0f,
+                    h * TOP_SCRIM_END_FRACTION,
+                    (((TOP_SCRIM_ALPHA * 255).toInt()) shl 24),
+                    0,
+                    Shader.TileMode.CLAMP,
+                )
+            val start = if (rtl) w else 0f
+            maskHorizontalShader =
+                LinearGradient(start, 0f, w * .6f, 0f, 0, 0xFF000000.toInt(), Shader.TileMode.CLAMP)
+            maskVerticalShader =
+                LinearGradient(0f, 0f, 0f, h, 0xFF000000.toInt(), 0, Shader.TileMode.CLAMP)
         }
 
         override fun setFrame(
@@ -268,26 +374,17 @@ internal class BackdropView(
         override fun draw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            ensureShaders(w, h)
             val save = canvas.saveLayer(0f, 0f, w, h, null)
             super.draw(canvas)
             if (drawerOpen) canvas.drawRect(0f, 0f, w, h, dim)
             // Subtle top scrim for system UI readability (clock, tabs)
-            scrim.shader =
-                LinearGradient(
-                    0f,
-                    0f,
-                    0f,
-                    h * TOP_SCRIM_END_FRACTION,
-                    (((TOP_SCRIM_ALPHA * 255).toInt()) shl 24),
-                    0,
-                    Shader.TileMode.CLAMP,
-                )
+            scrim.shader = scrimShader
             canvas.drawRect(0f, 0f, w, h, scrim)
-            val start = if (layoutDirection == LAYOUT_DIRECTION_RTL) w else 0f
-            mask.shader =
-                LinearGradient(start, 0f, w * .6f, 0f, 0, 0xFF000000.toInt(), Shader.TileMode.CLAMP)
+            mask.shader = maskHorizontalShader
             canvas.drawRect(0f, 0f, w, h, mask)
-            mask.shader = LinearGradient(0f, 0f, 0f, h, 0xFF000000.toInt(), 0, Shader.TileMode.CLAMP)
+            mask.shader = maskVerticalShader
             canvas.drawRect(0f, 0f, w, h, mask)
             canvas.restoreToCount(save)
         }

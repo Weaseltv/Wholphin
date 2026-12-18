@@ -5,6 +5,7 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.api.seerr.SeerrApiClient
 import com.github.damontecres.wholphin.data.ServerRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -244,6 +246,7 @@ class RequestProgressRepository
     ) {
         private val visible = MutableStateFlow(false)
         private val allowed = MutableStateFlow(false)
+        private val hasInProgress = MutableStateFlow(false)
         private val restart = MutableStateFlow(0L)
         private val generation = AtomicLong()
         private val foregroundMutex = Mutex()
@@ -258,6 +261,10 @@ class RequestProgressRepository
 
         fun setVisible(value: Boolean) {
             visible.value = value
+        }
+
+        fun setHasInProgressRequests(active: Boolean) {
+            hasInProgress.value = active
         }
 
         fun setAllowed(
@@ -417,18 +424,29 @@ class RequestProgressRepository
             return TitleProgressReader(c.root, client.progressSnapshotClient).also { titleSession = c to it }
         }
 
+        @OptIn(ExperimentalCoroutinesApi::class)
         suspend fun runForeground(
             onRecord: (RequestProgressRecord) -> Unit,
             onDeleted: (Int) -> Unit,
             onAuthIssue: (SeerrApiClient) -> Unit,
         ) = foregroundMutex.withLock {
+            // React immediately to connection/session changes and only run the 1-second liveness poll
+            // while Seerr is connected AND there is at least one active in-progress request.
             val captures =
-                flow {
-                    while (currentCoroutineContext().isActive) {
-                        emit(capture())
-                        delay(1_000)
-                    }
+                combine(connections.connection, servers.sessionEpoch, hasInProgress) { connection, _, inProgress ->
+                    (connection is SeerrConnectionStatus.Success) to inProgress
                 }.distinctUntilChanged()
+                    .flatMapLatest { (connected, inProgress) ->
+                        flow {
+                            emit(capture())
+                            if (connected && inProgress) {
+                                while (currentCoroutineContext().isActive) {
+                                    delay(1_000)
+                                    emit(capture())
+                                }
+                            }
+                        }
+                    }.distinctUntilChanged()
             combine(visible, allowed, captures, restart) { shown, safe, account, kick -> Selection(account, shown && safe, kick) }
                 .distinctUntilChanged()
                 .collectLatest { selection ->

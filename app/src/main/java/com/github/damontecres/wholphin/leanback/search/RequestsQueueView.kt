@@ -16,12 +16,10 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.doOnPreDraw
-import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -44,23 +42,18 @@ import com.github.damontecres.wholphin.leanback.widget.control.ListLeading
 import com.github.damontecres.wholphin.leanback.widget.dialog.MenuDialog
 import com.github.damontecres.wholphin.leanback.widget.dialog.MenuItem
 import com.github.damontecres.wholphin.services.NavTiming
-import com.github.damontecres.wholphin.services.RequestProgressState
-import com.github.damontecres.wholphin.services.RequestStatusItem
-import com.github.damontecres.wholphin.services.RequestsState
+import com.github.damontecres.wholphin.services.RequestStageKind
 import com.github.damontecres.wholphin.ui.discover.ActivityProgress
 import com.github.damontecres.wholphin.ui.discover.ActivityRow
 import com.github.damontecres.wholphin.ui.discover.ActivitySection
+import com.github.damontecres.wholphin.ui.discover.RequestsQueueUiState
 import com.github.damontecres.wholphin.ui.discover.SeerrRequestsViewModel
-import com.github.damontecres.wholphin.ui.discover.activityRow
-import com.github.damontecres.wholphin.ui.discover.liveProgress
-import com.github.damontecres.wholphin.ui.discover.orderedActivityRows
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.time.Instant
 import kotlin.math.abs
 
 // Sizes for the 1080p reference frame (owner mockups 2026-11-03; mockup px / 2). The table spans the content width,
@@ -71,6 +64,7 @@ private const val TYPE_WEIGHT = .85f
 private const val STATUS_WEIGHT = 1.95f
 private const val PROGRESS_WEIGHT = 1.45f
 private const val ACTION_WEIGHT = 1.6f
+private const val TOTAL_WEIGHT = TITLE_WEIGHT + TYPE_WEIGHT + STATUS_WEIGHT + PROGRESS_WEIGHT + ACTION_WEIGHT
 private const val POSTER_WIDTH_DP = 28f
 private const val POSTER_HEIGHT_DP = 42f
 private const val POSTER_GAP_DP = 11f
@@ -166,19 +160,13 @@ internal class RequestsQueueView(
     private val reconnectingText = TextView(context)
     private val statusText = TextView(context)
     private val table = LinearLayout(context)
-    private val empty = EmptyStateView(context)
+    private var emptyView: EmptyStateView? = null
     private val list = QueueList(context)
     private val adapter = QueueAdapter()
-    private val timeFormat =
-        android.text.format.DateFormat
-            .getTimeFormat(context)
     private val posterWidth = context.dp(POSTER_WIDTH_DP)
     private val posterHeight = context.dp(POSTER_HEIGHT_DP)
 
-    private var requestsState = RequestsState()
-    private var progressState: RequestProgressState? = null
-    private var actionError: String? = null
-    private var clock: Instant = Instant.now()
+    private var uiState = RequestsQueueUiState()
     private var rows: List<ActivityRow> = emptyList()
     private var scope: String? = null
     private var focusHandled = focusRequestId == null
@@ -187,16 +175,17 @@ internal class RequestsQueueView(
     private var warmJob: Job? = null
     private var warmKey: Any? = null
     private var visibleQueue = false
+    private var entryMarked = false
 
     fun setQueueVisible(visible: Boolean) {
         if (visibleQueue == visible) return
         visibleQueue = visible
         if (visible) {
-            clock = Instant.now()
             render()
         } else {
             warmJob?.cancel()
             warmKey = null
+            entryMarked = false
         }
     }
 
@@ -225,45 +214,31 @@ internal class RequestsQueueView(
         list.adapter = adapter
         table.addView(list, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(table, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(empty, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(statusText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(24) })
         render()
     }
+
+    private fun ensureEmptyView(): EmptyStateView =
+        emptyView ?: EmptyStateView(context).also { view ->
+            emptyView = view
+            val statusIndex = indexOfChild(statusText)
+            addView(view, statusIndex.coerceAtLeast(0), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        }
 
     /** Start following the repository with [owner]'s lifecycle (the fragment's view) */
     fun attach(owner: LifecycleOwner) {
         this.owner = owner
     }
 
-    fun setState(
-        state: RequestsState,
-        progress: RequestProgressState,
-        error: String?,
-    ) {
-        requestsState = state
-        progressState = progress.takeIf { state.connected && viewModel.requests.acceptsProgress(it) }
-        actionError = error
+    fun setQueueState(state: RequestsQueueUiState) {
+        uiState = state
         render()
     }
-
-    /** The minute tick of the old page's clock */
-    fun tick() {
-        clock = Instant.now()
-        render()
-    }
-
-    private fun formatAiringTime(instant: Instant): String = timeFormat.format(java.util.Date.from(instant))
 
     private fun render() {
         if (!visibleQueue) return
-        val state = requestsState
-        val progress = progressState
-        val computed =
-            state.items.ifEmpty { state.preview }.map { row ->
-                val live = row.liveProgress(progress)
-                activityRow(row, live, live != null && (live.stale || progress?.transportStale == true), clock, ::formatAiringTime)
-            }
-        val ordered = orderedActivityRows(computed)
+        val state = uiState
+        val ordered = state.rows
         val oldOrder = rows.map { it.row.request.id }
         val scopeChanged = scope != state.scope
         if (scopeChanged) {
@@ -274,40 +249,47 @@ internal class RequestsQueueView(
             focusHandled = focusRequestId == null
         }
         rows = ordered
-        val message = actionError ?: state.error
-        errorText.text = message
-        errorText.visibility = if (message != null) VISIBLE else GONE
-        reconnectingText.visibility = if (!state.connected) VISIBLE else GONE
+        val message = state.error
+        if (errorText.text != message) errorText.text = message
+        val errorVis = if (message != null) VISIBLE else GONE
+        if (errorText.visibility != errorVis) errorText.visibility = errorVis
+        val reconnectingVis = if (!state.connected) VISIBLE else GONE
+        if (reconnectingText.visibility != reconnectingVis) reconnectingText.visibility = reconnectingVis
         when {
             ordered.isNotEmpty() -> {
-                table.visibility = VISIBLE
-                empty.visibility = GONE
-                statusText.visibility = GONE
+                if (table.visibility != VISIBLE) table.visibility = VISIBLE
+                emptyView?.let { if (it.visibility != GONE) it.visibility = GONE }
+                if (statusText.visibility != GONE) statusText.visibility = GONE
             }
 
-            state.lastUpdated != null && state.syncComplete && state.error == null && state.connected -> {
-                table.visibility = GONE
-                empty.visibility = VISIBLE
-                statusText.visibility = GONE
+            state.hasSyncedOnce && state.syncComplete && state.error == null && state.connected -> {
+                if (table.visibility != GONE) table.visibility = GONE
+                val empty = ensureEmptyView()
+                if (empty.visibility != VISIBLE) empty.visibility = VISIBLE
+                if (statusText.visibility != GONE) statusText.visibility = GONE
             }
 
             else -> {
-                table.visibility = GONE
-                empty.visibility = GONE
-                statusText.visibility = VISIBLE
-                statusText.text =
-                    if (state.lastUpdated == null && state.error == null) {
+                if (table.visibility != GONE) table.visibility = GONE
+                emptyView?.let { if (it.visibility != GONE) it.visibility = GONE }
+                if (statusText.visibility != VISIBLE) statusText.visibility = VISIBLE
+                val statusLabel =
+                    if (!state.hasSyncedOnce && state.error == null) {
                         "Loading your requests…"
                     } else {
                         "Your requests couldn't be loaded right now."
                     }
+                if (statusText.text != statusLabel) statusText.text = statusLabel
             }
         }
         adapter.submit(ordered)
-        if (ordered.isNotEmpty() || empty.visibility == VISIBLE) {
+        if (!entryMarked && (ordered.isNotEmpty() || emptyView?.visibility == VISIBLE)) {
             val trip = NavTiming.current()
             doOnPreDraw {
-                if (isShown && (table.isShown || empty.isShown)) NavTiming.mark("requests entry", trip, once = true)
+                if (!entryMarked && isShown && (table.isShown || emptyView?.isShown == true)) {
+                    entryMarked = true
+                    NavTiming.mark("requests entry", trip, once = true)
+                }
             }
         }
         val order = ordered.map { it.row.request.id }
@@ -541,25 +523,88 @@ internal class RequestsQueueView(
         }
     }
 
+    /** Visible display fields of one row; used to diff updates without reacting to raw MediaRequest churn. */
+    private data class RowVisualKey(
+        val requestId: Int,
+        val section: ActivitySection,
+        val titleUpper: String,
+        val yearText: String,
+        val isTv: Boolean,
+        val status: String,
+        val detail: String?,
+        val progress: ActivityProgress,
+        val watchable: Boolean,
+        val posterUrl: String?,
+        val cancellable: Boolean,
+    )
+
+    private fun visualKeyFor(entry: ActivityRow): RowVisualKey {
+        val row = entry.row
+        val isTv = row.request.type == "tv"
+        val year =
+            row.item
+                ?.releaseDate
+                ?.year
+                ?.toString()
+        val yearText =
+            when {
+                year != null && row.request.is4k == true -> "$year · 4K"
+                year != null -> year
+                row.request.is4k == true -> "4K"
+                else -> ""
+            }
+        return RowVisualKey(
+            requestId = row.request.id,
+            section = entry.section,
+            titleUpper = row.title.uppercase(),
+            yearText = yearText,
+            isTv = isTv,
+            status = entry.status,
+            detail = entry.detail,
+            progress = entry.progress,
+            watchable = entry.watchable,
+            posterUrl = row.item?.posterUrl,
+            cancellable = entry.section != ActivitySection.READY && viewModel.requests.canCancel(row),
+        )
+    }
+
     private class Holder(
         val item: QueueItemView,
     ) : RecyclerView.ViewHolder(item)
 
     private inner class QueueAdapter : RecyclerView.Adapter<Holder>() {
         private var items: List<ActivityRow> = emptyList()
+        private var keys: List<RowVisualKey> = emptyList()
+        private var sectionCounts: Map<ActivitySection, Int> = emptyMap()
 
         init {
             setHasStableIds(true)
         }
 
         fun submit(newItems: List<ActivityRow>) {
-            val old = items
+            val oldItems = items
+            val oldKeys = keys
+            val oldCounts = sectionCounts
+            val newCounts = HashMap<ActivitySection, Int>(4)
+            for (item in newItems) {
+                newCounts[item.section] = (newCounts[item.section] ?: 0) + 1
+            }
+            val newKeys = newItems.map(::visualKeyFor)
             items = newItems
-            if (old.map { it.row.request.id } == newItems.map { it.row.request.id }) {
-                val before = old.groupingBy { it.section }.eachCount()
-                val after = newItems.groupingBy { it.section }.eachCount()
-                newItems.forEachIndexed { i, item ->
-                    if (old[i] != item || before[item.section] != after[item.section]) notifyItemChanged(i)
+            keys = newKeys
+            sectionCounts = newCounts
+            if (oldItems.size == newItems.size && oldItems.indices.all { oldItems[it].row.request.id == newItems[it].row.request.id }) {
+                for (i in newItems.indices) {
+                    val oldSection = oldItems[i].section
+                    val newSection = newItems[i].section
+                    val isNewHeading = i == 0 || newItems[i - 1].section != newSection
+                    val wasOldHeading = i == 0 || oldItems[i - 1].section != oldSection
+                    val headingChanged =
+                        isNewHeading != wasOldHeading ||
+                            (isNewHeading && (oldSection != newSection || oldCounts[newSection] != newCounts[newSection]))
+                    if (oldKeys[i] != newKeys[i] || headingChanged) {
+                        notifyItemChanged(i)
+                    }
                 }
             } else {
                 notifyDataSetChanged()
@@ -588,19 +633,22 @@ internal class RequestsQueueView(
             position: Int,
         ) {
             val entry = items[position]
+            val key = keys[position]
             val heading = position == 0 || items[position - 1].section != entry.section
             holder.item.bind(
                 entry = entry,
+                visual = key,
                 heading = if (heading) entry.section else null,
-                count = items.count { it.section == entry.section },
+                count = sectionCounts[entry.section] ?: 0,
                 first = position == 0,
                 last = position == items.lastIndex,
             )
-            viewModel.requests.loadMetadata(entry.row.request.id)
-            holder.item.row.setOnClickListener { viewModel.open(entry.row.request.id, requestsState.scope) }
+            if (entry.row.item == null || entry.row.stage.kind == RequestStageKind.UNRELEASED) {
+                viewModel.requests.loadMetadata(entry.row.request.id)
+            }
+            holder.item.row.setOnClickListener { viewModel.open(entry.row.request.id, uiState.scope) }
             holder.item.row.setOnKeyListener { _, _, event -> onRowKey(holder.bindingAdapterPosition, event) }
-            val cancellable = entry.section != ActivitySection.READY && viewModel.requests.canCancel(entry.row)
-            if (cancellable) {
+            if (key.cancellable) {
                 holder.item.row.setOnLongClickListener { v ->
                     onLongPress(entry, holder.bindingAdapterPosition, v)
                     true
@@ -622,6 +670,8 @@ internal class RequestsQueueView(
     ) : LinearLayout(context) {
         private val heading = SectionHeadingView(context)
         val row = ActivityRowView(context)
+        private val rowGapPx = context.dp(ROW_GAP_DP)
+        private var lastBottomPadding = -1
 
         init {
             orientation = VERTICAL
@@ -632,28 +682,37 @@ internal class RequestsQueueView(
 
         fun bind(
             entry: ActivityRow,
+            visual: RowVisualKey,
             heading: ActivitySection?,
             count: Int,
             first: Boolean,
             last: Boolean,
         ) {
             if (heading != null) {
-                this.heading.visibility = VISIBLE
+                if (this.heading.visibility != VISIBLE) this.heading.visibility = VISIBLE
                 this.heading.bind(heading, count, first)
             } else {
-                this.heading.visibility = GONE
+                if (this.heading.visibility != GONE) this.heading.visibility = GONE
             }
-            setPadding(0, 0, 0, if (last) 0 else context.dp(ROW_GAP_DP))
-            row.bind(entry, scope)
+            val bottom = if (last) 0 else rowGapPx
+            if (bottom != lastBottomPadding) {
+                lastBottomPadding = bottom
+                setPadding(0, 0, 0, bottom)
+            }
+            row.bind(entry, visual, scope)
         }
 
         fun recycle() = row.recycle()
     }
 
-    /** One table row: the focus stop (accent at 14 % with a 1dp accent border when focused), with its divider */
+    /**
+     * One table row implemented as a flat single-pass custom [ViewGroup]: computes all 5 column widths once
+     * in [onMeasure] (1x measure instead of nested weighted LinearLayouts) and uses a single-pass
+     * `paint.measureText` fit check for the title instead of `TextViewCompat` auto-size.
+     */
     private inner class ActivityRowView(
         context: Context,
-    ) : LinearLayout(context) {
+    ) : ViewGroup(context) {
         private val background = RowBackground(context)
         private val poster = ImageView(context)
         private val title = TextView(context)
@@ -663,131 +722,266 @@ internal class RequestsQueueView(
         private val detail = TextView(context)
         private val progress = ProgressCellView(context)
         private val pill = WatchNowPillView(context)
+
+        private val minRowHeightPx = context.dp(ROW_HEIGHT_DP)
+        private val posterGapPx = context.dp(POSTER_GAP_DP)
+        private val cellEndGapPx = context.dp(8)
+        private val pillHeightPx = context.dp(24)
+
+        private var col1W = 0
+        private var col2W = 0
+        private var col3W = 0
+        private var col4W = 0
+        private var col5W = 0
+
+        private var currentTitleSizeSp = 11f
+        private var lastTitleMeasuredWidth = -1
+        private var lastTitleText = ""
+
         private var entry: ActivityRow? = null
+        private var boundVisual: RowVisualKey? = null
+        private var boundScope: String? = null
         private var posterKey: String? = null
 
         init {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             isClickable = true
             isSoundEffectsEnabled = false
             descendantFocusability = FOCUS_BLOCK_DESCENDANTS
             if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
             setBackground(background)
-            minimumHeight = context.dp(ROW_HEIGHT_DP)
+            minimumHeight = minRowHeightPx
             setPaddingRelative(
                 context.dp(ROW_START_INSET_DP),
                 context.dp(ROW_VERTICAL_INSET_DP),
                 context.dp(ROW_END_INSET_DP),
                 context.dp(ROW_VERTICAL_INSET_DP),
             )
-            // Title column: poster, then title and year
-            val titleCell =
-                LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
+
             poster.scaleType = ImageView.ScaleType.CENTER_CROP
             poster.setBackgroundColor(NeonColors.CARD2)
-            titleCell.addView(poster, LayoutParams(posterWidth, posterHeight))
-            val titleText =
-                LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    setPaddingRelative(context.dp(POSTER_GAP_DP), 0, context.dp(8), 0)
-                }
+            addView(poster)
+
             title.activityStyle(11f, NeonColors.TEXT, display = true, trackingEm = .08f, lineHeightSp = 14f)
             title.maxLines = 1
             title.isSingleLine = true
             title.ellipsize = TextUtils.TruncateAt.END
-            // Always one line: a title too long for the column steps its size down instead of wrapping
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(title, 8, 11, 1, TypedValue.COMPLEX_UNIT_SP)
+            addView(title)
+
             year.activityStyle(10f, RequestActivityPalette.MUTED, lineHeightSp = 13f)
-            titleText.addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            titleText.addView(year, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            titleCell.addView(titleText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(titleCell, LayoutParams(0, LayoutParams.WRAP_CONTENT, TITLE_WEIGHT))
+            year.maxLines = 1
+            addView(year)
 
             type.activityStyle(11f, RequestActivityPalette.MOVIE, weight = 700)
-            addView(type, LayoutParams(0, LayoutParams.WRAP_CONTENT, TYPE_WEIGHT))
+            type.maxLines = 1
+            addView(type)
 
-            val statusCell =
-                LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    setPaddingRelative(0, 0, context.dp(8), 0)
-                }
             status.activityStyle(12f, NeonColors.TEXT, weight = 600, lineHeightSp = 15f)
             status.maxLines = 2
             status.ellipsize = TextUtils.TruncateAt.END
+            addView(status)
+
             detail.activityStyle(10f, RequestActivityPalette.MUTED, lineHeightSp = 12.5f)
             detail.maxLines = 2
             detail.ellipsize = TextUtils.TruncateAt.END
-            statusCell.addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            statusCell.addView(detail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            addView(statusCell, LayoutParams(0, LayoutParams.WRAP_CONTENT, STATUS_WEIGHT))
+            addView(detail)
 
-            val progressCell = FrameLayout(context)
-            progressCell.addView(
-                progress,
-                FrameLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT,
-                    LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER_VERTICAL or Gravity.START,
-                ),
-            )
-            addView(progressCell, LayoutParams(0, LayoutParams.WRAP_CONTENT, PROGRESS_WEIGHT))
+            addView(progress)
+            addView(pill)
+        }
 
-            // Watch now stays against the table's right edge
-            val actionCell = FrameLayout(context)
-            actionCell.addView(
-                pill,
-                FrameLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT,
-                    context.dp(24),
-                    Gravity.CENTER_VERTICAL or Gravity.END,
-                ),
+        private fun fitTitleSize(availWidthPx: Int) {
+            if (availWidthPx <= 0) return
+            val text = title.text?.toString().orEmpty()
+            if (availWidthPx == lastTitleMeasuredWidth && text == lastTitleText) return
+            lastTitleMeasuredWidth = availWidthPx
+            lastTitleText = text
+            val chosen =
+                when {
+                    measureTitleWidth(text, 11f) <= availWidthPx -> 11f
+                    measureTitleWidth(text, 9.5f) <= availWidthPx -> 9.5f
+                    else -> 8.5f
+                }
+            if (chosen != currentTitleSizeSp) {
+                currentTitleSizeSp = chosen
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, chosen)
+            }
+        }
+
+        private fun measureTitleWidth(
+            text: String,
+            sizeSp: Float,
+        ): Float {
+            val scaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp, resources.displayMetrics)
+            val paint = title.paint
+            val saved = paint.textSize
+            paint.textSize = scaled
+            val width = paint.measureText(text)
+            paint.textSize = saved
+            return width
+        }
+
+        override fun onMeasure(
+            widthMeasureSpec: Int,
+            heightMeasureSpec: Int,
+        ) {
+            val totalWidth = MeasureSpec.getSize(widthMeasureSpec)
+            val contentWidth = (totalWidth - paddingLeft - paddingRight).coerceAtLeast(0)
+            col1W = (contentWidth * (TITLE_WEIGHT / TOTAL_WEIGHT)).toInt()
+            col2W = (contentWidth * (TYPE_WEIGHT / TOTAL_WEIGHT)).toInt()
+            col3W = (contentWidth * (STATUS_WEIGHT / TOTAL_WEIGHT)).toInt()
+            col4W = (contentWidth * (PROGRESS_WEIGHT / TOTAL_WEIGHT)).toInt()
+            col5W = (contentWidth - col1W - col2W - col3W - col4W).coerceAtLeast(0)
+
+            val unspec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            poster.measure(
+                MeasureSpec.makeMeasureSpec(posterWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(posterHeight, MeasureSpec.EXACTLY),
             )
-            addView(actionCell, LayoutParams(0, LayoutParams.WRAP_CONTENT, ACTION_WEIGHT))
+
+            val titleTextW = (col1W - posterWidth - posterGapPx - cellEndGapPx).coerceAtLeast(0)
+            fitTitleSize(titleTextW)
+            title.measure(MeasureSpec.makeMeasureSpec(titleTextW, MeasureSpec.EXACTLY), unspec)
+            var titleBlockH = title.measuredHeight
+            if (year.visibility != GONE) {
+                year.measure(MeasureSpec.makeMeasureSpec(titleTextW, MeasureSpec.EXACTLY), unspec)
+                titleBlockH += year.measuredHeight
+            }
+            val col1H = maxOf(posterHeight, titleBlockH)
+
+            type.measure(MeasureSpec.makeMeasureSpec(col2W, MeasureSpec.EXACTLY), unspec)
+
+            val statusTextW = (col3W - cellEndGapPx).coerceAtLeast(0)
+            status.measure(MeasureSpec.makeMeasureSpec(statusTextW, MeasureSpec.EXACTLY), unspec)
+            var col3H = status.measuredHeight
+            if (detail.visibility != GONE) {
+                detail.measure(MeasureSpec.makeMeasureSpec(statusTextW, MeasureSpec.EXACTLY), unspec)
+                col3H += detail.measuredHeight
+            }
+
+            progress.measure(MeasureSpec.makeMeasureSpec(col4W, MeasureSpec.AT_MOST), unspec)
+
+            val col5H =
+                if (pill.visibility != GONE) {
+                    pill.measure(
+                        MeasureSpec.makeMeasureSpec(col5W, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(pillHeightPx, MeasureSpec.EXACTLY),
+                    )
+                    pill.measuredHeight
+                } else {
+                    0
+                }
+
+            val contentH = maxOf(col1H, type.measuredHeight, col3H, progress.measuredHeight, col5H)
+            val totalH = maxOf(minRowHeightPx, contentH + paddingTop + paddingBottom)
+            setMeasuredDimension(totalWidth, totalH)
+        }
+
+        override fun onLayout(
+            changed: Boolean,
+            l: Int,
+            t: Int,
+            r: Int,
+            b: Int,
+        ) {
+            val centerY = paddingTop + (b - t - paddingTop - paddingBottom) / 2
+            val startX = paddingLeft
+
+            fun layoutCentered(
+                child: View,
+                left: Int,
+            ) {
+                val h = child.measuredHeight
+                val top = centerY - h / 2
+                child.layout(left, top, left + child.measuredWidth, top + h)
+            }
+
+            // Column 1: poster + stacked title/year
+            layoutCentered(poster, startX)
+            val titleX = startX + posterWidth + posterGapPx
+            val titleBlockH = title.measuredHeight + if (year.visibility != GONE) year.measuredHeight else 0
+            val titleTop = centerY - titleBlockH / 2
+            title.layout(titleX, titleTop, titleX + title.measuredWidth, titleTop + title.measuredHeight)
+            if (year.visibility != GONE) {
+                val yearTop = titleTop + title.measuredHeight
+                year.layout(titleX, yearTop, titleX + year.measuredWidth, yearTop + year.measuredHeight)
+            }
+
+            // Column 2: type
+            val col2X = startX + col1W
+            layoutCentered(type, col2X)
+
+            // Column 3: stacked status/detail
+            val col3X = col2X + col2W
+            val statusBlockH = status.measuredHeight + if (detail.visibility != GONE) detail.measuredHeight else 0
+            val statusTop = centerY - statusBlockH / 2
+            status.layout(col3X, statusTop, col3X + status.measuredWidth, statusTop + status.measuredHeight)
+            if (detail.visibility != GONE) {
+                val detailTop = statusTop + status.measuredHeight
+                detail.layout(col3X, detailTop, col3X + detail.measuredWidth, detailTop + detail.measuredHeight)
+            }
+
+            // Column 4: progress (left-aligned inside its column)
+            val col4X = col3X + col3W
+            layoutCentered(progress, col4X)
+
+            // Column 5: Watch now pill (right-aligned against the table's right edge)
+            if (pill.visibility != GONE) {
+                val col5End = col4X + col4W + col5W
+                layoutCentered(pill, col5End - pill.measuredWidth)
+            }
         }
 
         fun bind(
             entry: ActivityRow,
+            visual: RowVisualKey,
             scope: String?,
         ) {
             this.entry = entry
-            val row = entry.row
-            val accent = entry.section.color()
-            val isTv = row.request.type == "tv"
-            val typeColor = if (isTv) RequestActivityPalette.SERIES else RequestActivityPalette.MOVIE
+            val prev = boundVisual
+            if (prev == visual && boundScope == scope) return
+            boundVisual = visual
+            boundScope = scope
+
+            val accent = visual.section.color()
+            val typeColor = if (visual.isTv) RequestActivityPalette.SERIES else RequestActivityPalette.MOVIE
             background.accent = accent
-            title.text = row.title.uppercase()
-            val yearText =
-                listOfNotNull(
-                    row.item
-                        ?.releaseDate
-                        ?.year
-                        ?.toString(),
-                    "4K".takeIf { row.request.is4k == true },
-                ).joinToString(" · ")
-            year.text = yearText
-            year.visibility = if (yearText.isNotEmpty()) VISIBLE else GONE
-            type.text = if (isTv) "Series" else "Movie"
-            type.setTextColor(typeColor)
-            status.text = entry.status
-            status.setTextColor(if (entry.section == ActivitySection.ACTIVE) NeonColors.TEXT else accent)
-            detail.text = entry.detail
-            detail.visibility = if (entry.detail != null) VISIBLE else GONE
-            progress.bind(entry.progress, typeColor)
-            pill.visibility = if (entry.watchable) VISIBLE else GONE
-            pill.bind(filled = entry.section == ActivitySection.READY, focused = isFocused, accent = accent)
-            loadPoster(row, scope)
+            if (prev?.titleUpper != visual.titleUpper) {
+                title.text = visual.titleUpper
+            }
+            if (prev?.yearText != visual.yearText) {
+                year.text = visual.yearText
+                val yearVis = if (visual.yearText.isNotEmpty()) VISIBLE else GONE
+                if (year.visibility != yearVis) year.visibility = yearVis
+            }
+            if (prev == null || prev.isTv != visual.isTv) {
+                type.text = if (visual.isTv) "Series" else "Movie"
+                type.setTextColor(typeColor)
+            }
+            if (prev?.status != visual.status) {
+                status.text = visual.status
+            }
+            if (prev == null || prev.section != visual.section) {
+                status.setTextColor(if (visual.section == ActivitySection.ACTIVE) NeonColors.TEXT else accent)
+            }
+            if (prev?.detail != visual.detail) {
+                detail.text = visual.detail
+                val detailVis = if (visual.detail != null) VISIBLE else GONE
+                if (detail.visibility != detailVis) detail.visibility = detailVis
+            }
+            progress.bind(visual.progress, typeColor)
+            val pillVis = if (visual.watchable) VISIBLE else GONE
+            if (pill.visibility != pillVis) pill.visibility = pillVis
+            if (visual.watchable) {
+                pill.bind(filled = visual.section == ActivitySection.READY, focused = isFocused, accent = accent)
+            }
+            loadPoster(visual.posterUrl, scope)
         }
 
         private fun loadPoster(
-            row: RequestStatusItem,
+            url: String?,
             scope: String?,
         ) {
-            val url = row.item?.posterUrl
             val key = url?.let { requestPosterKey(scope, it, posterWidth, posterHeight) }
             if (key == posterKey) return
             posterKey = key
@@ -803,6 +997,8 @@ internal class RequestsQueueView(
             poster.dispose()
             poster.setImageDrawable(null)
             posterKey = null
+            boundVisual = null
+            boundScope = null
         }
 
         override fun onFocusChanged(
@@ -812,7 +1008,11 @@ internal class RequestsQueueView(
         ) {
             super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
             background.focused = gainFocus
-            entry?.let { pill.bind(filled = it.section == ActivitySection.READY, focused = gainFocus, accent = it.section.color()) }
+            entry?.let {
+                if (it.watchable) {
+                    pill.bind(filled = it.section == ActivitySection.READY, focused = gainFocus, accent = it.section.color())
+                }
+            }
         }
 
         override fun drawableStateChanged() {
@@ -832,16 +1032,19 @@ internal class RequestsQueueView(
         private val rect = RectF()
         var accent = NeonColors.VOLT
             set(value) {
+                if (field == value) return
                 field = value
                 invalidateSelf()
             }
         var focused = false
             set(value) {
+                if (field == value) return
                 field = value
                 invalidateSelf()
             }
         var pressed = false
             set(value) {
+                if (field == value) return
                 field = value
                 invalidateSelf()
             }
@@ -879,11 +1082,17 @@ internal class RequestsQueueView(
     ) : LinearLayout(context) {
         private val bar = BarView(context)
         private val text = TextView(context)
+        private val barWidthPx = context.dp(BAR_WIDTH_DP)
+        private val barGapPx = context.dp(8)
+        private var lastProgress: ActivityProgress? = null
+        private var lastTypeColor: Int = 0
+        private var lastStyleMode: Int = -1
+        private var lastStyleColor: Int = 0
 
         init {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(bar, LayoutParams(context.dp(BAR_WIDTH_DP), context.dp(BAR_HEIGHT_DP)))
+            addView(bar, LayoutParams(barWidthPx, context.dp(BAR_HEIGHT_DP)))
             addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
             text.maxLines = 1
             text.ellipsize = TextUtils.TruncateAt.END
@@ -893,42 +1102,69 @@ internal class RequestsQueueView(
             progress: ActivityProgress,
             typeColor: Int,
         ) {
+            if (progress == lastProgress && typeColor == lastTypeColor) return
+            lastProgress = progress
+            lastTypeColor = typeColor
             val textParams = text.layoutParams as LayoutParams
+            var layoutChanged = false
             when (progress) {
                 is ActivityProgress.Bar -> {
                     val fraction = progress.fraction.coerceIn(0f, 1f)
-                    bar.visibility = VISIBLE
+                    if (bar.visibility != VISIBLE) bar.visibility = VISIBLE
                     bar.set(fraction, typeColor)
-                    text.activityStyle(13f, typeColor, weight = 700)
-                    text.text = "${(fraction * 100).toInt()}%"
-                    text.gravity = Gravity.START
-                    textParams.width = LayoutParams.WRAP_CONTENT
-                    textParams.marginStart = context.dp(8)
+                    if (lastStyleMode != 1 || lastStyleColor != typeColor) {
+                        lastStyleMode = 1
+                        lastStyleColor = typeColor
+                        text.activityStyle(13f, typeColor, weight = 700)
+                        text.gravity = Gravity.START
+                        if (textParams.width != LayoutParams.WRAP_CONTENT || textParams.marginStart != barGapPx) {
+                            textParams.width = LayoutParams.WRAP_CONTENT
+                            textParams.marginStart = barGapPx
+                            layoutChanged = true
+                        }
+                    }
+                    val pct = "${(fraction * 100).toInt()}%"
+                    if (text.text != pct) text.text = pct
                 }
 
                 is ActivityProgress.Note -> {
-                    bar.visibility = GONE
-                    text.activityStyle(
-                        if (progress.emphasized) 12f else 11f,
-                        if (progress.emphasized) NeonColors.TEXT else RequestActivityPalette.MUTED,
-                        weight = if (progress.emphasized) 600 else 400,
-                    )
-                    text.text = progress.text
-                    text.gravity = Gravity.START
-                    textParams.width = LayoutParams.WRAP_CONTENT
-                    textParams.marginStart = 0
+                    if (bar.visibility != GONE) bar.visibility = GONE
+                    val mode = if (progress.emphasized) 2 else 3
+                    if (lastStyleMode != mode) {
+                        lastStyleMode = mode
+                        lastStyleColor = 0
+                        text.activityStyle(
+                            if (progress.emphasized) 12f else 11f,
+                            if (progress.emphasized) NeonColors.TEXT else RequestActivityPalette.MUTED,
+                            weight = if (progress.emphasized) 600 else 400,
+                        )
+                        text.gravity = Gravity.START
+                        if (textParams.width != LayoutParams.WRAP_CONTENT || textParams.marginStart != 0) {
+                            textParams.width = LayoutParams.WRAP_CONTENT
+                            textParams.marginStart = 0
+                            layoutChanged = true
+                        }
+                    }
+                    if (text.text != progress.text) text.text = progress.text
                 }
 
                 ActivityProgress.None -> {
-                    bar.visibility = GONE
-                    text.activityStyle(12f, RequestActivityPalette.MUTED)
-                    text.text = "—"
-                    text.gravity = Gravity.CENTER
-                    textParams.width = context.dp(BAR_WIDTH_DP)
-                    textParams.marginStart = 0
+                    if (bar.visibility != GONE) bar.visibility = GONE
+                    if (lastStyleMode != 0) {
+                        lastStyleMode = 0
+                        lastStyleColor = 0
+                        text.activityStyle(12f, RequestActivityPalette.MUTED)
+                        text.text = "—"
+                        text.gravity = Gravity.CENTER
+                        if (textParams.width != barWidthPx || textParams.marginStart != 0) {
+                            textParams.width = barWidthPx
+                            textParams.marginStart = 0
+                            layoutChanged = true
+                        }
+                    }
                 }
             }
-            text.layoutParams = textParams
+            if (layoutChanged) text.layoutParams = textParams
         }
     }
 
@@ -945,6 +1181,7 @@ internal class RequestsQueueView(
             fraction: Float,
             color: Int,
         ) {
+            if (this.fraction == fraction && this.color == color) return
             this.fraction = fraction
             this.color = color
             invalidate()
@@ -973,6 +1210,9 @@ internal class RequestsQueueView(
         private val icon = ImageView(context)
         private val label = TextView(context)
         private val shape = GradientDrawable().apply { cornerRadius = context.dpF(12f) }
+        private var boundFilled: Boolean? = null
+        private var boundFocused: Boolean? = null
+        private var boundAccent: Int = 0
 
         init {
             orientation = HORIZONTAL
@@ -995,6 +1235,10 @@ internal class RequestsQueueView(
             focused: Boolean,
             accent: Int,
         ) {
+            if (boundFilled == filled && boundFocused == focused && boundAccent == accent) return
+            boundFilled = filled
+            boundFocused = focused
+            boundAccent = accent
             val solid = filled || focused
             val content = if (solid) NeonColors.ON_ACCENT else NeonColors.TEXT
             shape.setColor(if (solid) NeonColors.TEXT else 0)
@@ -1019,9 +1263,17 @@ internal class RequestsQueueView(
         private val rule = View(context)
         private val ornament = ImageView(context)
         private var art = "trees"
+        private var lastSection: ActivitySection? = null
+        private var lastCount: Int = -1
+        private var lastFirst: Boolean? = null
+        private var lastChristmas: Boolean? = null
+        private val firstTopPad = context.dp(4)
+        private val otherTopPad = context.dp(5)
+        private val bottomPad = context.dp(10)
 
         private fun updateOrnament(active: Boolean) {
-            ornament.visibility = if (active) VISIBLE else GONE
+            val vis = if (active) VISIBLE else GONE
+            if (ornament.visibility != vis) ornament.visibility = vis
             ornament.setImageDrawable(if (active) Christmas.drawable(context, art) else null)
         }
 
@@ -1050,13 +1302,26 @@ internal class RequestsQueueView(
             count: Int,
             first: Boolean,
         ) {
+            val christmas = Christmas.active
+            if (section == lastSection && count == lastCount && first == lastFirst && christmas == lastChristmas) return
+            val sectionChanged = section != lastSection
+            val firstChanged = first != lastFirst
+            val christmasChanged = christmas != lastChristmas || sectionChanged
+            lastSection = section
+            lastCount = count
+            lastFirst = first
+            lastChristmas = christmas
+
             val color = section.color()
             dot.color = color
-            art = if (section == ActivitySection.READY) "presents" else "trees"
-            updateOrnament(Christmas.active)
-            text.activityStyle(13f, color, display = true, trackingEm = .1f)
-            text.text = "${section.title.uppercase()} [$count]"
-            setPadding(0, context.dp(if (first) 4 else 5), 0, context.dp(10))
+            if (sectionChanged) {
+                art = if (section == ActivitySection.READY) "presents" else "trees"
+                text.activityStyle(13f, color, display = true, trackingEm = .1f)
+            }
+            if (christmasChanged) updateOrnament(christmas)
+            val label = "${section.title.uppercase()} [$count]"
+            if (text.text != label) text.text = label
+            if (firstChanged) setPadding(0, if (first) firstTopPad else otherTopPad, 0, bottomPad)
         }
     }
 
@@ -1068,6 +1333,7 @@ internal class RequestsQueueView(
         private val size = context.dp(sizeDp)
         var color: Int = 0
             set(value) {
+                if (field == value) return
                 field = value
                 paint.color = value
                 invalidate()

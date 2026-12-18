@@ -150,6 +150,15 @@ abstract class SettingsPageFragment :
 
     /** The page had the focus when a level or overlay was opened or closed; the new top takes it */
     private var layerTakesFocus = false
+    private var sharedPreferenceContext: Context? = null
+
+    override fun preferenceThemeContext(activity: Context): Context =
+        sharedPreferenceContext ?: SettingsThemeContext.forActivity(activity).also { sharedPreferenceContext = it }
+
+    override fun onDetach() {
+        sharedPreferenceContext = null
+        super.onDetach()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Before the child fragments restore: their rows depend on it
@@ -257,7 +266,6 @@ abstract class SettingsPageFragment :
                         .add(R.id.lb_settings_column_start, SettingsListFragment.newInstance(rootScreenKey, 0, split))
                 if (split) transaction.add(R.id.lb_settings_column_end, SettingsListFragment.newInstance(rootScreenKey, 1, split))
                 transaction.commitNow()
-                if (savedInstanceState == null) animatePanelIn()
             }
             childFragmentManager.addOnBackStackChangedListener(layersChanged)
             view.observeGlobalFocusWhileAttached(focusChanged)
@@ -312,12 +320,7 @@ abstract class SettingsPageFragment :
             childFragmentManager
                 .beginTransaction()
                 .setReorderingAllowed(true)
-                .setCustomAnimations(
-                    android.R.animator.fade_in,
-                    android.R.animator.fade_out,
-                    android.R.animator.fade_in,
-                    android.R.animator.fade_out,
-                ).replace(R.id.lb_settings_column_start, SettingsListFragment.newInstance(key, 0, split))
+                .replace(R.id.lb_settings_column_start, SettingsListFragment.newInstance(key, 0, split))
         val end = childFragmentManager.findFragmentById(R.id.lb_settings_column_end)
         if (split) {
             transaction.replace(R.id.lb_settings_column_end, SettingsListFragment.newInstance(key, 1, split))
@@ -343,12 +346,7 @@ abstract class SettingsPageFragment :
         childFragmentManager
             .beginTransaction()
             .setReorderingAllowed(true)
-            .setCustomAnimations(
-                android.R.animator.fade_in,
-                android.R.animator.fade_out,
-                android.R.animator.fade_in,
-                android.R.animator.fade_out,
-            ).replace(R.id.lb_settings_panel, fragment)
+            .replace(R.id.lb_settings_panel, fragment)
             .addToBackStack(null)
             .commit()
     }
@@ -373,12 +371,7 @@ abstract class SettingsPageFragment :
         childFragmentManager
             .beginTransaction()
             .setReorderingAllowed(true)
-            .setCustomAnimations(
-                android.R.animator.fade_in,
-                android.R.animator.fade_out,
-                android.R.animator.fade_in,
-                android.R.animator.fade_out,
-            ).add(R.id.lb_settings_overlay, fragment)
+            .add(R.id.lb_settings_overlay, fragment)
             .addToBackStack(null)
             .commit()
     }

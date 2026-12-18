@@ -281,8 +281,8 @@ class KidHomeViewModelTest {
             suggestionService = mockk(),
             displayPreferencesService = mockk(),
             streamingOrderService = mockk(),
-            streamingServices = mockk(),
-            justWatchRowService = mockk(),
+            streamingServices = mockk(relaxed = true),
+            justWatchRowService = mockk(relaxed = true),
             kidHomeCache = cache,
         )
     }
@@ -341,6 +341,11 @@ class KidHomeViewModelTest {
             savedHome = snapshots,
             recentlyAddedShows = RecentlyAddedShows(mockk(relaxed = true)),
             searchIndex = { searchIndex },
+            imageUrlService = mockk(relaxed = true),
+            libraryDisplayInfoCache = mockk(relaxed = true),
+            rememberedTabService = mockk(relaxed = true),
+            savedLibraryRows = { mockk(relaxed = true) },
+            savedCollections = { mockk(relaxed = true) },
         )
     }
 
@@ -470,13 +475,19 @@ class KidHomeViewModelTest {
             val vm = viewModel()
             vm.init()
             advanceUntilIdle()
-            val before = vm.state.value.homeRows.filterIsInstance<HomeRowLoadingState.Success>().filter { it.items.isNotEmpty() }
+            val before =
+                vm.state.value.homeRows
+                    .filterIsInstance<HomeRowLoadingState.Success>()
+                    .filter { it.items.isNotEmpty() }
             assertTrue(before.isNotEmpty())
             rowFailure = dnsError
             libraryFailure = dnsError
             vm.init(reload = true)
             advanceUntilIdle()
-            assertTrue(vm.state.value.homeRows.containsAll(before))
+            assertTrue(
+                vm.state.value.homeRows
+                    .containsAll(before),
+            )
             assertEquals(LoadingState.Success, vm.state.value.loadingState)
             assertTrue(vm.state.value.refreshState is LoadingState.Error)
             libraryFailure = null
@@ -486,6 +497,26 @@ class KidHomeViewModelTest {
             advanceUntilIdle()
             assertTrue(vm.state.value.loadingState is LoadingState.Error)
             assertEquals(vm.state.value.homeRows.size, fetched.size)
+            vm.close()
+        }
+
+    @Test
+    fun `a fresh unchanged adult Home on Back returns immediately without starting a refresh`() =
+        runTest(dispatcher) {
+            assumeTrue(PerfFeatures.home && BuildConfig.FLAVOR == "weaselfin")
+            withContent.add(HomeRowConfig.GetItems::class)
+            listener()
+            signIn(user("Avery", PolicyState.ADULT))
+            val vm = viewModel()
+            vm.init()
+            advanceUntilIdle()
+            val prior = fetched.toList()
+            assertTrue(prior.isNotEmpty())
+            val prefs = homePreferences().appPreferences.homePagePreferences
+            vm.onReturn(prefs, System.nanoTime())
+            advanceTimeBy(5_000)
+            advanceUntilIdle()
+            assertEquals(prior, fetched)
             vm.close()
         }
 

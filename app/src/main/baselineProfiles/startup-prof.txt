@@ -1,0 +1,70 @@
+# WeaselPlex Android TV Startup Profile (R8 primary DEX layout optimization)
+# Pure class rules ensure all hot cold-start classes land in classes.dex.
+
+# App startup & shell
+Lcom/github/damontecres/wholphin/WholphinApplication;
+Lcom/github/damontecres/wholphin/MainActivity;
+Lcom/github/damontecres/wholphin/MainActivityViewModel;
+Lcom/github/damontecres/wholphin/leanback/shell/AppShell;
+Lcom/github/damontecres/wholphin/leanback/shell/NavHost;
+Lcom/github/damontecres/wholphin/leanback/shell/SideMenuView;
+Lcom/github/damontecres/wholphin/leanback/shell/BackdropView;
+Lcom/github/damontecres/wholphin/leanback/shell/ChristmasOverlay;
+
+# Auth, session, kid gate & local stores
+Lcom/github/damontecres/wholphin/data/ServerRepository;
+Lcom/github/damontecres/wholphin/data/AppDatabase;
+Lcom/github/damontecres/wholphin/data/JellyfinServerDao;
+Lcom/github/damontecres/wholphin/kids/KidSessionGateImpl;
+Lcom/github/damontecres/wholphin/kids/KidProtectionStore;
+Lcom/github/damontecres/wholphin/kids/KidContentGuard;
+Lcom/github/damontecres/wholphin/kids/ProfileChooserLock;
+Lcom/github/damontecres/wholphin/services/UserSwitchListener;
+Lcom/github/damontecres/wholphin/services/UserPreferencesService;
+Lcom/github/damontecres/wholphin/services/SavedHome;
+Lcom/github/damontecres/wholphin/services/HomeSettingsService;
+Lcom/github/damontecres/wholphin/services/LatestNextUpService;
+Lcom/github/damontecres/wholphin/services/DatePlayedService;
+Lcom/github/damontecres/wholphin/services/ImageUrlService;
+Lcom/github/damontecres/wholphin/services/NavDrawerService;
+Lcom/github/damontecres/wholphin/services/StreamingQuickListService;
+Lcom/github/damontecres/wholphin/services/SeerrServerRepository;
+Lcom/github/damontecres/wholphin/services/PerfTrace;
+Lcom/github/damontecres/wholphin/services/NavTiming;
+
+# Home & cards
+Lcom/github/damontecres/wholphin/leanback/home/HomeFragment;
+Lcom/github/damontecres/wholphin/ui/main/HomeViewModel;
+Lcom/github/damontecres/wholphin/leanback/home/HomeRowsView;
+Lcom/github/damontecres/wholphin/leanback/home/HomeHeaderView;
+Lcom/github/damontecres/wholphin/leanback/widget/card/BannerCardView;
+Lcom/github/damontecres/wholphin/leanback/widget/card/GridCardView;
+Lcom/github/damontecres/wholphin/leanback/widget/card/CardFrameView;
+Lcom/github/damontecres/wholphin/leanback/widget/card/CardImageView;
+Lcom/github/damontecres/wholphin/leanback/widget/card/CardImages;
+Lcom/github/damontecres/wholphin/leanback/widget/text/TitleOrLogoView;
+Lcom/github/damontecres/wholphin/leanback/theme/AppTheme;
+Lcom/github/damontecres/wholphin/ui/CoilConfig;
+
+# Primary screens
+Lcom/github/damontecres/wholphin/ui/components/CollectionFolderViewModel;
+Lcom/github/damontecres/wholphin/ui/search/SearchViewModel;
+Lcom/github/damontecres/wholphin/leanback/search/SearchFragment;
+Lcom/github/damontecres/wholphin/leanback/search/RequestsQueueView;
+Lcom/github/damontecres/wholphin/leanback/detail/MovieDetailsFragment;
+Lcom/github/damontecres/wholphin/leanback/detail/SeriesDetailsFragment;
+
+# Core networking, image loading & storage libraries
+Lokhttp3/OkHttpClient;
+Lokhttp3/internal/connection/RealCall;
+Lokhttp3/ConnectionPool;
+Lokhttp3/Dispatcher;
+Lokhttp3/internal/http2/Http2Connection;
+Lcoil3/RealImageLoader;
+Lcoil3/SingletonImageLoader;
+Lcoil3/memory/RealMemoryCache;
+Lcoil3/disk/RealDiskCache;
+Lcoil3/disk/DiskLruCache;
+Landroidx/room/RoomDatabase;
+Landroidx/datastore/core/DataStoreImpl;
+Lorg/jellyfin/sdk/api/okhttp/OkHttpClient;

@@ -57,7 +57,9 @@ class SeerrSignInCooldown
             if (failure != null) {
                 val key = if (SeerrReconnectPolicy.isThrottled(failure)) service else profile
                 editor.putLong(key, SeerrReconnectPolicy.retryAt(failure, System.currentTimeMillis()))
+                editor.persist()
+            } else {
+                editor.apply()
             }
-            editor.persist()
         }
     }

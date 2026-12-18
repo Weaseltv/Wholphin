@@ -62,16 +62,56 @@ class StreamDetailsView(
     context: Context,
     private val fontSizeSp: Float = 12f,
 ) : LinearLayout(context) {
+    private var hasBound = false
+    private var showingPendingSpacer = false
+    private var lastSource: MediaSourceInfo? = null
+    private var lastVideo: MediaStream? = null
+    private var lastAudio: MediaStream? = null
+    private var lastSubtitle: MediaStream? = null
+    private var lastVersions: Int = -1
+
     init {
         orientation = HORIZONTAL
         showDividers = SHOW_DIVIDER_MIDDLE
         dividerDrawable = SpaceDrawable(context.dp(4))
     }
 
+    /**
+     * When [pending] is true and [chosenStreams] is still null (unverified preview before stream choices arrive),
+     * keeps an invisible chip-height spacer so the buttons never jump and a bogus "None" chip never flashes.
+     */
     fun bind(
         chosenStreams: ChosenStreams?,
         numberOfVersions: Int,
-    ) = bind(chosenStreams?.source, chosenStreams?.videoStream, chosenStreams?.audioStream, chosenStreams?.subtitleStream, numberOfVersions)
+        pending: Boolean = false,
+    ) {
+        if (pending && chosenStreams == null) {
+            showPendingSpacer()
+            return
+        }
+        if (visibility == View.INVISIBLE) visibility = View.VISIBLE
+        bind(chosenStreams?.source, chosenStreams?.videoStream, chosenStreams?.audioStream, chosenStreams?.subtitleStream, numberOfVersions)
+    }
+
+    private fun showPendingSpacer() {
+        if (!showingPendingSpacer) {
+            showingPendingSpacer = true
+            hasBound = false
+            lastSource = null
+            lastVideo = null
+            lastAudio = null
+            lastSubtitle = null
+            lastVersions = -1
+            removeAllViews()
+            // Exact height of a single chip (4dp top + 4dp bottom padding + chipText line height)
+            val spacer =
+                chipText(" ").apply {
+                    setPadding(context.dp(6), context.dp(4), context.dp(6), context.dp(4))
+                }
+            addView(spacer, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        if (visibility != View.GONE) visibility = View.INVISIBLE
+    }
 
     fun bind(
         source: MediaSourceInfo?,
@@ -80,6 +120,21 @@ class StreamDetailsView(
         subtitleStream: MediaStream?,
         numberOfVersions: Int = 0,
     ) {
+        if (!showingPendingSpacer && hasBound &&
+            lastSource == source && lastVideo == videoStream && lastAudio == audioStream &&
+            lastSubtitle == subtitleStream && lastVersions == numberOfVersions
+        ) {
+            if (visibility == View.INVISIBLE) visibility = View.VISIBLE
+            return
+        }
+        showingPendingSpacer = false
+        hasBound = true
+        lastSource = source
+        lastVideo = videoStream
+        lastAudio = audioStream
+        lastSubtitle = subtitleStream
+        lastVersions = numberOfVersions
+        if (visibility == View.INVISIBLE) visibility = View.VISIBLE
         removeAllViews()
         val resources = context.resources
         val video =

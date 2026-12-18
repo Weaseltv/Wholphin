@@ -71,6 +71,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private var showingOpeningRow = false
     private var moved = false
     private var changesJob: Job? = null
+    private var shownItems: List<BaseItem?>? = null
 
     /** The page's accent: the row's (`ProvideNeonSectionAccent(homeRowAccent(...))`) */
     private var style: PageStyle = PageStyle()
@@ -130,6 +131,9 @@ class HomeRowGridFragment : DestinationFragment() {
     override fun onDestroyView() {
         grid = null
         contentKind = 0
+        shownItems = null
+        changesJob?.cancel()
+        changesJob = null
         super.onDestroyView()
     }
 
@@ -150,7 +154,7 @@ class HomeRowGridFragment : DestinationFragment() {
             }
 
             is HomeRowLoadingState.Loading, is HomeRowLoadingState.Pending -> {
-                show(KIND_LOADING) { LoadingPageView(requireContext()) }
+                show(KIND_LOADING) { LoadingPageView(requireContext(), focusEnabled = false) }
             }
 
             is HomeRowLoadingState.Success -> {
@@ -170,7 +174,9 @@ class HomeRowGridFragment : DestinationFragment() {
         if (contentKind == kind) return
         contentKind = kind
         grid = null
+        shownItems = null
         changesJob?.cancel()
+        changesJob = null
         content.removeAllViews()
         val v = create()
         content.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -194,6 +200,18 @@ class HomeRowGridFragment : DestinationFragment() {
                 imageType = options.imageType.imageType,
                 showTitle = true,
             )
+        }
+    }
+
+    private val genrePresenter by lazy {
+        cardPresenter<Genre, GenreCardView>(::GenreCardView) { card, genre, _, width ->
+            card.bind(genre?.id, genre?.name, genre?.imageUrl, style, widthPx = width)
+        }
+    }
+
+    private val studioPresenter by lazy {
+        cardPresenter<Studio, StudioCardView>(::StudioCardView) { card, studio, _, width ->
+            card.bind(studio?.id, studio?.name, studio?.imageUrl, style, widthPx = width)
         }
     }
 
@@ -250,7 +268,7 @@ class HomeRowGridFragment : DestinationFragment() {
                         if (showingOpeningRow && index != dest.initialPosition - 1) moved = true
                         viewModel.onPosition(index)
                     },
-                    onClick = { index, item -> viewModel.navigateTo(item.destination(index)) },
+                    onClick = { index, item -> viewModel.navigateTo(viewModel.stampDestination(item.destination(index))) },
                     onLongClick = { index, item -> contextMenu.showContextMenu(index, item, g) },
                 ),
             config =
@@ -262,9 +280,13 @@ class HomeRowGridFragment : DestinationFragment() {
                 ),
             pageStyle = style,
         )
-        (state.items as? RequestPager<*>)?.let { pager ->
+        if (shownItems !== state.items) {
+            shownItems = state.items
             changesJob?.cancel()
-            changesJob = g.observeChanges(viewLifecycleOwner, pager.changes)
+            changesJob =
+                (state.items as? RequestPager<*>)?.let { pager ->
+                    g.observeChanges(viewLifecycleOwner, pager.changes)
+                }
         }
         // Once, when the titles first show: later updates (Recently Added TV Shows' counts coming in) mustn't pull
         // focus back from the side menu
@@ -286,10 +308,7 @@ class HomeRowGridFragment : DestinationFragment() {
                     val item = (st.item as? DataLoadingState.Success)?.data ?: return@show
                     tiles.grid.setCards(
                         items = st.genres,
-                        presenter =
-                            cardPresenter<Genre, GenreCardView>(::GenreCardView) { card, genre, _, width ->
-                                card.bind(genre?.id, genre?.name, genre?.imageUrl, style, widthPx = width)
-                            },
+                        presenter = genrePresenter,
                         callbacks =
                             CardGridCallbacks(
                                 onClick = { _, genre ->
@@ -337,10 +356,7 @@ class HomeRowGridFragment : DestinationFragment() {
                     val item = (st.item as? DataLoadingState.Success)?.data ?: return@show
                     tiles.grid.setCards(
                         items = st.studios,
-                        presenter =
-                            cardPresenter<Studio, StudioCardView>(::StudioCardView) { card, studio, _, width ->
-                                card.bind(studio?.id, studio?.name, studio?.imageUrl, style, widthPx = width)
-                            },
+                        presenter = studioPresenter,
                         callbacks =
                             CardGridCallbacks(
                                 onClick = { _, studio ->
@@ -396,7 +412,7 @@ class HomeRowGridFragment : DestinationFragment() {
         ) {
             when (loading) {
                 DataLoadingState.Pending, DataLoadingState.Loading -> {
-                    swap(1) { LoadingPageView(context) }
+                    swap(1) { LoadingPageView(context, focusEnabled = false) }
                 }
 
                 is DataLoadingState.Error -> {

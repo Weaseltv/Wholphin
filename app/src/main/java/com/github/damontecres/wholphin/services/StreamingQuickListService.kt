@@ -1,8 +1,10 @@
 package com.github.damontecres.wholphin.services
 
+import android.app.ActivityManager
 import android.content.Context
 import android.system.Os
 import androidx.annotation.VisibleForTesting
+import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
@@ -54,6 +56,7 @@ import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.UserItemDataDto
+import org.jellyfin.sdk.model.api.UserPolicy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import timber.log.Timber
 import java.io.File
@@ -64,6 +67,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -96,9 +100,20 @@ class StreamingQuickListService
         private val justWatchService: JustWatchService,
         private val justWatchRowService: JustWatchRowService,
         private val kidContentGuard: KidContentGuard,
+        private val serverRepository: ServerRepository,
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val json = Json { ignoreUnknownKeys = true }
+
+        internal var nanoTime: () -> Long = System::nanoTime
+
+        private val memorySnapshotLimit: Int by lazy {
+            val lowRam =
+                runCatching {
+                    context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+                }.getOrDefault(false)
+            if (lowRam) LOW_RAM_MEMORY_SNAPSHOTS else MEMORY_SNAPSHOTS
+        }
 
         @Serializable
         private data class SavedSnapshot(
@@ -131,7 +146,7 @@ class StreamingQuickListService
             val byId: Map<UUID, BaseItem> by lazy { items.associateBy { it.id } }
 
             // Partition once, before the per-user watched overlay and the current visibility check.
-            private val byType by lazy { items.groupBy { it.type } }
+            val byType: Map<BaseItemKind, List<BaseItem>> by lazy { items.groupBy { it.type } }
 
             fun selected(types: List<BaseItemKind>?): List<BaseItem> =
                 when {
@@ -202,7 +217,17 @@ class StreamingQuickListService
             val memberTotal: Int? = null,
             /** A nonblocking freshness check for this exact, complete adult selection. */
             val reusable: (() -> Boolean)? = null,
+            /** Pre-partitioned members by type when [items] is the full unfiltered snapshot (same item references). */
+            val byType: Map<BaseItemKind, List<BaseItem>>? = null,
         )
+
+        /** Handle returned by [opening], optionally exposing a preflighted streaming header. */
+        class Opening internal constructor(
+            val header: Deferred<BaseItem?>?,
+            private val onClose: () -> Unit,
+        ) : AutoCloseable {
+            override fun close() = onClose()
+        }
 
         /** Shared by the speculative count, the claimed load and any replacement fetch. */
         private class Request(
@@ -266,7 +291,7 @@ class StreamingQuickListService
         }
 
         /** The few snapshots in use, least recently used first. */
-        private val inMemory = LinkedHashMap<Key, Load>(MEMORY_SNAPSHOTS, .75f, true)
+        private val inMemory = LinkedHashMap<Key, Load>(MEMORY_SNAPSHOTS + 1, .75f, true)
 
         /** Called under [lock]. Invalidate the previous buttons before publishing a new load. */
         private fun replaceLoad(
@@ -288,18 +313,83 @@ class StreamingQuickListService
             val available: Deferred<Boolean>,
             val count: Deferred<CheckedCount?>,
             val saved: Deferred<DiskRead?>,
+            val header: Deferred<BaseItem?>? = null,
+            val onCancelPrevalidation: (() -> Unit)? = null,
         ) {
             var owners = 1
 
-            fun cancel() {
+            /** Cancel membership jobs once claimed/completed; leaves [header] alive for the page. */
+            fun cancelMembership() {
                 available.cancel()
                 saved.cancel()
                 count.cancel()
             }
+
+            /** Cancel everything (unclaimed open closed, superseded open, or stale epoch). */
+            fun cancelAll() {
+                cancelMembership()
+                header?.cancel()
+                onCancelPrevalidation?.invoke()
+            }
         }
+
+        private data class PrevalidationSession(
+            val serverId: UUID,
+            val userId: UUID,
+            val rowId: Int,
+            val epoch: Long,
+            val policy: UserPolicy,
+            val freshnessMark: Long,
+        )
+
+        private data class CompletedPrevalidation(
+            val collectionId: UUID,
+            val session: PrevalidationSession,
+            val startedAtNanos: Long,
+            val hasSnapshot: Boolean,
+            val count: CheckedCount?,
+            val header: BaseItem,
+        )
+
+        private class PrevalidationEntry(
+            val collectionId: UUID,
+            val session: PrevalidationSession,
+            val startedAtNanos: Long,
+            val available: Deferred<Boolean>,
+            val count: Deferred<CheckedCount?>,
+            val header: Deferred<BaseItem?>,
+            val countSent: AtomicBoolean,
+            val epochWatcher: Job,
+        ) {
+            @Volatile
+            var claimed = false
+
+            @Volatile
+            var settleJob: Job? = null
+
+            fun cancelIfUnclaimed() {
+                epochWatcher.cancel()
+                if (!claimed) {
+                    settleJob?.cancel()
+                    available.cancel()
+                    count.cancel()
+                    header.cancel()
+                }
+            }
+        }
+
+        private class ValidPrevalidation(
+            val completed: CompletedPrevalidation? = null,
+            val entry: PrevalidationEntry? = null,
+        )
 
         /** Pages opened whose snapshot hasn't been checked yet, by member and collection; guarded by itself */
         private val openChecks = HashMap<Pair<UUID, UUID>, OpenCheck>()
+
+        /** Settled-tile adult pre-validation state; guarded by [openChecks]. */
+        private var activePrevalidation: PrevalidationEntry? = null
+        private val prevalidatedCache = LinkedHashMap<UUID, CompletedPrevalidation>(MAX_PREVALIDATED_CACHE + 1, .75f, true)
+        private val prevalidationCooldown = HashMap<UUID, Pair<PrevalidationSession, Long>>()
 
         // This slot never enters inMemory. Only opening() can take it, under openChecks.
         private class DiskRead(
@@ -391,7 +481,7 @@ class StreamingQuickListService
                     // A timer mustn't retain a superseded list while other tiles gain focus.
                     val generation = ++focusGeneration
                     scope.launch {
-                        withTimeoutOrNull(8.seconds) { repository.sessionEpoch.first { it != owner.epoch } }
+                        withTimeoutOrNull(FOCUSED_TTL) { repository.sessionEpoch.first { it != owner.epoch } }
                         synchronized(openChecks) {
                             if (focusGeneration == generation) {
                                 focused?.read?.cancel()
@@ -406,18 +496,420 @@ class StreamingQuickListService
             }
         }
 
+        /**
+         * Strictly adult-only session descriptor for settled-tile pre-validation and header preflight.
+         * Returns null for kids, unknown/unverified profiles, disabled policies, epoch mismatches, or
+         * when [PerfTrace.controlServiceCache] is active.
+         */
+        private fun currentAdultPrevalidationSession(): PrevalidationSession? {
+            if (!PerfFeatures.streaming || PerfTrace.controlServiceCache) return null
+            val user = serverRepository.currentUser ?: return null
+            if (user.rowId <= 0 ||
+                user.policyState != PolicyState.ADULT ||
+                user.maxParentalRating != null ||
+                user.accessToken.isNullOrBlank()
+            ) {
+                return null
+            }
+            val dto = serverRepository.currentUserDto ?: return null
+            val policy = dto.policy ?: return null
+            if (dto.id != user.id ||
+                policy.isDisabled ||
+                policy.maxParentalRating != null ||
+                (!policy.enableAllFolders && policy.enabledFolders.isNullOrEmpty())
+            ) {
+                return null
+            }
+            val epoch = kidContentGuard.epoch()
+            if (serverRepository.sessionEpoch.value != epoch) return null
+            return PrevalidationSession(
+                serverId = user.serverId,
+                userId = user.id,
+                rowId = user.rowId,
+                epoch = epoch,
+                policy = policy,
+                freshnessMark = HomeFreshness.mark(),
+            )
+        }
+
+        /** Whether [opening] may preflight `streamingHeader` for [userId] in [epoch] (strictly adult-only). */
+        private fun canPreflightHeader(
+            userId: UUID,
+            epoch: Long,
+        ): Boolean {
+            if (!PerfFeatures.streaming) return false
+            val user = serverRepository.currentUser ?: return false
+            if (user.id != userId ||
+                user.rowId <= 0 ||
+                user.policyState != PolicyState.ADULT ||
+                user.maxParentalRating != null ||
+                user.accessToken.isNullOrBlank()
+            ) {
+                return false
+            }
+            val dto = serverRepository.currentUserDto ?: return false
+            val policy = dto.policy ?: return false
+            if (dto.id != userId || !SavedHome.permitsSnapshot(policy)) return false
+            return serverRepository.sessionEpoch.value == epoch && kidContentGuard.epoch() == epoch
+        }
+
+        /**
+         * Settled-tile pre-validation on Home: strictly adult-only, per-tile cooldown, cancelled
+         * immediately on focus change, profile switch, session epoch change, or [cancelPrevalidation].
+         * Pre-fires `memberCount` (only when a snapshot exists) and `streamingHeader` in parallel and
+         * caches the freshly validated result for [PREVALIDATE_TTL] so clicking OK either joins the
+         * exact in-flight calls or consumes the fresh result while still enforcing every count, swap,
+         * policy and profile check before first title publication.
+         */
+        fun prevalidateFocused(collectionId: UUID) {
+            val session = currentAdultPrevalidationSession() ?: return
+            val now = nanoTime()
+            synchronized(openChecks) {
+                purgeStalePrevalidationsLocked(session, now)
+                if (foregroundLoads.value != 0 || openChecks.isNotEmpty()) return
+                activePrevalidation?.let { current ->
+                    if (current.collectionId == collectionId &&
+                        current.session == session &&
+                        now - current.startedAtNanos in 0 until PREVALIDATE_TTL_NANOS &&
+                        !current.count.isCancelled &&
+                        !current.header.isCancelled
+                    ) {
+                        return
+                    }
+                }
+                prevalidatedCache[collectionId]?.let { cached ->
+                    if (cached.session == session && now - cached.startedAtNanos in 0 until PREVALIDATE_TTL_NANOS) {
+                        return
+                    }
+                    prevalidatedCache.remove(collectionId)
+                }
+                prevalidationCooldown[collectionId]?.let { (cdSession, lastAt) ->
+                    if (cdSession.userId == session.userId &&
+                        cdSession.epoch == session.epoch &&
+                        now - lastAt in 0 until PREVALIDATE_COOLDOWN_NANOS
+                    ) {
+                        return
+                    }
+                }
+                activePrevalidation?.cancelIfUnclaimed()
+                activePrevalidation = null
+                prevalidationCooldown[collectionId] = session to now
+
+                val avail = CompletableDeferred<Boolean>()
+                val countSent = AtomicBoolean(false)
+                val countDeferred =
+                    scope.async {
+                        try {
+                            if (BuildConfig.KID_PROFILES_ENABLED && kidContentGuard.currentPolicy() != null) {
+                                avail.complete(false)
+                                return@async null
+                            }
+                            val guardSession = kidContentGuard.sessionOf(api)
+                            if (guardSession != null &&
+                                (guardSession.userId != session.userId || guardSession.epoch != session.epoch || guardSession.rules != null)
+                            ) {
+                                avail.complete(false)
+                                return@async null
+                            }
+                            if (currentAdultPrevalidationSession() != session) {
+                                avail.complete(false)
+                                return@async null
+                            }
+                            val hasSnapshot = hasSnapshotFor(session.userId, collectionId, session.epoch)
+                            avail.complete(hasSnapshot)
+                            if (!hasSnapshot || currentAdultPrevalidationSession() != session) return@async null
+                            countSent.set(true)
+                            try {
+                                memberCount(session.userId, collectionId)
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                classifyCountError(ex, trace = null)
+                            }
+                        } finally {
+                            if (!avail.isCompleted) avail.complete(false)
+                        }
+                    }
+                val headerDeferred =
+                    scope.async {
+                        if (BuildConfig.KID_PROFILES_ENABLED && kidContentGuard.currentPolicy() != null) return@async null
+                        val guardSession = kidContentGuard.sessionOf(api)
+                        if (guardSession != null &&
+                            (guardSession.userId != session.userId || guardSession.epoch != session.epoch || guardSession.rules != null)
+                        ) {
+                            return@async null
+                        }
+                        if (currentAdultPrevalidationSession() != session) return@async null
+                        fetchStreamingHeader(session.userId, collectionId, session.epoch, trace = null)
+                    }
+                lateinit var entry: PrevalidationEntry
+                val epochWatcher =
+                    scope.launch {
+                        withTimeoutOrNull(PREVALIDATE_TTL) {
+                            serverRepository.sessionEpoch.first { it != session.epoch }
+                        }
+                        if (serverRepository.sessionEpoch.value != session.epoch || kidContentGuard.epoch() != session.epoch) {
+                            clearPrevalidations()
+                        } else {
+                            synchronized(openChecks) {
+                                if (activePrevalidation === entry) {
+                                    entry.cancelIfUnclaimed()
+                                    activePrevalidation = null
+                                }
+                                prevalidatedCache[collectionId]?.takeIf { it.startedAtNanos == now }?.let {
+                                    prevalidatedCache.remove(collectionId)
+                                }
+                            }
+                        }
+                    }
+                entry =
+                    PrevalidationEntry(
+                        collectionId = collectionId,
+                        session = session,
+                        startedAtNanos = now,
+                        available = avail,
+                        count = countDeferred,
+                        header = headerDeferred,
+                        countSent = countSent,
+                        epochWatcher = epochWatcher,
+                    )
+                activePrevalidation = entry
+                entry.settleJob =
+                    scope.launch {
+                        val outcome =
+                            runCatching {
+                                val hasSnap = avail.await()
+                                val checked = countDeferred.await()
+                                val hdr = headerDeferred.await()
+                                Triple(hasSnap, checked, hdr)
+                            }.getOrNull()
+                        synchronized(openChecks) {
+                            if (activePrevalidation === entry) activePrevalidation = null
+                            if (outcome != null) {
+                                val (hasSnap, checked, hdr) = outcome
+                                val stillFresh =
+                                    hdr != null &&
+                                        (!hasSnap || checked?.total != null) &&
+                                        currentAdultPrevalidationSession() == session &&
+                                        nanoTime() - now in 0 until PREVALIDATE_TTL_NANOS
+                                if (stillFresh) {
+                                    prevalidatedCache[collectionId] =
+                                        CompletedPrevalidation(
+                                            collectionId = collectionId,
+                                            session = session,
+                                            startedAtNanos = now,
+                                            hasSnapshot = hasSnap,
+                                            count = checked,
+                                            header = hdr,
+                                        )
+                                    while (prevalidatedCache.size > MAX_PREVALIDATED_CACHE) {
+                                        val eldest =
+                                            prevalidatedCache.entries
+                                                .iterator()
+                                                .next()
+                                                .key
+                                        prevalidatedCache.remove(eldest)
+                                    }
+                                }
+                            } else {
+                                entry.epochWatcher.cancel()
+                            }
+                        }
+                    }
+            }
+        }
+
+        /** Cancel any in-flight unclaimed pre-validation (called on focus change or leaving Home). */
+        fun cancelPrevalidation() {
+            synchronized(openChecks) {
+                activePrevalidation?.cancelIfUnclaimed()
+                activePrevalidation = null
+            }
+        }
+
+        @VisibleForTesting
+        internal suspend fun awaitPrevalidation() {
+            val entry = synchronized(openChecks) { activePrevalidation } ?: return
+            runCatching { entry.settleJob?.join() }
+            runCatching { entry.available.join() }
+            runCatching { entry.count.join() }
+            runCatching { entry.header.join() }
+        }
+
+        private fun clearPrevalidations() {
+            synchronized(openChecks) {
+                activePrevalidation?.cancelIfUnclaimed()
+                activePrevalidation = null
+                prevalidatedCache.clear()
+                prevalidationCooldown.clear()
+            }
+        }
+
+        private fun purgeStalePrevalidationsLocked(
+            session: PrevalidationSession,
+            now: Long,
+        ) {
+            activePrevalidation?.let { current ->
+                if (current.session != session || now - current.startedAtNanos !in 0 until PREVALIDATE_TTL_NANOS) {
+                    current.cancelIfUnclaimed()
+                    activePrevalidation = null
+                }
+            }
+            val cacheIt = prevalidatedCache.entries.iterator()
+            while (cacheIt.hasNext()) {
+                val item = cacheIt.next().value
+                if (item.session != session || now - item.startedAtNanos !in 0 until PREVALIDATE_TTL_NANOS) {
+                    cacheIt.remove()
+                }
+            }
+            val cdIt = prevalidationCooldown.entries.iterator()
+            while (cdIt.hasNext()) {
+                val (cdSession, at) = cdIt.next().value
+                if (cdSession.userId != session.userId ||
+                    cdSession.epoch != session.epoch ||
+                    now - at !in 0 until PREVALIDATE_COOLDOWN_NANOS
+                ) {
+                    cdIt.remove()
+                }
+            }
+        }
+
+        private fun takeValidPrevalidationLocked(
+            collectionId: UUID,
+            session: PrevalidationSession,
+        ): ValidPrevalidation? {
+            val now = nanoTime()
+            purgeStalePrevalidationsLocked(session, now)
+            prevalidatedCache[collectionId]?.let { cached ->
+                if (cached.session == session && now - cached.startedAtNanos in 0 until PREVALIDATE_TTL_NANOS) {
+                    return ValidPrevalidation(completed = cached)
+                }
+            }
+            val active = activePrevalidation ?: return null
+            if (active.collectionId == collectionId &&
+                active.session == session &&
+                now - active.startedAtNanos in 0 until PREVALIDATE_TTL_NANOS &&
+                !active.count.isCancelled &&
+                !active.header.isCancelled
+            ) {
+                val countFailed = active.count.isCompleted && active.count.getCompletionExceptionOrNull() != null
+                val headerFailed = active.header.isCompleted && active.header.getCompletionExceptionOrNull() != null
+                if (!countFailed && !headerFailed) {
+                    return ValidPrevalidation(entry = active)
+                }
+            }
+            return null
+        }
+
+        private suspend fun hasSnapshotFor(
+            userId: UUID,
+            collectionId: UUID,
+            epoch: Long,
+        ): Boolean {
+            if (kidContentGuard.epoch() != epoch) return false
+            val existing =
+                lock.withLock {
+                    inMemory.entries
+                        .firstOrNull { (key, _) ->
+                            key.userId == userId && key.collectionId == collectionId && key.epoch == epoch
+                        }?.value
+                }
+            return if (existing == null) {
+                file(userId, collectionId).exists()
+            } else {
+                existing.result.isCompleted && existing.result.getCompletionExceptionOrNull() == null
+            }
+        }
+
+        private suspend fun fetchStreamingHeader(
+            userId: UUID,
+            collectionId: UUID,
+            epoch: Long,
+            trace: Long?,
+        ): BaseItem? {
+            currentCoroutineContext().ensureActive()
+            if (kidContentGuard.epoch() != epoch) throw StaleSessionException()
+            if (BuildConfig.KID_PROFILES_ENABLED && kidContentGuard.currentPolicy() != null) return null
+            PerfTrace.stage("streaming_header_start", trace)
+            val request =
+                GetItemsRequest(
+                    userId = userId,
+                    includeItemTypes = listOf(BaseItemKind.BOX_SET),
+                    ids = listOf(collectionId),
+                    recursive = true,
+                    tags = listOf(StreamingCollections.TAG),
+                    fields = StreamingHeaderFields,
+                    enableUserData = false,
+                    enableTotalRecordCount = false,
+                )
+            val targeted = GetItemsRequestHandler.execute(api, request).content.items
+            val listing =
+                if (targeted.isEmpty()) {
+                    currentCoroutineContext().ensureActive()
+                    if (kidContentGuard.epoch() != epoch) throw StaleSessionException()
+                    PerfTrace.stage("streaming_header_fallback", trace)
+                    GetItemsRequestHandler.execute(api, request.copy(ids = null)).content.items
+                } else {
+                    targeted
+                }
+            if (kidContentGuard.epoch() != epoch) throw StaleSessionException()
+            val checked = listing.singleOrNull { it.id == collectionId && StreamingCollections.isStreamingCollection(it) }
+            return checked?.let { BaseItem(it.copy(childCount = null), false) }
+        }
+
+        private fun launchSavedRead(
+            userId: UUID,
+            collectionId: UUID,
+            epoch: Long,
+            token: Long?,
+            available: Deferred<Boolean>,
+            tile: FocusedRead?,
+        ): Deferred<DiskRead?> =
+            scope.async {
+                if (!available.await() || kidContentGuard.epoch() != epoch) return@async null
+                val key = key(userId, collectionId)
+                if (tile?.key == key) {
+                    val copy =
+                        try {
+                            tile.read.await()
+                        } catch (ex: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            null
+                        }
+                    if (copy != null) return@async copy
+                }
+                if (lock.withLock { inMemory.containsKey(key) }) return@async null
+                PerfTrace.stage("streaming_decode_start", token)
+                val snapshot = readSaved(key)
+                PerfTrace.stage("streaming_decode_ready", token)
+                DiskRead(key, snapshot)
+            }
+
         /** Snapshots being refreshed in the background ([refreshIfOld]); guarded by itself */
         private val refreshing = HashSet<Key>()
 
         /**
          * [collectionId]'s page is opening for [userId]: its list's snapshot is checked against the server's member count
-         * before it's shown ([isCurrent]). The count is asked for now, while the page loads the collection itself, so the
-         * list doesn't wait for it; only for a collection with a snapshot (only streaming collections have one).
+         * before it's shown ([isCurrent]). The count (and streaming header for verified adults) is asked for now, while
+         * the page loads, so the list doesn't wait for it; only for a collection with a snapshot (only streaming
+         * collections have one).
          */
         fun opening(
             userId: UUID,
             collectionId: UUID,
-        ): AutoCloseable {
+        ): AutoCloseable = openingInternal(userId, collectionId, preflightHeader = true)
+
+        /** Like [opening], without launching a speculative streaming header (for unknown deep-linked collections). */
+        internal fun openingWithoutHeader(
+            userId: UUID,
+            collectionId: UUID,
+        ): AutoCloseable = openingInternal(userId, collectionId, preflightHeader = false)
+
+        private fun openingInternal(
+            userId: UUID,
+            collectionId: UUID,
+            preflightHeader: Boolean,
+        ): Opening {
             val token = PerfTrace.token()
             val id = userId to collectionId
             val epoch = kidContentGuard.epoch()
@@ -433,70 +925,182 @@ class StreamingQuickListService
                     }
 
                     // A count belongs to a deliberate open. Merely crossing a tile starts no request.
-                    openChecks.values.forEach { it.cancel() }
+                    openChecks.values.forEach { it.cancelAll() }
                     openChecks.clear()
                     val tile = focused?.takeIf { it.key == Key(userId, collectionId, null, epoch) }
                     if (tile == null) focused?.read?.cancel()
                     focused = null
                     PerfTrace.stage("streaming_queued", token)
                     val request = Request(token, openedAt)
-                    val available =
-                        scope.async {
-                            if (kidContentGuard.epoch() != epoch) return@async false
-                            val existing =
-                                lock.withLock {
-                                    inMemory.entries
-                                        .firstOrNull { (key, _) ->
-                                            key.userId == userId && key.collectionId == collectionId && key.epoch == epoch
-                                        }?.value
+
+                    // Check inMemory non-blockingly so memory hits skip the extra available/saved IO dispatch chain.
+                    var memoryKnown = false
+                    var memoryReady = false
+                    var memoryInFlight = false
+                    if (lock.tryLock()) {
+                        try {
+                            val mem =
+                                inMemory.entries
+                                    .firstOrNull { (key, _) ->
+                                        key.userId == userId && key.collectionId == collectionId && key.epoch == epoch
+                                    }?.value
+                            memoryKnown = true
+                            if (mem != null && mem.request !== request) {
+                                if (!mem.result.isCompleted || mem.request.finishedAt >= request.openedAt) {
+                                    memoryInFlight = true
+                                } else if (mem.result.getCompletionExceptionOrNull() == null) {
+                                    memoryReady = true
                                 }
-                            // Even if an older file exists, a re-entry joins the active load without a second count.
-                            // A fast collector can have installed this very request already. It still
-                            // needs validation, which can run in parallel with either kind of disk read.
-                            if (existing == null || existing.request === request) {
-                                file(userId, collectionId).exists()
+                            }
+                        } finally {
+                            lock.unlock()
+                        }
+                    }
+
+                    // Check for a fresh or in-flight adult pre-validation for this exact session/tile.
+                    val adultSession = currentAdultPrevalidationSession()?.takeIf { it.userId == userId && it.epoch == epoch }
+                    val prevalidated =
+                        if (adultSession != null) {
+                            takeValidPrevalidationLocked(collectionId, adultSession)
+                        } else {
+                            null
+                        }
+                    if (activePrevalidation != null && activePrevalidation !== prevalidated?.entry) {
+                        activePrevalidation?.cancelIfUnclaimed()
+                        activePrevalidation = null
+                    }
+
+                    val available: Deferred<Boolean>
+                    val count: Deferred<CheckedCount?>
+                    val saved: Deferred<DiskRead?>
+                    val header: Deferred<BaseItem?>?
+                    val onCancelPreval: (() -> Unit)?
+
+                    if (prevalidated?.completed != null) {
+                        PerfTrace.stage("streaming_prevalidate_hit", token)
+                        val cached = prevalidated.completed
+                        available = CompletableDeferred(cached.hasSnapshot)
+                        count = CompletableDeferred(cached.count)
+                        saved =
+                            if (memoryReady || !cached.hasSnapshot) {
+                                CompletableDeferred(null)
                             } else {
-                                existing.result.isCompleted && existing.request.finishedAt < request.openedAt
+                                launchSavedRead(userId, collectionId, epoch, token, available, tile)
+                            }
+                        header = if (preflightHeader) CompletableDeferred(cached.header) else null
+                        onCancelPreval = null
+                    } else if (prevalidated?.entry != null) {
+                        PerfTrace.stage("streaming_prevalidate_join", token)
+                        val entry = prevalidated.entry
+                        entry.claimed = true
+                        if (entry.countSent.get()) request.countSent = true
+                        available = entry.available
+                        count = entry.count
+                        saved =
+                            if (memoryReady) {
+                                CompletableDeferred(null)
+                            } else {
+                                launchSavedRead(userId, collectionId, epoch, token, available, tile)
+                            }
+                        header = if (preflightHeader) entry.header else null
+                        onCancelPreval = {
+                            synchronized(openChecks) {
+                                if (activePrevalidation === entry) activePrevalidation = null
+                            }
+                            entry.epochWatcher.cancel()
+                        }
+                    } else {
+                        onCancelPreval = null
+                        when {
+                            memoryInFlight -> {
+                                available = CompletableDeferred(false)
+                                count = CompletableDeferred(null)
+                                saved = CompletableDeferred(null)
+                            }
+
+                            memoryReady -> {
+                                // Memory hit: skip available & saved coroutines completely and go straight to count!
+                                available = CompletableDeferred(true)
+                                saved = CompletableDeferred(null)
+                                count =
+                                    scope.async {
+                                        if (kidContentGuard.epoch() == epoch) {
+                                            checkCount(userId, collectionId, request)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                            }
+
+                            else -> {
+                                val avail = CompletableDeferred<Boolean>()
+                                available = avail
+                                count =
+                                    scope.async {
+                                        try {
+                                            val hasSnapshot =
+                                                if (kidContentGuard.epoch() != epoch) {
+                                                    false
+                                                } else if (memoryKnown) {
+                                                    file(userId, collectionId).exists()
+                                                } else {
+                                                    val mem =
+                                                        lock.withLock {
+                                                            inMemory.entries
+                                                                .firstOrNull { (key, _) ->
+                                                                    key.userId == userId && key.collectionId == collectionId &&
+                                                                        key.epoch == epoch
+                                                                }?.value
+                                                        }
+                                                    if (mem == null || mem.request === request) {
+                                                        file(userId, collectionId).exists()
+                                                    } else {
+                                                        mem.result.isCompleted && mem.request.finishedAt < request.openedAt
+                                                    }
+                                                }
+                                            avail.complete(hasSnapshot)
+                                            if (hasSnapshot && kidContentGuard.epoch() == epoch) {
+                                                checkCount(userId, collectionId, request)
+                                            } else {
+                                                null
+                                            }
+                                        } finally {
+                                            if (!avail.isCompleted) avail.complete(false)
+                                        }
+                                    }
+                                saved = launchSavedRead(userId, collectionId, epoch, token, available, tile)
                             }
                         }
-                    val count =
-                        scope.async {
-                            if (available.await() && kidContentGuard.epoch() == epoch) {
-                                checkCount(userId, collectionId, request)
+                        header =
+                            if (preflightHeader && PerfFeatures.streaming && canPreflightHeader(userId, epoch)) {
+                                scope.async { fetchStreamingHeader(userId, collectionId, epoch, token) }
                             } else {
                                 null
                             }
-                        }
-                    val saved =
-                        scope.async {
-                            if (!available.await() || kidContentGuard.epoch() != epoch) return@async null
-                            val key = key(userId, collectionId)
-                            if (tile?.key == key) {
-                                val copy =
-                                    try {
-                                        tile.read.await()
-                                    } catch (ex: Exception) {
-                                        currentCoroutineContext().ensureActive()
-                                        null
-                                    }
-                                if (copy != null) return@async copy
-                            }
-                            if (lock.withLock { inMemory.containsKey(key) }) return@async null
-                            PerfTrace.stage("streaming_decode_start", token)
-                            val snapshot = readSaved(key)
-                            PerfTrace.stage("streaming_decode_ready", token)
-                            DiskRead(key, snapshot)
-                        }
-                    OpenCheck(System.currentTimeMillis(), epoch, request, available, count, saved).also { openChecks[id] = it }
+                    }
+
+                    OpenCheck(
+                        at = System.currentTimeMillis(),
+                        epoch = epoch,
+                        request = request,
+                        available = available,
+                        count = count,
+                        saved = saved,
+                        header = header,
+                        onCancelPrevalidation = onCancelPreval,
+                    ).also { openChecks[id] = it }
                 }
             val closed = AtomicBoolean()
-            return AutoCloseable {
-                if (!closed.compareAndSet(false, true)) return@AutoCloseable
+            return Opening(check.header) {
+                if (!closed.compareAndSet(false, true)) return@Opening
                 synchronized(openChecks) {
-                    // Once claimed by snapshot(), the consumer's lifetime owns the work.
-                    if (openChecks[id] === check && --check.owners == 0) {
+                    val remaining = --check.owners
+                    // Once claimed by snapshot(), the consumer's lifetime owns the membership work.
+                    if (openChecks[id] === check && remaining == 0) {
                         openChecks.remove(id)
-                        check.cancel()
+                        check.cancelAll()
+                    } else if (remaining == 0) {
+                        check.header?.cancel()
                     }
                 }
             }
@@ -546,7 +1150,13 @@ class StreamingQuickListService
                                 } else {
                                     null
                                 }
-                            emit(progress.copy(items = items, memberTotal = total, reusable = reuse))
+                            val partitioned =
+                                if (complete != null && types.isNullOrEmpty() && key.rules == null && items === complete.items) {
+                                    complete.byType
+                                } else {
+                                    null
+                                }
+                            emit(progress.copy(items = items, memberTotal = total, reusable = reuse, byType = partitioned))
                             !progress.complete
                         },
                     )
@@ -680,6 +1290,61 @@ class StreamingQuickListService
                         },
                 )
             }
+
+        /**
+         * Pre-build POPULAR, TRENDING and TOP_10 progress entries off-Main from an already-loaded adult
+         * snapshot and cached server rankings (no extra snapshot fetch, count or JustWatch HTTP call).
+         */
+        internal suspend fun prebuildRankings(
+            userId: UUID,
+            collectionId: UUID,
+            justWatch: StreamingCollections.JustWatchLists,
+        ): Map<StreamingQuickList, Progress> {
+            if (!PerfFeatures.streaming) return emptyMap()
+            val version = revision.get()
+            val key =
+                try {
+                    key(userId, collectionId)
+                } catch (_: StaleSessionException) {
+                    return emptyMap()
+                }
+            if (key.rules != null || !inEpoch(key)) return emptyMap()
+            val loaded =
+                lock.withLock {
+                    val existing = inMemory[key] ?: return@withLock null
+                    val res = existing.result
+                    if (!res.isCompleted || res.getCompletionExceptionOrNull() != null) return@withLock null
+                    res.getCompleted() to existing.resident
+                } ?: return emptyMap()
+            val (snapshot, resident) = loaded
+            if (age(snapshot.savedAt) >= REFRESH_AFTER.inWholeMilliseconds) return emptyMap()
+            val result = LinkedHashMap<StreamingQuickList, Progress>(PREBUILD_LISTS.size)
+            for (list in PREBUILD_LISTS) {
+                currentCoroutineContext().ensureActive()
+                if (!inEpoch(key)) return emptyMap()
+                val ranking =
+                    try {
+                        saved(userId, justWatch.code, list)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (_: Exception) {
+                        return emptyMap()
+                    } ?: continue
+                val members = ranking.ids.mapNotNull { snapshot.byId[it] }.distinctBy { it.id }
+                val overlaid = withChanges(key.userId, members, snapshot.savedAt)
+                if (!inEpoch(key)) return emptyMap()
+                val reuse = reusable(key, resident, snapshot.savedAt, version, ranking.current) ?: continue
+                result[list] =
+                    Progress(
+                        items = overlaid,
+                        complete = true,
+                        takenAt = snapshot.savedAt,
+                        memberTotal = snapshot.items.size,
+                        reusable = reuse,
+                    )
+            }
+            return result
+        }
 
         /**
          * Watched and favourite changes made in the app or found by a streaming page's re-check, by "<user id>_<item id>":
@@ -833,10 +1498,11 @@ class StreamingQuickListService
                 null
             }
 
-        /** Guards [prefetchJob], [prefetchOwner] and [prefetchDone]. */
+        /** Guards [prefetchJob], [prefetchOwner], [prefetchDone] and [prefetchExpectedCounts]. */
         private val prefetchState = Any()
         private var prefetchJob: Job? = null
         private var prefetchOwner: Pair<UUID, Long>? = null
+        private var prefetchExpectedCounts: Map<UUID, Int> = emptyMap()
 
         /** Whose lists the last [prefetchAll] pass was for (member, kid rules, session), and when it ended. */
         private var prefetchDone: Pair<Triple<UUID, String?, Long?>, Long>? = null
@@ -854,8 +1520,9 @@ class StreamingQuickListService
         fun prefetchAll(
             userId: UUID,
             collectionIds: List<UUID>,
+            expectedCounts: Map<UUID, Int> = emptyMap(),
         ) {
-            schedulePrefetch(userId, collectionIds, PREFETCH_DELAY, PREFETCH_PAUSE)
+            schedulePrefetch(userId, collectionIds, PREFETCH_DELAY, PREFETCH_PAUSE, expectedCounts)
         }
 
         internal fun schedulePrefetch(
@@ -863,10 +1530,17 @@ class StreamingQuickListService
             collectionIds: List<UUID>,
             startDelay: Duration,
             pause: Duration,
+            expectedCounts: Map<UUID, Int> = emptyMap(),
         ): Job {
             val epoch = kidContentGuard.epoch()
             val owner = userId to epoch
             synchronized(prefetchState) {
+                if (expectedCounts.isNotEmpty()) {
+                    prefetchExpectedCounts =
+                        if (prefetchOwner == owner) prefetchExpectedCounts + expectedCounts else expectedCounts
+                } else if (prefetchOwner != owner) {
+                    prefetchExpectedCounts = emptyMap()
+                }
                 prefetchJob?.takeIf { it.isActive }?.let {
                     if (prefetchOwner == owner) return it
                     it.cancel()
@@ -891,19 +1565,56 @@ class StreamingQuickListService
                         val recent =
                             synchronized(prefetchState) { prefetchDone }
                                 ?.let { (doneFor, at) -> doneFor == who && age(at) in 0 until PREFETCH_PASS_EVERY.inWholeMilliseconds }
-                        if (recent == true) return@launch
+                        val knownCounts = synchronized(prefetchState) { prefetchExpectedCounts }
+                        val anyCountDrift =
+                            session?.rules == null &&
+                                knownCounts.isNotEmpty() &&
+                                collectionIds.distinct().any { cid ->
+                                    val expected = knownCounts[cid] ?: return@any false
+                                    val key = Key(userId, cid, null, epoch)
+                                    val onDisk = savedCount(key)
+                                    onDisk != null && onDisk != expected
+                                }
+                        if (recent == true && !anyCountDrift) return@launch
                         delay(startDelay)
                         try {
-                            for (collectionId in collectionIds.distinct()) {
+                            val distinctIds = collectionIds.distinct()
+                            val refreshedInPass = HashSet<UUID>()
+                            for (collectionId in distinctIds) {
                                 foregroundLoads.first { it == 0 }
                                 if (kidContentGuard.epoch() != epoch) return@launch
                                 val key = key(userId, collectionId)
                                 if (key.epoch != epoch || key.rules != session?.rules) return@launch
                                 if (lock.withLock { inMemory.containsKey(key) }) continue
                                 val savedAge = savedAge(key)
-                                if (savedAge == null || savedAge > PREFETCH_REFRESH_AFTER.inWholeMilliseconds) {
+                                val expected =
+                                    if (key.rules == null) {
+                                        synchronized(prefetchState) { prefetchExpectedCounts[collectionId] }
+                                    } else {
+                                        null
+                                    }
+                                val countMismatch = expected != null && savedCount(key) != expected
+                                if (savedAge == null || savedAge > PREFETCH_REFRESH_AFTER.inWholeMilliseconds || countMismatch) {
                                     fetchAndSave(key, progress = null, request = null, prefetch = true)
+                                    refreshedInPass.add(collectionId)
                                     delay(pause)
+                                }
+                            }
+                            // If live childCounts arrived while earlier services were already checked, heal any missed drift.
+                            if (session?.rules == null) {
+                                val lateCounts = synchronized(prefetchState) { prefetchExpectedCounts }
+                                for (collectionId in distinctIds) {
+                                    if (collectionId in refreshedInPass) continue
+                                    val expected = lateCounts[collectionId] ?: continue
+                                    foregroundLoads.first { it == 0 }
+                                    if (kidContentGuard.epoch() != epoch) return@launch
+                                    val key = key(userId, collectionId)
+                                    if (key.epoch != epoch || key.rules != null) return@launch
+                                    if (lock.withLock { inMemory.containsKey(key) }) continue
+                                    if (savedCount(key) != expected) {
+                                        fetchAndSave(key, progress = null, request = null, prefetch = true)
+                                        delay(pause)
+                                    }
                                 }
                             }
                         } catch (ex: CancellationException) {
@@ -945,18 +1656,18 @@ class StreamingQuickListService
                             // The preflight can finish before the list collector gets its key. Never
                             // turn an obsolete page open into a new load in a later session.
                             if (it.epoch != key.epoch || !inEpoch(key)) {
-                                it.cancel()
+                                it.cancelAll()
                                 throw StaleSessionException()
                             }
                             if (age(it.at) !in 0 until OPEN_COUNT_FOR.inWholeMilliseconds) {
-                                it.cancel()
+                                it.cancelAll()
                                 null
                             } else {
                                 it
                             }
                         }
                 if (!inEpoch(key)) {
-                    opened?.cancel()
+                    opened?.cancelAll()
                     throw StaleSessionException()
                 }
                 var previous: Snapshot? = null
@@ -970,7 +1681,7 @@ class StreamingQuickListService
                         done && opened != null && existing.request.finishedAt >= opened.request.openedAt &&
                             result.getCompletionExceptionOrNull() !is CancellationException
                     if (!done || justFinished) {
-                        opened?.cancel()
+                        opened?.cancelMembership()
                         if (justFinished && result.getCompletionExceptionOrNull() == null) {
                             refreshIfOld(key, result.getCompleted())
                         }
@@ -1001,10 +1712,10 @@ class StreamingQuickListService
                             if (PerfFeatures.streaming) request.finishedAt = revision.get()
                         }
                     }
-                job.invokeOnCompletion { opened?.cancel() }
+                job.invokeOnCompletion { opened?.cancelMembership() }
                 Load(progress, job, request).also {
                     replaceLoad(key, it)
-                    while (inMemory.size > MEMORY_SNAPSHOTS) {
+                    while (inMemory.size > memorySnapshotLimit) {
                         // Prefer an idle snapshot. Never leave an evicted, unclaimed request running.
                         val victim =
                             inMemory.entries.firstOrNull { entry -> entry.value.result.isCompleted }
@@ -1132,6 +1843,23 @@ class StreamingQuickListService
             val member: UUID? = null,
         )
 
+        private fun classifyCountError(
+            ex: Exception,
+            trace: Long?,
+        ): CheckedCount {
+            val causes = generateSequence<Throwable>(ex) { it.cause }.take(8)
+            val status = causes.filterIsInstance<InvalidStatusException>().firstOrNull()?.status
+            if (status == 429) PerfTrace.stage("streaming_rate_limited", trace)
+            if (causes.any { it is KidContentGuard.StaleSessionException || it is javax.net.ssl.SSLException } ||
+                (status != null && status !in 500..599) ||
+                (status == null && causes.none { it is java.io.IOException })
+            ) {
+                throw ex
+            }
+            Timber.w("Collection count unavailable")
+            return CheckedCount(null)
+        }
+
         /** A null total means the transport was unavailable. Never retry on 429 or denial. */
         private suspend fun checkCount(
             userId: UUID,
@@ -1147,17 +1875,7 @@ class StreamingQuickListService
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
-                    val causes = generateSequence<Throwable>(ex) { it.cause }.take(8)
-                    val status = causes.filterIsInstance<InvalidStatusException>().firstOrNull()?.status
-                    if (status == 429) PerfTrace.stage("streaming_rate_limited", request.trace)
-                    if (causes.any { it is KidContentGuard.StaleSessionException || it is javax.net.ssl.SSLException } ||
-                        (status != null && status !in 500..599) ||
-                        (status == null && causes.none { it is java.io.IOException })
-                    ) {
-                        throw ex
-                    }
-                    Timber.w("Collection count unavailable")
-                    CheckedCount(null)
+                    classifyCountError(ex, request.trace)
                 }
             PerfTrace.stage("streaming_count_ready", request.trace)
             return result
@@ -1343,7 +2061,7 @@ class StreamingQuickListService
                         recursive = false,
                         sortBy = listOf(ItemSortBy.PREMIERE_DATE, ItemSortBy.SORT_NAME),
                         sortOrder = listOf(SortOrder.DESCENDING, SortOrder.ASCENDING),
-                        fields = SlimItemFields + ItemFields.PROVIDER_IDS,
+                        fields = if (PerfFeatures.streaming) StreamingMemberFields else SlimItemFields + ItemFields.PROVIDER_IDS,
                         enableTotalRecordCount = false,
                     ),
                 )
@@ -1412,6 +2130,29 @@ class StreamingQuickListService
         private suspend fun savedAge(key: Key): Long? =
             file(key).takeIf { it.exists() && (key.rules == null || readSaved(key) != null) }?.lastModified()?.let(::age)
 
+        /** Fast O(1) tail read of [SavedSnapshot.count] for adult snapshots without decoding the JSON item list. */
+        private fun savedCount(key: Key): Int? {
+            if (key.rules != null) return null
+            val target = file(key)
+            if (!target.exists()) return null
+            return runCatching {
+                java.io.RandomAccessFile(target, "r").use { raf ->
+                    val len = raf.length()
+                    if (len <= 0L) return@use null
+                    val readLen = minOf(len, 96L).toInt()
+                    raf.seek(len - readLen)
+                    val buf = ByteArray(readLen)
+                    raf.readFully(buf)
+                    val tail = String(buf, Charsets.UTF_8)
+                    SAVED_COUNT_REGEX
+                        .find(tail)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull()
+                }
+            }.getOrNull()
+        }
+
         private fun age(time: Long) = System.currentTimeMillis() - time
 
         private fun file(key: Key) = file(key.userId, key.collectionId)
@@ -1424,22 +2165,49 @@ class StreamingQuickListService
         private fun changesFile() = File(context.cacheDir, "streaming-collections/changes.json")
 
         companion object {
-            private const val MEMORY_SNAPSHOTS = 3
+            private val SAVED_COUNT_REGEX = Regex(""""count"\s*:\s*(\d+)""")
+            private const val MEMORY_SNAPSHOTS = 8
+            private const val LOW_RAM_MEMORY_SNAPSHOTS = 3
             private const val MAX_TILE_BYTES = 4L * 1024 * 1024
             private const val FILTER_HANDOFF_MS = 350L
             private const val REQUEST_DRAIN_MS = 30_000L
+            private const val MAX_PREVALIDATED_CACHE = 4
+            private val FOCUSED_TTL = 30.seconds
+            internal val PREVALIDATE_TTL = 12.seconds
+            internal const val PREVALIDATE_TTL_NANOS = 12_000_000_000L
+            internal const val PREVALIDATE_COOLDOWN_NANOS = 12_000_000_000L
             private val REFRESH_AFTER = 30.minutes
             private val MAX_AGE = 24.hours
+
+            /** Streaming grids never show item details, so OVERVIEW is omitted from bulk snapshots. */
+            internal val StreamingMemberFields =
+                SlimItemFields.filterNot { it == ItemFields.OVERVIEW } + ItemFields.PROVIDER_IDS
+
+            /** Minimal header fields required for a streaming collection page (no CHILD_COUNT). */
+            internal val StreamingHeaderFields =
+                listOf(
+                    ItemFields.TAGS,
+                    ItemFields.OVERVIEW,
+                    ItemFields.GENRES,
+                    ItemFields.TAGLINES,
+                )
+
+            private val PREBUILD_LISTS =
+                listOf(
+                    StreamingQuickList.POPULAR,
+                    StreamingQuickList.TRENDING,
+                    StreamingQuickList.TOP_10,
+                )
 
             /** A member count asked for when a page opened is used for this long; after that the list asks again */
             internal val OPEN_COUNT_FOR = 1.minutes
 
             /** Home's background prefetch only refreshes lists older than this, to spare the server. */
             private val PREFETCH_REFRESH_AFTER = 6.hours
-            private val PREFETCH_DELAY = 5.seconds
+            private val PREFETCH_DELAY = 1_500.milliseconds
 
             /** Between two lists the background prefetch fetches, so the server isn't kept busy without a break. */
-            private val PREFETCH_PAUSE = 2.seconds
+            private val PREFETCH_PAUSE = 350.milliseconds
 
             /** After a complete prefetch pass, Home loads don't start another for this long. */
             private val PREFETCH_PASS_EVERY = 30.minutes

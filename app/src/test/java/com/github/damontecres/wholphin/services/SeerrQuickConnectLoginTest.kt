@@ -134,4 +134,22 @@ class SeerrQuickConnectLoginTest {
                 }
             }
         }
+
+    @Test
+    fun `uses user returned by quickConnectAuthenticate without extra authMeGet call`() =
+        runTest {
+            val usersApi = mockk<UsersApi>()
+            val returned = User(id = 42, username = "member", permissions = 32)
+            val client =
+                mockk<SeerrApiClient>(relaxed = true).also {
+                    coEvery { it.quickConnectInitiate() } returns SeerrQuickConnect("CODE", "SECRET")
+                    coEvery { it.quickConnectAuthenticate("SECRET") } returns returned
+                    every { it.usersApi } returns usersApi
+                }
+
+            val user = seerrQuickConnectLogin(client) { true }
+
+            Assert.assertEquals(returned, user)
+            coVerify(exactly = 0) { usersApi.authMeGet() }
+        }
 }

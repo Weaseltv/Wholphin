@@ -285,7 +285,11 @@ class HomeHeaderView(
                 height = context.dp(48 + if (!twoLines) 12 else 0)
             }
         }
-        details.requestLayout()
+        if (isInLayout) {
+            details.post { details.requestLayout() }
+        } else {
+            details.requestLayout()
+        }
     }
 }
 

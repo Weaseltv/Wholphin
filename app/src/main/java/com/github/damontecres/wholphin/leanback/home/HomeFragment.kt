@@ -1,7 +1,9 @@
 package com.github.damontecres.wholphin.leanback.home
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Bundle
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -46,6 +48,8 @@ import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.RequestPager
 import dagger.hilt.android.AndroidEntryPoint
+import org.jellyfin.sdk.model.api.BaseItemKind
+import java.lang.ref.WeakReference
 import javax.inject.Inject
 
 /**
@@ -83,6 +87,7 @@ class HomeFragment : DestinationFragment() {
     /** Reordering the Streaming Services row: the row, the moving card and the order to restore on BACK */
     private var reorderState: ReorderState? = null
     private var homeState: HomeState = HomeState.EMPTY
+    private var deferredSubmitPending = false
     private var contextMenu: Dialog? = null
 
     override fun onCreateView(
@@ -90,11 +95,15 @@ class HomeFragment : DestinationFragment() {
         container: ViewGroup?,
         savedInstanceState: Bundle?,
     ): View {
+        val ctx = requireContext()
         root =
-            FrameLayout(requireContext()).apply {
+            FrameLayout(ctx).apply {
                 clipChildren = false
                 clipToPadding = false
             }
+        if (PerfFeatures.home && prepared == null && carriedPosition == null) {
+            prepareEmptyRows(ctx)
+        }
         return root
     }
 
@@ -121,6 +130,7 @@ class HomeFragment : DestinationFragment() {
         super.onHiddenChanged(hidden)
         if (hidden) {
             viewModel.cancelReturnRefresh()
+            viewModel.cancelStreamingPrevalidation()
             return
         }
         val visit = viewModel.navigationManager.homeVisit
@@ -135,6 +145,7 @@ class HomeFragment : DestinationFragment() {
 
     override fun onStop() {
         viewModel.cancelReturnRefresh()
+        viewModel.cancelStreamingPrevalidation()
         super.onStop()
     }
 
@@ -172,6 +183,7 @@ class HomeFragment : DestinationFragment() {
 
     override fun onDestroyView() {
         prepared = null
+        deferredSubmitPending = false
         contextMenu?.dismiss()
         contextMenu = null
         menuAtEntry = null
@@ -197,18 +209,23 @@ class HomeFragment : DestinationFragment() {
 
     private fun render(state: HomeState) {
         if (state.loadingState == LoadingState.Success && !viewModel.canShow(state)) {
+            homeState = HomeState.EMPTY
+            deferredSubmitPending = false
             show(STATE_LOADING) { LoadingPageView(requireContext()) }
             return
         }
+        if (state === homeState && rowsView != null && !deferredSubmitPending) return
         homeState = state
         when (val loading = state.loadingState) {
             is LoadingState.Error -> {
+                deferredSubmitPending = false
                 show(STATE_ERROR) {
                     ErrorView(requireContext(), loading, onSendLogs = errorViewModel::sendLogs, onRetry = viewModel::retry)
                 }
             }
 
             LoadingState.Loading, LoadingState.Pending -> {
+                deferredSubmitPending = false
                 show(STATE_LOADING) { LoadingPageView(requireContext()) }
             }
 
@@ -218,6 +235,7 @@ class HomeFragment : DestinationFragment() {
                 if (state.refreshState == LoadingState.Success &&
                     state.homeRows.none { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
                 ) {
+                    deferredSubmitPending = false
                     show(STATE_KID_EMPTY) { homeEmpty(keys != null) }
                 } else {
                     val opening = rowsView?.isLaidOut != true && carriedPosition == null && keys == null && !coachMarkTour.pending
@@ -225,12 +243,14 @@ class HomeFragment : DestinationFragment() {
                     rows.libraries = state.libraries
                     val all = state.homeRows
                     val count = if (PerfFeatures.home && opening) openingRowCount(all) else all.size
+                    deferredSubmitPending = count < all.size
                     rows.submit(if (count < all.size) all.take(count) else all, keys, state.refreshState, state.settings.rows)
                     if (count < all.size) {
                         // A refresh can supersede this post. Keep even that newer submit small until the first layout.
                         rows.doOnPreDraw {
                             rows.post {
                                 if (rowsView === rows && homeState === state && isTopScreen && viewModel.canShow(state)) {
+                                    deferredSubmitPending = false
                                     rows.submit(all, keys, state.refreshState, state.settings.rows)
                                 }
                             }
@@ -239,6 +259,14 @@ class HomeFragment : DestinationFragment() {
                 }
             }
         }
+    }
+
+    private fun prepareEmptyRows(context: Context) {
+        if (prepared != null) return
+        val trace = PerfTrace.token()
+        PerfTrace.stage("home_views_start", trace)
+        prepared = claimPrebuiltEmptyRows(context) ?: EmptyRows(context)
+        PerfTrace.stage("home_views_ready", trace)
     }
 
     private fun show(
@@ -254,19 +282,8 @@ class HomeFragment : DestinationFragment() {
         stateView = v
         root.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         if (kind != STATE_LOADING) prepared = null
-        if (PerfFeatures.home && kind == STATE_LOADING && carriedPosition == null) {
-            val trace = PerfTrace.token()
-            // Let the loading frame draw. Only prepare detached, empty views. Binding and tour
-            // registration must wait until render() accepts this member's rows.
-            v.doOnPreDraw {
-                v.post {
-                    if (stateView === v && v.isAttachedToWindow && isTopScreen && prepared == null) {
-                        PerfTrace.stage("home_views_start", trace)
-                        prepared = EmptyRows(v.context)
-                        PerfTrace.stage("home_views_ready", trace)
-                    }
-                }
-            }
+        if (PerfFeatures.home && kind == STATE_LOADING && carriedPosition == null && prepared == null) {
+            prepareEmptyRows(v.context)
         }
         if (kind == STATE_ERROR) requestInitialFocus(v)
     }
@@ -348,6 +365,19 @@ class HomeFragment : DestinationFragment() {
             }
     }
 
+    private fun stampDestination(destination: Destination): Destination {
+        val owner = homeState.settings.owner
+        val epoch =
+            owner?.epoch ?: ((viewModel.serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long) ?: -1L
+        val userId = owner?.userId ?: viewModel.serverRepository.currentUser?.id
+        when (destination) {
+            is Destination.MediaItem -> destination.stampOpening(epoch, userId)
+            is Destination.SeriesOverview -> destination.stampOpening(epoch, userId)
+            else -> Unit
+        }
+        return destination
+    }
+
     private inner class Callbacks : HomeRowsCallbacks {
         override fun onClickItem(
             position: RowColumn,
@@ -355,12 +385,14 @@ class HomeFragment : DestinationFragment() {
         ) {
             val prefs = preferences.appPreferences.homePagePreferences
             if (prefs.clickToPlay && homeState.homeRows.getOrNull(position.row).isWatchingRow) {
+                viewModel.cancelReturnRefresh()
                 viewModel.navigationManager.navigateTo(Destination.Playback(item))
             } else {
-                val destination = item.destination()
-                if (destination is Destination.MediaItem && destination.openingCard != null) {
+                val destination = stampDestination(item.destination())
+                if (destination is Destination.MediaItem && destination.type == BaseItemKind.BOX_SET && destination.openingCard != null) {
                     viewModel.openCollection(homeState, destination)
                 } else {
+                    viewModel.cancelReturnRefresh()
                     viewModel.navigationManager.navigateTo(destination)
                 }
             }
@@ -384,9 +416,7 @@ class HomeFragment : DestinationFragment() {
         ) {
             val type = row.rowType ?: return
             val destination = Destination.MoreHomeRow(row.title, type, row.items.size)
-            if ((type is HomeRowConfig.RecentlyAddedCombined || type is HomeRowConfig.ContinueWatchingCombined) &&
-                row.items !is RequestPager<*> && row.items.isNotEmpty() && !isKidOrUnknown(viewModel.serverRepository.currentUser)
-            ) {
+            if (row.items !is RequestPager<*> && row.items.isNotEmpty() && !isKidOrUnknown(viewModel.serverRepository.currentUser)) {
                 destination.openingRow = viewModel.serverRepository.sessionEpoch.value to row
             }
             viewModel.navigationManager.navigateTo(destination)
@@ -394,6 +424,14 @@ class HomeFragment : DestinationFragment() {
 
         override fun onServiceDwell(item: BaseItem) {
             if (isTopScreen && isResumed) viewModel.prepareService(homeState, item)
+        }
+
+        override fun onServicePrevalidate(item: BaseItem) {
+            if (isTopScreen && isResumed) viewModel.prevalidateStreamingTile(item.id)
+        }
+
+        override fun onCancelServicePrevalidation() {
+            viewModel.cancelStreamingPrevalidation()
         }
 
         override fun onUpdateBackdrop(item: BaseItem) = viewModel.updateBackdrop(item)
@@ -500,12 +538,75 @@ class HomeFragment : DestinationFragment() {
         val original: List<BaseItem?>,
     )
 
-    private companion object {
-        const val STATE_NONE = 0
-        const val STATE_LOADING = 1
-        const val STATE_ERROR = 2
-        const val STATE_KID_EMPTY = 3
-        const val STATE_ROWS = 4
+    companion object {
+        private const val STATE_NONE = 0
+        private const val STATE_LOADING = 1
+        private const val STATE_ERROR = 2
+        private const val STATE_KID_EMPTY = 3
+        private const val STATE_ROWS = 4
+
+        private class PrebuiltRows(
+            val activity: WeakReference<Activity>,
+            val empty: EmptyRows,
+        )
+
+        @Volatile
+        private var prebuilt: PrebuiltRows? = null
+
+        /**
+         * Pre-build account-free Home views ([HomeRowsView] + [HomeHeaderView]) during cold-start
+         * network wait after frame 1 so [HomeFragment.onCreateView] claims them in 0 ms.
+         */
+        internal fun prebuildEmptyRows(activity: Activity) {
+            if (!PerfFeatures.home || activity.isDestroyed || activity.isFinishing) return
+            val existing = prebuilt
+            if (existing != null && existing.activity.get() === activity && existing.empty.theme == AppTheme.theme) {
+                return
+            }
+            val trace = PerfTrace.token()
+            PerfTrace.stage("home_views_prebuild_start", trace)
+            prebuilt = PrebuiltRows(WeakReference(activity), EmptyRows(activity))
+            PerfTrace.stage("home_views_prebuild_ready", trace)
+        }
+
+        /** Incrementally pre-seed empty banner cards into the unclaimed pre-built [HomeRowsView] pool. */
+        internal fun preseedEmptyRowsCards(
+            activity: Activity,
+            count: Int,
+        ) {
+            if (!PerfFeatures.home || activity.isDestroyed || activity.isFinishing) return
+            val existing = prebuilt ?: return
+            if (existing.activity.get() !== activity || existing.empty.theme != AppTheme.theme) return
+            existing.empty.rows.preseedCardPool(count)
+        }
+
+        internal fun clearPrebuiltEmptyRows(activity: Activity? = null) {
+            val current = prebuilt ?: return
+            if (activity == null || current.activity.get() === activity || current.activity.get() == null) {
+                prebuilt = null
+            }
+        }
+
+        private fun findActivity(context: Context): Activity? {
+            var c: Context? = context
+            while (c is ContextWrapper) {
+                if (c is Activity) return c
+                c = c.baseContext
+            }
+            return c as? Activity
+        }
+
+        private fun claimPrebuiltEmptyRows(context: Context): EmptyRows? {
+            val current = prebuilt ?: return null
+            val owner = current.activity.get()
+            val target = findActivity(context)
+            if (owner == null || target == null || owner !== target || current.empty.theme != AppTheme.theme) {
+                if (owner == null || owner === target) prebuilt = null
+                return null
+            }
+            prebuilt = null
+            return current.empty
+        }
     }
 }
 

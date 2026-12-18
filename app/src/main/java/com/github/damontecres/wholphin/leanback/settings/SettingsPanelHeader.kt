@@ -236,19 +236,37 @@ internal class SettingsPageHeading(
             titleView,
             LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(CREST_GAP_DP) },
         )
-        SettingsIcons.crest(context)?.let { crest ->
-            row.addView(
-                android.widget.ImageView(context).apply {
-                    setImageDrawable(crest)
-                    Christmas.observe(this) { active ->
-                        setImageDrawable(if (active) Christmas.drawable(context, "mascot") ?: crest else crest)
-                    }
-                    adjustViewBounds = true
-                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                },
-                LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(CREST_DP)),
-            )
+        if (SettingsIcons.hasCrest(context)) {
+            var shownChristmas = Christmas.active
+            val initial =
+                if (shownChristmas) {
+                    Christmas.drawable(context, "mascot") ?: SettingsIcons.crest(context)
+                } else {
+                    SettingsIcons.crest(context)
+                }
+            if (initial != null) {
+                row.addView(
+                    android.widget.ImageView(context).apply {
+                        setImageDrawable(initial)
+                        Christmas.observe(this) { active ->
+                            if (active != shownChristmas) {
+                                shownChristmas = active
+                                setImageDrawable(
+                                    if (active) {
+                                        Christmas.drawable(context, "mascot") ?: SettingsIcons.crest(context)
+                                    } else {
+                                        SettingsIcons.crest(context)
+                                    },
+                                )
+                            }
+                        }
+                        adjustViewBounds = true
+                        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    },
+                    LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(CREST_DP)),
+                )
+            }
         }
         addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         rule = PageRuleView(context, accent)

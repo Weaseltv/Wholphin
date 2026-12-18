@@ -81,9 +81,11 @@ class CollectionFolderInteractionTest {
     private var top = true
     private var position = 0
     private var clicked: UUID? = null
+    private var clickedItem: BaseItem? = null
     private val viewActions = mockk<CollectionFolderViewActions>(relaxed = true)
     private lateinit var content: CollectionFolderContentView
     private lateinit var outside: View
+    private lateinit var drawerOther: View
 
     private fun collection(name: String) =
         BaseItem(BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.BOX_SET, name = name, childCount = 5))
@@ -123,7 +125,10 @@ class CollectionFolderInteractionTest {
                 viewActions = viewActions,
                 actions =
                     CollectionFolderActions(
-                        onClickItem = { _, item -> clicked = item.id },
+                        onClickItem = { _, item ->
+                            clicked = item.id
+                            clickedItem = item
+                        },
                         showContextMenu = { _, _, _ -> },
                         isContextMenuShowing = { false },
                         positionCallback = { _, index -> position = index },
@@ -131,10 +136,12 @@ class CollectionFolderInteractionTest {
                 errorViewModel = mockk(relaxed = true),
             )
         outside = View(activity).apply { isFocusable = true }
+        drawerOther = View(activity).apply { isFocusable = true }
         activity.setContentView(
             FrameLayout(activity).apply {
                 addView(content)
                 addView(outside, FrameLayout.LayoutParams(48, 48))
+                addView(drawerOther, FrameLayout.LayoutParams(48, 48))
             },
         )
         settle()
@@ -228,10 +235,12 @@ class CollectionFolderInteractionTest {
     fun movingToTheDrawerWhileWaitingForDataPreservesDrawerFocus() {
         content.bind(loading, 0)
         settle()
-        assertTrue(outside.requestFocus())
+        // LoadingPageView(focusEnabled = false) does not steal focus before cards arrive.
+        assertTrue(outside.isFocused)
+        assertTrue(drawerOther.requestFocus())
         bind(first, second)
         settle()
-        assertTrue(outside.isFocused)
+        assertTrue(drawerOther.isFocused)
         assertTrue(content.descendants.none { it is LoadingPageView })
     }
 
@@ -240,9 +249,9 @@ class CollectionFolderInteractionTest {
         content.bind(loading, 0)
         settle()
         bind(first, second)
-        assertTrue(outside.requestFocus())
+        assertTrue(drawerOther.requestFocus())
         settle()
-        assertTrue(outside.isFocused)
+        assertTrue(drawerOther.isFocused)
         assertTrue(content.descendants.none { it is LoadingPageView })
     }
 
@@ -329,6 +338,8 @@ class CollectionFolderInteractionTest {
         content.bind(page, 0)
         assertFalse(grid.hasPendingAdapterUpdates())
         assertTrue(content.focusCollectionEntry(false, null))
+        // Cached return focuses card 0 synchronously without waiting for a pre-draw pass.
+        assertSame(original, content.findFocus())
         settle()
         assertSame(original, assertClickable(first, 0))
 
@@ -345,7 +356,55 @@ class CollectionFolderInteractionTest {
         assertClickable(updated, 0)
         assertTrue(grid.findViewHolderForAdapterPosition(1)!!.itemView.requestFocus())
         settle()
-        assertFalse(content.prepareMenuEntry(counted))
+        // Reopening from the drawer resets selectedPosition to 0 in place instead of rejecting reuse.
+        top = false
+        assertTrue(outside.requestFocus())
+        assertTrue(content.prepareMenuEntry(counted))
+        assertEquals(0, position)
+        assertEquals(0, grid.selectedPosition)
+        top = true
+        content.bind(counted, 0)
+        assertTrue(content.focusCollectionEntry(false, null))
+        settle()
+        assertClickable(updated, 0)
+
+        // Switching to a group and reopening resets collectionGroup = null in place.
+        val grouped =
+            counted.copy(
+                collectionGroups = listOf("Sports"),
+                collectionGroup = "Sports",
+                items = DataLoadingState.Success(listOf(second)),
+            )
+        content.bind(grouped, 0)
+        settle()
+        top = false
+        assertTrue(outside.requestFocus())
+        assertTrue(content.prepareMenuEntry(counted.copy(collectionGroups = listOf("Sports"), collectionGroup = null)))
+        assertEquals(0, position)
+        assertEquals(0, grid.selectedPosition)
+    }
+
+    @Test
+    fun clickingACardStampsItsDestinationWhenApprovedAndSamePageStyleIsANoOp() {
+        every { viewActions.stampDestination(any()) } answers {
+            val dest = firstArg<Destination>()
+            if (dest is Destination.MediaItem) {
+                dest.stampOpening(7L, parent.id)
+                true
+            } else {
+                false
+            }
+        }
+        bind(first, second)
+        settle()
+        val original = assertClickable(first, 0)
+        val stamped = clickedItem?.destinationOverride as? Destination.MediaItem
+        assertEquals(7L, stamped?.openingEpoch)
+        assertEquals(parent.id, stamped?.openingUserId)
+
+        content.pageStyle = content.pageStyle
+        settle()
+        assertSame(original, content.findFocus())
     }
 
     @Test

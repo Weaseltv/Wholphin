@@ -13,7 +13,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
-import androidx.core.content.ContextCompat
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
@@ -68,7 +67,10 @@ private fun sliderLayout(accent: Int): Int =
 internal fun PreferenceViewHolder.bindSettingsRow(row: SettingsRow) {
     (findViewById(android.R.id.title) as? TextView)?.let { SettingsLook.styleTitle(it, row.accent) }
     (findViewById(android.R.id.summary) as? TextView)?.let { SettingsLook.styleSummary(it, row.accent) }
-    itemView.background = SettingsLook.rowBackground(itemView.context, row.accent)
+    val existingBg = itemView.background as? SettingsRowBackground
+    if (existingBg == null || existingBg.accent != row.accent || existingBg.theme != AppTheme.theme) {
+        itemView.background = SettingsLook.rowBackground(itemView.context, row.accent)
+    }
     val neon = SettingsLook.neon
     itemView.setOnFocusChangeListener { v, hasFocus ->
         if (!neon) {
@@ -102,6 +104,12 @@ private fun Preference.initRow(accent: Int) {
     isSingleLineTitle = false
 }
 
+private class RowEndViews(
+    val text: SettingsValueText,
+    val chevron: ImageView,
+    var chevronAccent: Int = 0,
+)
+
 /**
  * The end of a row in the WeaselPlex settings look: [text] (styled by [style], at most [VALUE_MAX_FRACTION] of the
  * row and ellipsized) and a chevron when [chevron]. Both follow the row's state: dark on the focused row, faded when
@@ -114,37 +122,56 @@ internal fun PreferenceViewHolder.setRowEnd(
     style: (TextView) -> Unit,
 ) {
     val frame = findViewById(android.R.id.widget_frame) as? LinearLayout ?: return
-    frame.removeAllViews()
-    if (text.isNullOrEmpty() && !chevron) {
+    val hasText = !text.isNullOrEmpty()
+    if (!hasText && !chevron) {
         frame.visibility = View.GONE
         return
     }
     frame.visibility = View.VISIBLE
     val c = frame.context
-    // Children that duplicate the row's state must say so before they are added, or the frame won't refresh them
-    if (!text.isNullOrEmpty()) {
-        frame.addView(
-            SettingsValueText(c).apply {
-                this.text = text
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                style(this)
-                isDuplicateParentStateEnabled = true
-            },
-        )
+    val views =
+        (frame.tag as? RowEndViews) ?: run {
+            frame.removeAllViews()
+            // Children that duplicate the row's state must say so before they are added, or the frame won't refresh them
+            val valueView =
+                SettingsValueText(c).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    isDuplicateParentStateEnabled = true
+                    visibility = View.GONE
+                }
+            val chevronView =
+                ImageView(c).apply {
+                    setImageDrawable(SettingsIcons.drawable(c, SettingsIcons.CHEVRON_RIGHT))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    isDuplicateParentStateEnabled = true
+                    visibility = View.GONE
+                }
+            frame.addView(valueView)
+            frame.addView(chevronView, LinearLayout.LayoutParams(c.dp(CHEVRON_DP), c.dp(CHEVRON_DP)))
+            RowEndViews(valueView, chevronView).also { frame.tag = it }
+        }
+    if (hasText) {
+        views.text.visibility = View.VISIBLE
+        if (views.text.text != text) views.text.text = text
+        style(views.text)
+    } else {
+        views.text.visibility = View.GONE
     }
     if (chevron) {
-        frame.addView(
-            ImageView(c).apply {
-                setImageResource(SettingsIcons.CHEVRON_RIGHT)
-                imageTintList = SettingsLook.onFillColors(accent)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                isDuplicateParentStateEnabled = true
-            },
-            LinearLayout.LayoutParams(c.dp(CHEVRON_DP), c.dp(CHEVRON_DP)).apply {
-                if (!text.isNullOrEmpty()) marginStart = c.dp(CHEVRON_GAP_DP)
-            },
-        )
+        views.chevron.visibility = View.VISIBLE
+        if (views.chevronAccent != accent) {
+            views.chevronAccent = accent
+            views.chevron.imageTintList = SettingsLook.onFillColors(accent)
+        }
+        val wantMargin = if (hasText) c.dp(CHEVRON_GAP_DP) else 0
+        val lp = views.chevron.layoutParams as LinearLayout.LayoutParams
+        if (lp.marginStart != wantMargin) {
+            lp.marginStart = wantMargin
+            views.chevron.layoutParams = lp
+        }
+    } else {
+        views.chevron.visibility = View.GONE
     }
 }
 
@@ -175,15 +202,21 @@ private fun PreferenceViewHolder.bindHubIcon(
     }
     val c = frame.context
     frame.visibility = View.VISIBLE
-    frame.background =
-        StateListDrawable().apply {
-            val focused = hubTile(c, NeonColors.ON_ACCENT, HUB_TILE_FOCUSED_FILL, HUB_TILE_FOCUSED_BORDER)
-            addState(intArrayOf(android.R.attr.state_focused), focused)
-            addState(intArrayOf(android.R.attr.state_pressed), focused)
-            addState(intArrayOf(), hubTile(c, accent, HUB_TILE_FILL, HUB_TILE_BORDER))
-        }
+    if (frame.tag != accent) {
+        frame.tag = accent
+        frame.background =
+            StateListDrawable().apply {
+                val focused = hubTile(c, NeonColors.ON_ACCENT, HUB_TILE_FOCUSED_FILL, HUB_TILE_FOCUSED_BORDER)
+                addState(intArrayOf(android.R.attr.state_focused), focused)
+                addState(intArrayOf(android.R.attr.state_pressed), focused)
+                addState(intArrayOf(), hubTile(c, accent, HUB_TILE_FILL, HUB_TILE_BORDER))
+            }
+    }
     image.visibility = View.VISIBLE
-    image.setImageDrawable(ContextCompat.getDrawable(c, icon)?.mutate())
+    if (image.tag != icon) {
+        image.tag = icon
+        image.setImageDrawable(SettingsIcons.drawable(c, icon))
+    }
     image.imageTintList = SettingsLook.onFillColors(accent)
 }
 

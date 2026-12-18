@@ -19,6 +19,7 @@ import androidx.leanback.widget.BaseGridView
 import androidx.leanback.widget.GridLayoutManager
 import androidx.leanback.widget.VerticalGridView
 import androidx.leanback.widget.ViewHolderTask
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
@@ -291,11 +292,32 @@ internal class PageRowsView(
         }
 
         fun setRows(newRows: List<View>) {
-            if (newRows == rows) return
-            rows = newRows
-            newRows.forEach { ids.getOrPut(it) { nextId++ } }
-            ids.keys.retainAll(newRows.toSet())
-            notifyDataSetChanged()
+            val oldRows = rows
+            if (newRows.size == oldRows.size && newRows.indices.all { newRows[it] === oldRows[it] }) return
+            val next = newRows.toList()
+            next.forEach { ids.getOrPut(it) { nextId++ } }
+            val diff =
+                DiffUtil.calculateDiff(
+                    object : DiffUtil.Callback() {
+                        override fun getOldListSize(): Int = oldRows.size
+
+                        override fun getNewListSize(): Int = next.size
+
+                        override fun areItemsTheSame(
+                            oldItemPosition: Int,
+                            newItemPosition: Int,
+                        ): Boolean = oldRows[oldItemPosition] === next[newItemPosition]
+
+                        override fun areContentsTheSame(
+                            oldItemPosition: Int,
+                            newItemPosition: Int,
+                        ): Boolean = oldRows[oldItemPosition] === next[newItemPosition]
+                    },
+                    true,
+                )
+            rows = next
+            ids.keys.retainAll(next.toSet())
+            diff.dispatchUpdatesTo(this)
         }
 
         override fun getItemCount(): Int = rows.size

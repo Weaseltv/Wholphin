@@ -35,6 +35,7 @@ import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.universalAudioApi
 import timber.log.Timber
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,18 +56,22 @@ class ThemeSongPlayer
     ) {
         private val mutex = Mutex()
         private val state = MutableStateFlow(ThemeSongState())
+        private val playRequested = AtomicBoolean(false)
 
-        private val player: Player by lazy {
-            ExoPlayer
-                .Builder(context)
-                .setMediaSourceFactory(
-                    DefaultMediaSourceFactory(
-                        OkHttpDataSource.Factory(authOkHttpClient),
-                    ),
-                ).build()
-        }
+        private val playerLazy =
+            lazy {
+                ExoPlayer
+                    .Builder(context)
+                    .setMediaSourceFactory(
+                        DefaultMediaSourceFactory(
+                            OkHttpDataSource.Factory(authOkHttpClient),
+                        ),
+                    ).build()
+            }
+        private val player: Player get() = playerLazy.value
 
         fun playThemeFor(itemId: UUID) {
+            playRequested.set(true)
             scope.launch {
                 mutex.withLock {
                     state.value.job?.join()
@@ -145,12 +150,15 @@ class ThemeSongPlayer
         }
 
         fun stop() {
+            if (!playRequested.get() && !playerLazy.isInitialized()) return
             scope.launch {
                 mutex.withLock {
                     state.value.job?.cancelAndJoin()
-                    withContext(WholphinDispatchers.Main) {
-                        Timber.v("Stopping theme song")
-                        player.stop()
+                    if (playerLazy.isInitialized()) {
+                        withContext(WholphinDispatchers.Main) {
+                            Timber.v("Stopping theme song")
+                            player.stop()
+                        }
                     }
                     state.update {
                         it.copy(

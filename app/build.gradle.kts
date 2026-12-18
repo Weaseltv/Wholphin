@@ -130,6 +130,7 @@ if (guideCapture &&
 configure<ApplicationExtension> {
     namespace = "com.github.damontecres.wholphin"
     compileSdk = libs.versions.compileSdk.getInt()
+    experimentalProperties["android.experimental.r8.dex-startup-optimization"] = true
 
     defaultConfig {
         applicationId = "com.github.damontecres.wholphin"

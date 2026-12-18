@@ -134,7 +134,11 @@ internal class SideMenuView(
             clipToPadding = false
         }
     private val brand = FrameLayout(context)
-    private val brandImage = ImageView(context)
+    private val brandMascot = ImageView(context)
+    private val brandLockup = ImageView(context)
+    private var hasBrandMascot = false
+    private var hasBrandLockup = false
+    private var brandLoadedChristmas: Boolean? = null
     private val profileRow = RailRow(context, twoLine = true)
     private val scroll = RailScrollView(context)
     private val list =
@@ -163,6 +167,7 @@ internal class SideMenuView(
     private val sheetPaint = Paint()
     private val edgePaint = Paint()
     private val shadowPaint = Paint()
+    private var shadowShaderWidth = 0f
 
     /** The coach-mark tour's view of the menu, see [CoachMarkRail] */
     val coachMarkRail: CoachMarkRail =
@@ -209,19 +214,32 @@ internal class SideMenuView(
         clipChildren = false
         clipToPadding = false
         setWillNotDraw(false)
+        val mascotSize = context.dp(44)
+        brandMascot.adjustViewBounds = true
+        brandMascot.contentDescription = "WeaselPlex"
+        brandLockup.adjustViewBounds = true
+        brandLockup.contentDescription = "WeaselPlex"
+        // Fixed-size mascot + lockup views swap via VISIBLE/INVISIBLE so opening/closing the rail never relayouts
         brand.addView(
-            brandImage,
-            LayoutParams(
-                LayoutParams.WRAP_CONTENT,
-                LayoutParams.MATCH_PARENT,
-                Gravity.CENTER_VERTICAL or Gravity.START,
-            ),
+            brandMascot,
+            LayoutParams(mascotSize, mascotSize, Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                marginStart = ((collapsedWidthPx - mascotSize) / 2).coerceAtLeast(0)
+            },
         )
-        Christmas.observe(brandImage) { updateBrand() }
-        brandImage.adjustViewBounds = true
-        brandImage.contentDescription = "WeaselPlex"
+        brand.addView(
+            brandLockup,
+            LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36), Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                marginStart = context.dp(12)
+            },
+        )
+        Christmas.observe(brand) { active ->
+            if (brandLoadedChristmas != active) {
+                loadBrandDrawables(active)
+                updateBrandVisibility()
+            }
+        }
         scroll.addView(list, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(column, LayoutParams(collapsedWidthPx, LayoutParams.MATCH_PARENT))
+        addView(column, LayoutParams(expandedWidthPx, LayoutParams.MATCH_PARENT))
         profileRow.setOnClickListener { listener?.onProfileClick() }
         profileRow.setOnKeyListener { _, keyCode, event ->
             // Down from the profile goes to Search even while the list is scrolled (the old onEnter rule)
@@ -245,18 +263,23 @@ internal class SideMenuView(
 
     private fun buildColumn() {
         column.removeAllViews()
-        column.layoutParams = (column.layoutParams as LayoutParams).apply { width = currentSheetWidth() }
+        val columnLp = column.layoutParams as LayoutParams
+        val targetW = expandedWidthPx
+        if (columnLp.width != targetW) {
+            columnLp.width = targetW
+            column.layoutParams = columnLp
+        }
         val gap = context.dp(4)
         if (neon) {
             column.addView(
                 brand,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, context.dp(44)).apply {
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(44)).apply {
                     topMargin = context.dp(8)
                     bottomMargin = context.dp(4)
-                    gravity = Gravity.CENTER_HORIZONTAL
                 },
             )
-            updateBrand()
+            if (brandLoadedChristmas != Christmas.active) loadBrandDrawables(Christmas.active)
+            updateBrandVisibility()
         }
         column.addView(
             profileRow,
@@ -284,24 +307,33 @@ internal class SideMenuView(
 
     private fun currentSheetWidth(): Int = (collapsedWidthPx + (expandedWidthPx - collapsedWidthPx) * openFraction).roundToInt()
 
-    private fun updateBrand() {
-        val name = if (isOpen) WeaselNavIcons.LOCKUP else WeaselNavIcons.MASCOT
-        val res = WeaselNavIcons.fixed(context, name) ?: WeaselNavIcons.fixed(context, WeaselNavIcons.MASCOT)
-        if (res == null) {
-            brand.visibility = GONE
+    private fun loadBrandDrawables(christmas: Boolean) {
+        brandLoadedChristmas = christmas
+        val mascotRes = WeaselNavIcons.fixed(context, WeaselNavIcons.MASCOT)
+        val lockupRes = WeaselNavIcons.fixed(context, WeaselNavIcons.LOCKUP)
+        hasBrandMascot = mascotRes != null
+        hasBrandLockup = lockupRes != null
+        if (mascotRes != null) {
+            val festive = if (christmas) Christmas.drawable(context, "mascot") else null
+            if (festive != null) brandMascot.setImageDrawable(festive) else brandMascot.setImageResource(mascotRes)
+        }
+        if (lockupRes != null) {
+            val festive = if (christmas) Christmas.drawable(context, "lockup") else null
+            if (festive != null) brandLockup.setImageDrawable(festive) else brandLockup.setImageResource(lockupRes)
+        }
+    }
+
+    private fun updateBrandVisibility() {
+        if (!hasBrandMascot && !hasBrandLockup) {
+            if (brand.visibility != GONE) brand.visibility = GONE
             return
         }
-        brand.visibility = VISIBLE
-        val expanded = isOpen && res == WeaselNavIcons.fixed(context, WeaselNavIcons.LOCKUP)
-        val festive = if (Christmas.active) Christmas.drawable(context, if (expanded) "lockup" else "mascot") else null
-        if (festive != null) brandImage.setImageDrawable(festive) else brandImage.setImageResource(res)
-        brand.setPadding(if (isOpen) context.dp(12) else 0, 0, 0, 0)
-        brandImage.layoutParams =
-            (brandImage.layoutParams as LayoutParams).apply {
-                // The lockup is ~3.9:1; 36dp keeps it inside the expanded rail's width
-                height = if (expanded) context.dp(36) else context.dp(44)
-                width = if (expanded) LayoutParams.WRAP_CONTENT else context.dp(44)
-            }
+        if (brand.visibility != VISIBLE) brand.visibility = VISIBLE
+        val showLockup = isOpen && hasBrandLockup
+        val mascotVis = if (!showLockup && hasBrandMascot) VISIBLE else INVISIBLE
+        val lockupVis = if (showLockup) VISIBLE else INVISIBLE
+        if (brandMascot.visibility != mascotVis) brandMascot.visibility = mascotVis
+        if (brandLockup.visibility != lockupVis) brandLockup.visibility = lockupVis
     }
 
     /** Shows [model]; rows are reused by key so a focused row keeps focus */
@@ -489,6 +521,9 @@ internal class SideMenuView(
         return rows[key]?.takeIf { it.isShown }
     }
 
+    /** Entry row for opening the menu, falling back to Home when the active item is collapsed. */
+    fun fallbackEntryTarget(): View? = entryTarget() ?: rows[KEY_HOME]?.takeIf { it.isShown }
+
     /** Focus the current section's row; false when the menu isn't showing */
     fun focusEntry(): Boolean {
         if (!isShown) return false
@@ -509,11 +544,7 @@ internal class SideMenuView(
     fun setOpen(open: Boolean) {
         if (open == isOpen) return
         isOpen = open
-        updateBrand()
-        model?.let {
-            bindProfile(it)
-            bindRows(it)
-        }
+        applyOpenState(open)
         invalidate()
         animator?.cancel()
         animator =
@@ -530,18 +561,26 @@ internal class SideMenuView(
         animator?.cancel()
         if (isOpen) {
             isOpen = false
-            updateBrand()
-            model?.let {
-                bindProfile(it)
-                bindRows(it)
-            }
+            applyOpenState(false)
         }
         setFraction(0f)
     }
 
+    private fun applyOpenState(open: Boolean) {
+        if (neon) updateBrandVisibility()
+        val m = model
+        if (m != null && !neon) {
+            // Non-neon themes dim the collapsed avatar alpha
+            bindProfile(m)
+        } else {
+            profileRow.setOpen(open)
+        }
+        rows.values.forEach { it.setOpen(open) }
+    }
+
     private fun setFraction(f: Float) {
+        if (openFraction == f) return
         openFraction = f
-        column.layoutParams = (column.layoutParams as LayoutParams).apply { width = currentSheetWidth() }
         invalidate()
         onOpenFractionChanged?.invoke(f)
     }
@@ -562,9 +601,14 @@ internal class SideMenuView(
         val h = height.toFloat()
         if (isOpen) {
             val shadow = context.dpF(20f)
-            shadowPaint.shader =
-                LinearGradient(w, 0f, w + shadow, 0f, 0x73000000, 0, Shader.TileMode.CLAMP)
-            canvas.drawRect(w, 0f, w + shadow, h, shadowPaint)
+            if (shadowShaderWidth != shadow || shadowPaint.shader == null) {
+                shadowShaderWidth = shadow
+                shadowPaint.shader = LinearGradient(0f, 0f, shadow, 0f, 0x73000000, 0, Shader.TileMode.CLAMP)
+            }
+            val save = canvas.save()
+            canvas.translate(w, 0f)
+            canvas.drawRect(0f, 0f, shadow, h, shadowPaint)
+            canvas.restoreToCount(save)
             sheetPaint.color = NeonColors.CARD
             canvas.drawRect(0f, 0f, w, h, sheetPaint)
             edgePaint.color = NeonColors.LINE2
@@ -572,6 +616,18 @@ internal class SideMenuView(
         } else {
             sheetPaint.color = NeonColors.STAGE
             canvas.drawRect(0f, 0f, w, h, sheetPaint)
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val w = currentSheetWidth()
+        if (w < expandedWidthPx) {
+            val save = canvas.save()
+            canvas.clipRect(0, 0, w, height)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(save)
+        } else {
+            super.dispatchDraw(canvas)
         }
     }
 
@@ -683,7 +739,27 @@ internal class RailRow(
     private var open = false
     private var openContainer = false
     private var profile = false
+    private var isMoreRow = false
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var glowCx = Float.NaN
+    private var glowCy = Float.NaN
+    private var glowR = Float.NaN
+    private var glowColor = 0
+    private var boundIconRes = 0
+    private var boundTrailingRes = 0
+    private var appliedInsetPx = -1
+    private var appliedTextTheme: AppThemeColors? = null
+    private var appliedTextProfile: Boolean? = null
+    private var appliedGlyphColor: Int? = null
+    private var appliedContentColor: Int? = null
+    private var appliedLabelColor: Int? = null
+    private var appliedSupportingColor: Int? = null
+    private var appliedBoxNeon: Boolean? = null
+    private var appliedBoxFill: Int = 0
+    private var appliedBoxBorder: Int = 0
+    private var appliedBoxGlow: Int = 0
+    private var appliedBoxCornerDp: Float = -1f
+    private var appliedBoxInsetPx: Float = -1f
 
     init {
         orientation = HORIZONTAL
@@ -703,10 +779,11 @@ internal class RailRow(
         val iconSize = context.dp(24)
         leading.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
         if (home) {
-            val hat = ImageView(context).apply {
-                translationY = -context.dpF(12f)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
+            val hat =
+                ImageView(context).apply {
+                    translationY = -context.dpF(12f)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
             leading.addView(hat, FrameLayout.LayoutParams(context.dp(20), context.dp(14), Gravity.CENTER))
             Christmas.observe(hat) { active -> hat.setImageDrawable(if (active) Christmas.drawable(context, "hat") else null) }
         }
@@ -760,18 +837,22 @@ internal class RailRow(
         open: Boolean,
     ) {
         profile = false
+        isMoreRow = false
         this.accent = accent
         this.selected = selected
         this.open = open
         this.openContainer = false
-        this.label.text = label
-        icon.setImageResource(drawable)
-        icon.visibility = VISIBLE
-        glyph.visibility = GONE
-        avatar.visibility = GONE
-        badge.visibility = GONE
-        supporting.visibility = GONE
-        trailing.visibility = GONE
+        if (this.label.text != label) this.label.text = label
+        if (boundIconRes != drawable) {
+            boundIconRes = drawable
+            icon.setImageResource(drawable)
+        }
+        if (icon.visibility != VISIBLE) icon.visibility = VISIBLE
+        if (glyph.visibility != GONE) glyph.visibility = GONE
+        if (avatar.visibility != GONE) avatar.visibility = GONE
+        if (badge.visibility != GONE) badge.visibility = GONE
+        if (supporting.visibility != GONE) supporting.visibility = GONE
+        if (trailing.visibility != GONE) trailing.visibility = GONE
         refresh()
     }
 
@@ -785,37 +866,48 @@ internal class RailRow(
         openContainer: Boolean = false,
     ) {
         profile = false
+        isMoreRow = item is NavDrawerItem.More
         accent = sectionAccent(item)
         this.selected = selected
         this.open = open
         this.openContainer = openContainer
-        label.text = item.name(context)
-        avatar.visibility = GONE
-        supporting.visibility = GONE
+        val name = item.name(context)
+        if (label.text != name) label.text = name
+        if (avatar.visibility != GONE) avatar.visibility = GONE
+        if (supporting.visibility != GONE) supporting.visibility = GONE
         // WeaselFin ships its own drawable set; null on every upstream flavor, which falls through to the Font
         // Awesome glyph exactly as before
         val weasel = WeaselNavIcons.navIconFor(context, item)
         if (weasel != null) {
-            icon.setImageResource(weasel)
-            icon.visibility = VISIBLE
-            glyph.visibility = GONE
+            if (boundIconRes != weasel) {
+                boundIconRes = weasel
+                icon.setImageResource(weasel)
+            }
+            if (icon.visibility != VISIBLE) icon.visibility = VISIBLE
+            if (glyph.visibility != GONE) glyph.visibility = GONE
         } else {
-            glyph.text = context.getString(glyphFor(item))
-            glyph.visibility = VISIBLE
-            icon.visibility = GONE
+            val glyphText = context.getString(glyphFor(item))
+            if (glyph.text != glyphText) glyph.text = glyphText
+            if (glyph.visibility != VISIBLE) glyph.visibility = VISIBLE
+            if (icon.visibility != GONE) icon.visibility = GONE
         }
         if (badge > 0) {
-            this.badge.text = if (badge > 9) "9+" else badge.toString()
-            this.badge.visibility = VISIBLE
-        } else {
+            val badgeText = if (badge > 9) "9+" else badge.toString()
+            if (this.badge.text != badgeText) this.badge.text = badgeText
+            if (this.badge.visibility != VISIBLE) this.badge.visibility = VISIBLE
+        } else if (this.badge.visibility != GONE) {
             this.badge.visibility = GONE
         }
         if (item is NavDrawerItem.More) {
-            trailing.setImageResource(
-                if (moreExpanded) R.drawable.lb_shell_ic_arrow_drop_down else R.drawable.lb_shell_ic_keyboard_arrow_left,
-            )
-            trailing.visibility = VISIBLE
-        } else {
+            val trailingRes =
+                if (moreExpanded) R.drawable.lb_shell_ic_arrow_drop_down else R.drawable.lb_shell_ic_keyboard_arrow_left
+            if (boundTrailingRes != trailingRes) {
+                boundTrailingRes = trailingRes
+                trailing.setImageResource(trailingRes)
+            }
+            val trailingVis = if (open) VISIBLE else INVISIBLE
+            if (trailing.visibility != trailingVis) trailing.visibility = trailingVis
+        } else if (trailing.visibility != GONE) {
             trailing.visibility = GONE
         }
         refresh()
@@ -829,20 +921,33 @@ internal class RailRow(
         open: Boolean,
     ) {
         profile = true
+        isMoreRow = false
         accent = NeonColors.VOLT
         selected = false
         this.open = open
         openContainer = false
-        icon.visibility = GONE
-        glyph.visibility = GONE
-        badge.visibility = GONE
-        trailing.visibility = GONE
-        avatar.visibility = VISIBLE
+        if (icon.visibility != GONE) icon.visibility = GONE
+        if (glyph.visibility != GONE) glyph.visibility = GONE
+        if (badge.visibility != GONE) badge.visibility = GONE
+        if (trailing.visibility != GONE) trailing.visibility = GONE
+        if (avatar.visibility != VISIBLE) avatar.visibility = VISIBLE
         // The avatar's colour is dimmed on the collapsed rail (other themes)
         avatar.bind(user.id, user.name, imageUrl, alpha = if (open || neon) 1f else .5f)
-        label.text = user.name ?: user.id.toString()
-        supporting.text = serverName
-        supporting.visibility = VISIBLE
+        val userName = user.name ?: user.id.toString()
+        if (label.text != userName) label.text = userName
+        if (supporting.text != serverName) supporting.text = serverName
+        if (supporting.visibility != VISIBLE) supporting.visibility = VISIBLE
+        refresh()
+    }
+
+    /** Lightweight open/close toggle that avoids re-binding labels, icons, listeners and relayouts */
+    fun setOpen(open: Boolean) {
+        if (this.open == open) return
+        this.open = open
+        if (isMoreRow) {
+            val trailingVis = if (open) VISIBLE else INVISIBLE
+            if (trailing.visibility != trailingVis) trailing.visibility = trailingVis
+        }
         refresh()
     }
 
@@ -857,66 +962,119 @@ internal class RailRow(
 
     private fun refresh() {
         val focused = isFocused
-        // Expanded rows move their contents inside the stroke; collapsed icons and bounds stay put
-        val inset = if (neon && open) context.dpF(8f) else 0f
-        leading.translationX = inset
-        texts.setPadding(inset.roundToInt(), 0, 0, 0)
-        if (neon) {
+        val isNeon = neon
+        val targetTextsVis = if (open) VISIBLE else INVISIBLE
+        if (texts.visibility != targetTextsVis) texts.visibility = targetTextsVis
+        // Expanded rows move their contents inside the stroke; collapsed icons stay put.
+        // Keep texts' start padding constant per theme (texts is INVISIBLE when closed) to avoid relayouts on open/close.
+        val inset = if (isNeon && open) context.dpF(8f) else 0f
+        if (leading.translationX != inset) leading.translationX = inset
+        val insetPx = if (isNeon) context.dp(8) else 0
+        if (insetPx != appliedInsetPx) {
+            appliedInsetPx = insetPx
+            texts.setPadding(insetPx, 0, 0, 0)
+        }
+        var needsInvalidate = false
+        if (isNeon) {
             val a = ApprovedHomeLayout.CARD_APPEARANCE
-            box.insetXPx = context.dpF(max(10f, a.glowSpreadDp.toFloat()) + a.borderWidthDp / 2f)
-            box.set(
-                fill = if (focused) NeonColors.chipOn(accent) else 0,
-                border = if (focused) withAlpha(accent, a.borderOpacityPercent / 100f) else 0,
-                borderDp = a.borderWidthDp.toFloat(),
-                cornerDp = 0f,
-                glow = if (focused) withAlpha(neonGlowAccent(accent), a.glowOpacityPercent / 100f) else 0,
-                glowDp = a.glowSpreadDp.toFloat(),
-            )
+            val insetX = context.dpF(max(10f, a.glowSpreadDp.toFloat()) + a.borderWidthDp / 2f)
+            val fill = if (focused) NeonColors.chipOn(accent) else 0
+            val border = if (focused) withAlpha(accent, a.borderOpacityPercent / 100f) else 0
+            val glow = if (focused) withAlpha(neonGlowAccent(accent), a.glowOpacityPercent / 100f) else 0
+            if (appliedBoxNeon != true || appliedBoxInsetPx != insetX || appliedBoxFill != fill ||
+                appliedBoxBorder != border || appliedBoxGlow != glow || appliedBoxCornerDp != 0f
+            ) {
+                appliedBoxNeon = true
+                appliedBoxInsetPx = insetX
+                appliedBoxFill = fill
+                appliedBoxBorder = border
+                appliedBoxGlow = glow
+                appliedBoxCornerDp = 0f
+                box.insetXPx = insetX
+                box.set(
+                    fill = fill,
+                    border = border,
+                    borderDp = a.borderWidthDp.toFloat(),
+                    cornerDp = 0f,
+                    glow = glow,
+                    glowDp = a.glowSpreadDp.toFloat(),
+                )
+                needsInvalidate = true
+            }
         } else {
             val p = AppTheme.palette
-            box.insetXPx = 0f
-            box.set(
-                fill =
-                    when {
-                        focused -> p.inverseSurface
-                        openContainer && open -> withAlpha(p.surface, .5f)
-                        else -> 0
-                    },
-                cornerDp = 8f,
-            )
+            val fill =
+                when {
+                    focused -> p.inverseSurface
+                    openContainer && open -> withAlpha(p.surface, .5f)
+                    else -> 0
+                }
+            if (appliedBoxNeon != false || appliedBoxInsetPx != 0f || appliedBoxFill != fill ||
+                appliedBoxBorder != 0 || appliedBoxGlow != 0 || appliedBoxCornerDp != 8f
+            ) {
+                appliedBoxNeon = false
+                appliedBoxInsetPx = 0f
+                appliedBoxFill = fill
+                appliedBoxBorder = 0
+                appliedBoxGlow = 0
+                appliedBoxCornerDp = 8f
+                box.insetXPx = 0f
+                box.set(fill = fill, cornerDp = 8f)
+                needsInvalidate = true
+            }
         }
         val content = contentColor(focused)
-        val glyphColor = if (neon) neonGlowAccent(accent) else navItemColor(focused)
-        icon.imageTintList = ColorStateList.valueOf(glyphColor)
-        glyph.setTextColor(glyphColor)
-        trailing.imageTintList = ColorStateList.valueOf(content)
-        if (profile) {
-            if (neon) {
-                ShellType.exo(label, 17f, 600, 1.25f, 0f, TextRole.TITLE_MEDIUM)
-                label.setTextColor(0xFFF0F2F8.toInt())
-                ShellType.exo(supporting, 13f, 400, 1.4f, 0f, TextRole.BODY_SMALL)
-                supporting.setTextColor(0xFF828A9B.toInt())
-            } else {
-                label.applyTextRole(TextRole.TITLE_MEDIUM, weight = 600)
-                label.setTextColor(content)
-                supporting.applyTextRole(TextRole.BODY_SMALL, weight = 400)
-                supporting.setTextColor(content)
-            }
-        } else if (neon) {
-            ShellType.railLabel(label)
-            // The active page remains visible when focus moves to a different sidebar button
-            label.setTextColor(
-                when {
-                    selected && !focused -> accent
-                    focused -> NeonColors.TEXT
-                    else -> 0xFFE1E4EC.toInt()
-                },
-            )
-        } else {
-            label.applyTextRole(TextRole.TITLE_MEDIUM)
-            label.setTextColor(content)
+        val glyphColor = if (isNeon) neonGlowAccent(accent) else navItemColor(focused)
+        if (appliedGlyphColor != glyphColor) {
+            appliedGlyphColor = glyphColor
+            icon.imageTintList = ColorStateList.valueOf(glyphColor)
+            glyph.setTextColor(glyphColor)
+            needsInvalidate = true
         }
-        invalidate()
+        if (appliedContentColor != content) {
+            appliedContentColor = content
+            trailing.imageTintList = ColorStateList.valueOf(content)
+        }
+        val currentTheme = AppTheme.theme
+        val typographyChanged = appliedTextTheme != currentTheme || appliedTextProfile != profile
+        if (typographyChanged) {
+            appliedTextTheme = currentTheme
+            appliedTextProfile = profile
+            if (profile) {
+                if (isNeon) {
+                    ShellType.exo(label, 17f, 600, 1.25f, 0f, TextRole.TITLE_MEDIUM)
+                    ShellType.exo(supporting, 13f, 400, 1.4f, 0f, TextRole.BODY_SMALL)
+                } else {
+                    label.applyTextRole(TextRole.TITLE_MEDIUM, weight = 600)
+                    supporting.applyTextRole(TextRole.BODY_SMALL, weight = 400)
+                }
+            } else if (isNeon) {
+                ShellType.railLabel(label)
+            } else {
+                label.applyTextRole(TextRole.TITLE_MEDIUM)
+            }
+        }
+        val targetLabelColor =
+            when {
+                profile && isNeon -> 0xFFF0F2F8.toInt()
+                profile -> content
+                isNeon && selected && !focused -> accent
+                isNeon && focused -> NeonColors.TEXT
+                isNeon -> 0xFFE1E4EC.toInt()
+                else -> content
+            }
+        if (appliedLabelColor != targetLabelColor) {
+            appliedLabelColor = targetLabelColor
+            label.setTextColor(targetLabelColor)
+        }
+        if (profile) {
+            val targetSupportingColor = if (isNeon) 0xFF828A9B.toInt() else content
+            if (appliedSupportingColor != targetSupportingColor) {
+                appliedSupportingColor = targetSupportingColor
+                supporting.setTextColor(targetSupportingColor)
+            }
+        }
+        if (needsInvalidate || (isNeon && selected && !profile)) invalidate()
     }
 
     /** tv-material drawer item content colours (neonDrawerItemColors on the WeaselTV theme) */
@@ -972,15 +1130,21 @@ internal class RailRow(
             val cy = leading.top + leading.height / 2f
             val r = context.dpF(24f) * .95f
             val g = neonGlowAccent(accent)
-            glowPaint.shader =
-                RadialGradient(
-                    cx,
-                    cy,
-                    r,
-                    intArrayOf(withAlpha(g, .85f * .5f), withAlpha(g, .12f), 0),
-                    floatArrayOf(0f, .5f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
+            if (glowPaint.shader == null || cx != glowCx || cy != glowCy || r != glowR || g != glowColor) {
+                glowCx = cx
+                glowCy = cy
+                glowR = r
+                glowColor = g
+                glowPaint.shader =
+                    RadialGradient(
+                        cx,
+                        cy,
+                        r,
+                        intArrayOf(withAlpha(g, .85f * .5f), withAlpha(g, .12f), 0),
+                        floatArrayOf(0f, .5f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+            }
             canvas.drawCircle(cx, cy, r, glowPaint)
         }
         super.dispatchDraw(canvas)
@@ -1040,6 +1204,10 @@ internal class AvatarView(
     private val letter = TextView(context)
     private val bg = GradientDrawable()
     private var url: String? = null
+    private var outlineNeon = AppTheme.isNeon
+    private var boundTheme: AppThemeColors? = null
+    private var boundBgColor: Int? = null
+    private var boundLetter: String? = null
 
     init {
         image.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1048,6 +1216,15 @@ internal class AvatarView(
         letter.includeFontPadding = false
         addView(letter, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         background = bg
+        outlineProvider =
+            object : ViewOutlineProvider() {
+                override fun getOutline(
+                    view: View,
+                    outline: Outline,
+                ) {
+                    if (outlineNeon) outline.setRect(0, 0, view.width, view.height) else outline.setOval(0, 0, view.width, view.height)
+                }
+            }
         clipToOutline = true
     }
 
@@ -1058,28 +1235,29 @@ internal class AvatarView(
         alpha: Float = 1f,
     ) {
         val neon = AppTheme.isNeon
-        bg.shape = if (neon) GradientDrawable.RECTANGLE else GradientDrawable.OVAL
-        if (neon) {
-            bg.setColor(NeonColors.CARD2)
-            bg.setStroke(context.dp(1), NeonColors.LINE2)
-        } else {
-            bg.setColor(idColor(id, alpha))
-            bg.setStroke(0, 0)
+        val theme = AppTheme.theme
+        val bgColor = if (neon) NeonColors.CARD2 else idColor(id, alpha)
+        if (boundTheme != theme || outlineNeon != neon || boundBgColor != bgColor) {
+            val outlineChanged = outlineNeon != neon
+            outlineNeon = neon
+            boundBgColor = bgColor
+            bg.shape = if (neon) GradientDrawable.RECTANGLE else GradientDrawable.OVAL
+            bg.setColor(bgColor)
+            if (neon) bg.setStroke(context.dp(1), NeonColors.LINE2) else bg.setStroke(0, 0)
+            if (outlineChanged) invalidateOutline()
         }
-        outlineProvider =
-            object : ViewOutlineProvider() {
-                override fun getOutline(
-                    view: View,
-                    outline: Outline,
-                ) {
-                    if (neon) outline.setRect(0, 0, view.width, view.height) else outline.setOval(0, 0, view.width, view.height)
-                }
-            }
-        letter.text = (name ?: id.toString()).firstOrNull()?.uppercase() ?: "?"
-        ShellType.numeral(letter, 14f)
-        letter.typeface = if (neon) AppFonts.body(context, 700) else AppFonts.body(context, 400)
-        letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        letter.setTextColor(AppTheme.palette.onSurface)
+        val nextLetter = (name ?: id.toString()).firstOrNull()?.uppercase() ?: "?"
+        if (boundLetter != nextLetter) {
+            boundLetter = nextLetter
+            letter.text = nextLetter
+        }
+        if (boundTheme != theme) {
+            boundTheme = theme
+            ShellType.numeral(letter, 14f)
+            letter.typeface = if (neon) AppFonts.body(context, 700) else AppFonts.body(context, 400)
+            letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            letter.setTextColor(AppTheme.palette.onSurface)
+        }
         if (imageUrl != url) {
             url = imageUrl
             if (imageUrl.isNullOrBlank()) {

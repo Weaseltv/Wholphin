@@ -118,9 +118,15 @@ class LatestNextUpSchedulerService
 
         init {
             activity.lifecycleScope.launch(WholphinDispatchers.Main + ExceptionHandler()) {
+                var hadSession = false
                 serverRepository.current
                     .distinctUntilChanged { before, after -> before.isSameIdentity(after) }
                     .collect { user ->
+                        if (user == null) {
+                            if (!hadSession) return@collect
+                        } else {
+                            hadSession = true
+                        }
                         try {
                             syncWork(user)
                         } catch (ex: CancellationException) {

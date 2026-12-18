@@ -1,15 +1,21 @@
 package com.github.damontecres.wholphin.services
 
 import android.content.Context
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.size.Scale
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import com.github.damontecres.wholphin.leanback.widget.card.CardImages
 import com.github.damontecres.wholphin.preferences.HomePagePreferences
+import com.github.damontecres.wholphin.preferences.PrefContentScale
 import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.main.settings.Library
 import com.github.damontecres.wholphin.ui.util.StringProvider
@@ -27,6 +33,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.UserPolicy
 import timber.log.Timber
@@ -38,6 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.days
 
 /**
@@ -80,6 +88,10 @@ class SavedHome
             /** The opening keeps its own verified bytes only until this read is completed or rejected. */
             @Transient
             internal var deferredRows: DeferredRows? = null
+
+            /** True once [preloadOpeningPosters] has already enqueued this snapshot's opening posters into Coil. */
+            @Transient
+            internal var postersPreloaded: Boolean = false
         }
 
         @Serializable
@@ -178,6 +190,16 @@ class SavedHome
             UserItemDataDto.serializer()
         }
 
+        /**
+         * Strictly private speculative decode started only on an unprotected single-profile adult TV while
+         * GET /Users/Me is in flight. Never touches [opening], emits no PerfTrace markers, and is cancelled
+         * and discarded unless live verification confirms the same adult profile.
+         */
+        internal fun decodeSpeculative(user: JellyfinUser): Saved? {
+            if (!PerfFeatures.home || isKidOrUnknown(user)) return null
+            return readCandidate(user, trace = null, preview = true)
+        }
+
         /** Only the cold, gated restore starts this read. The first Home consumes it, even on a miss. */
         internal fun prepare(
             scope: CoroutineScope,
@@ -197,8 +219,78 @@ class SavedHome
                         ) {
                             return@async null
                         }
-                        readCandidate(user, trace, preview = true)?.takeIf { repository.sessionEpoch.value == epoch }
+                        val ready =
+                            readCandidate(user, trace, preview = true)?.takeIf { repository.sessionEpoch.value == epoch }
+                        if (ready != null && repository.currentUser == user &&
+                            repository.currentUserDto?.let { it.id == user.id && permitsSnapshot(it.policy) } == true &&
+                            adultSession() && repository.sessionEpoch.value == epoch
+                        ) {
+                            preloadOpeningPosters(context, ready)
+                            ready.postersPreloaded = true
+                        }
+                        ready
                     } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Home snapshot unavailable")
+                        null
+                    }
+                }
+            opening.getAndSet(Opening(epoch, revision, read))?.read?.cancel()
+        }
+
+        /**
+         * Adopts a private [predecoded] speculative snapshot ONLY after live verification confirms the
+         * published adult session, policy, profileRowId, epoch, and file revision.
+         */
+        internal fun prepare(
+            scope: CoroutineScope,
+            repository: ServerRepository,
+            user: JellyfinUser,
+            predecoded: Deferred<Saved?>,
+        ) {
+            if (!PerfFeatures.home || isKidOrUnknown(user)) {
+                predecoded.cancel()
+                return
+            }
+            val epoch = repository.sessionEpoch.value
+            val revision = currentRevision()
+            val trace = PerfTrace.token()
+            val read =
+                scope.async(WholphinDispatchers.IO) {
+                    try {
+                        val dto = repository.currentUserDto
+                        if (repository.currentUser != user || dto == null || dto.id != user.id || !permitsSnapshot(dto.policy) ||
+                            !adultSession() || repository.sessionEpoch.value != epoch
+                        ) {
+                            predecoded.cancel()
+                            return@async null
+                        }
+                        val candidate = predecoded.await()
+                        val verified =
+                            if (candidate != null && isCurrentCopy(candidate) &&
+                                candidate.serverId == user.serverId.toString() &&
+                                candidate.userId == user.id.toString() &&
+                                candidate.profileRowId == user.rowId &&
+                                fresh(candidate)
+                            ) {
+                                PerfTrace.stage("home_cache_start", trace)
+                                PerfTrace.stage("home_cache_read", trace)
+                                PerfTrace.stage("home_cache_decoded", trace)
+                                candidate.takeIf { repository.sessionEpoch.value == epoch }
+                            } else {
+                                readCandidate(user, trace, preview = true)?.takeIf { repository.sessionEpoch.value == epoch }
+                            }
+                        if (verified != null && repository.currentUser == user &&
+                            repository.currentUserDto?.let { it.id == user.id && permitsSnapshot(it.policy) } == true &&
+                            adultSession() && repository.sessionEpoch.value == epoch
+                        ) {
+                            preloadOpeningPosters(context, verified)
+                            verified.postersPreloaded = true
+                        }
+                        verified
+                    } catch (ex: CancellationException) {
+                        predecoded.cancel()
                         throw ex
                     } catch (ex: Exception) {
                         Timber.w(ex, "Home snapshot unavailable")
@@ -529,12 +621,26 @@ class SavedHome
                 policy: UserPolicy? = null,
             ): String = layoutKey(settings, prefs, policy, BuildConfig.VERSION_CODE)
 
+            private data class LayoutKeyInput(
+                val settings: HomePageResolvedSettings,
+                val prefs: HomePagePreferences,
+                val policy: UserPolicy?,
+                val versionCode: Int,
+            )
+
+            private val layoutKeyCache =
+                object : LinkedHashMap<LayoutKeyInput, String>(8, 0.75f, true) {
+                    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LayoutKeyInput, String>?): Boolean = size > 8
+                }
+
             internal fun layoutKey(
                 settings: HomePageResolvedSettings,
                 prefs: HomePagePreferences,
                 policy: UserPolicy?,
                 versionCode: Int,
             ): String {
+                val cacheKey = LayoutKeyInput(settings, prefs, policy, versionCode)
+                synchronized(layoutKeyCache) { layoutKeyCache[cacheKey] }?.let { return it }
                 val digest = MessageDigest.getInstance("SHA-256")
                 if (BuildConfig.FLAVOR == "weaselfin") {
                     // The combined row's displayed title differs from its settings title.
@@ -546,7 +652,9 @@ class SavedHome
                 }
                 digest.update(json.encodeToString(settings.rows.map { it.config }).encodeToByteArray())
                 digest.update(prefs.toByteArray())
-                return digest.digest().toHexString()
+                return digest.digest().toHexString().also { computed ->
+                    synchronized(layoutKeyCache) { layoutKeyCache[cacheKey] = computed }
+                }
             }
 
             /** Removes the saved Home of profile [userId] on [serverId]: the profile was removed from this TV */
@@ -578,6 +686,60 @@ class SavedHome
                             }?.forEach { it.delete() }
                     }
                 }.onFailure { Timber.w(it, "Couldn't remove the saved Homes") }
+            }
+
+            /**
+             * Pre-decodes the first visible Home posters into Coil's MemoryCache immediately after
+             * adult session verification, matching [com.github.damontecres.wholphin.leanback.widget.card.BannerCardView]
+             * exact dimensions and Coil [Scale] so the first bound frame hits MemoryCache in 0 ms.
+             */
+            internal fun preloadOpeningPosters(
+                context: Context,
+                saved: Saved,
+                limit: Int = 10,
+            ) {
+                runCatching {
+                    val density = context.resources?.displayMetrics?.density ?: return
+                    if (density <= 0f) return
+                    val imageUrlService = CardImages.imageUrlService(context)
+                    val loader = SingletonImageLoader.get(context)
+                    var enqueued = 0
+                    for (savedRow in saved.rows) {
+                        if (enqueued >= limit) break
+                        if (savedRow.pending || savedRow.items.isEmpty()) continue
+                        val options = ApprovedHomeLayout.applyPresentation(savedRow.viewOptions)
+                        val heightPx = (options.heightDp * density).roundToInt()
+                        if (heightPx <= 0) continue
+                        for (savedItem in savedRow.items) {
+                            if (enqueued >= limit) break
+                            val item = savedItem.item
+                            val episode = item.type == BaseItemKind.EPISODE
+                            val ratio = if (episode) options.episodeAspectRatio.ratio else options.aspectRatio.ratio
+                            val widthPx = (options.heightDp * ratio * density).roundToInt()
+                            if (widthPx <= 0) continue
+                            val imageType = if (episode) options.episodeImageType.imageType else options.imageType.imageType
+                            val prefScale = if (episode) options.episodeContentScale else options.contentScale
+                            val coilScale =
+                                when (prefScale) {
+                                    PrefContentScale.CROP, PrefContentScale.FILL -> Scale.FILL
+                                    else -> Scale.FIT
+                                }
+                            val url =
+                                item.imageUrlOverride
+                                    ?: imageUrlService.getItemImageUrl(item, imageType, null, heightPx, options.useSeries)
+                                    ?: continue
+                            loader.enqueue(
+                                ImageRequest
+                                    .Builder(context)
+                                    .data(url)
+                                    .size(widthPx, heightPx)
+                                    .scale(coilScale)
+                                    .build(),
+                            )
+                            enqueued++
+                        }
+                    }
+                }
             }
 
             /** Removes saved Homes past [MAX_AGE] (eg of profiles no longer here), then the oldest beyond [MAX_FILES] */

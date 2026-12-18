@@ -23,6 +23,8 @@ import com.github.damontecres.wholphin.ui.nav.Destination
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserPolicy
 import timber.log.Timber
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.UUID
 
 /**
@@ -53,6 +55,9 @@ internal class PageContainer(
         clipToPadding = false
     }
 
+    /** Views kept laid-out as [View.INVISIBLE] instead of [View.GONE] while their fragment is hidden. */
+    private val invisibleOnHide = Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+
     /** Park focus on the sink */
     fun park(): Boolean {
         sink.isFocusable = true
@@ -60,6 +65,35 @@ internal class PageContainer(
     }
 
     val parked: Boolean get() = sink.isFocused
+
+    internal fun keepInvisibleOnHide(view: View) {
+        invisibleOnHide.add(view)
+        if (view.visibility == View.GONE) view.visibility = View.INVISIBLE
+    }
+
+    internal fun clearKeepInvisible(view: View) {
+        invisibleOnHide.remove(view)
+    }
+
+    override fun onViewRemoved(child: View?) {
+        super.onViewRemoved(child)
+        if (child != null) invisibleOnHide.remove(child)
+    }
+
+    override fun onMeasure(
+        widthMeasureSpec: Int,
+        heightMeasureSpec: Int,
+    ) {
+        if (invisibleOnHide.isNotEmpty()) {
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE && child in invisibleOnHide) {
+                    child.visibility = View.INVISIBLE
+                }
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
 }
 
 /**
@@ -89,8 +123,11 @@ internal class NavHost(
     interface Callbacks {
         val preferences: UserPreferences?
 
-        /** Null outside a verified adult library on the current member's menu. */
+        /** Null outside a verified adult library / drawer page on the current member's menu. */
         fun menuSession(destination: Destination): MenuSession?
+
+        /** Null outside a verified adult session (for pop-retained adult detail shells). */
+        fun adultSession(destination: Destination): MenuSession? = menuSession(destination)
 
         /** The page style of [destination] under [stack] (ApplicationContent's CompositionLocals) */
         fun pageStyle(
@@ -127,39 +164,176 @@ internal class NavHost(
         )
     }
 
+    private enum class RetentionKind { NONE, DRAWER, COLLECTION_DETAIL, MOVIE_DETAIL }
+
     private class Entry(
         val destination: Destination,
         val key: String,
         val fragment: DestinationFragment,
         val session: MenuSession? = null,
+        val retentionKind: RetentionKind = RetentionKind.NONE,
     ) {
         var originalFocusability: Int? = null
+        var hiddenAt: Long = 0L
     }
 
     private val entries = ArrayList<Entry>()
     private val keepLibrary by lazy {
         PerfFeatures.navigation && container.context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == false
     }
-    private var library: Entry? = null
-    private var hiddenAt = 0L
-    private val expireLibrary = Runnable { discardLibrary() }
+    private val drawerPool = LinkedHashMap<Destination, Entry>(MAX_DRAWER_SLOTS + 1, 0.75f, true)
+    private var retainedCollection: Entry? = null
+    private var retainedMovie: Entry? = null
+    private val expireRetained = Runnable { purgeExpired() }
 
-    private fun reusable(entry: Entry): Boolean =
-        entry.session != null && entry.session == callbacks.menuSession(entry.destination) &&
-            callbacks.mayOpen(entry.destination) && entry.fragment.isAdded &&
-            entry.fragment.view?.isAttachedToWindow == true && entry.fragment.canReuseFromMenu()
+    private var applying = false
+    private var pendingStack: List<Destination>? = null
 
-    private fun takeLibrary(): Entry? {
-        val held = library ?: return null
-        library = null
-        container.removeCallbacks(expireLibrary)
-        return held
+    private fun ttlFor(kind: RetentionKind): Long =
+        when (kind) {
+            RetentionKind.DRAWER -> KEEP_DRAWER_MS
+            RetentionKind.COLLECTION_DETAIL -> KEEP_COLLECTION_MS
+            RetentionKind.MOVIE_DETAIL -> KEEP_MOVIE_MS
+            RetentionKind.NONE -> 0L
+        }
+
+    private fun isFresh(
+        entry: Entry,
+        now: Long,
+    ): Boolean = now - entry.hiddenAt in 0 until ttlFor(entry.retentionKind)
+
+    private fun isRetainableDrawerDestination(destination: Destination): Boolean =
+        when (destination) {
+            is Destination.MediaItem -> true
+            Destination.Favorites -> true
+            is Destination.Discover -> destination.focusRequestId == null
+            else -> false
+        }
+
+    private fun reusableFromMenu(entry: Entry): Boolean =
+        entry.retentionKind == RetentionKind.DRAWER &&
+            entry.session != null &&
+            entry.session == callbacks.menuSession(entry.destination) &&
+            callbacks.mayOpen(entry.destination) &&
+            entry.fragment.isAdded &&
+            entry.fragment.view?.isAttachedToWindow == true &&
+            entry.fragment.canReuseFromMenu()
+
+    private fun reusableOnPop(entry: Entry): Boolean =
+        (entry.retentionKind == RetentionKind.COLLECTION_DETAIL || entry.retentionKind == RetentionKind.MOVIE_DETAIL) &&
+            entry.session != null &&
+            entry.session == callbacks.adultSession(entry.destination) &&
+            callbacks.mayOpen(entry.destination) &&
+            entry.fragment.isAdded &&
+            entry.fragment.view?.isAttachedToWindow == true &&
+            entry.fragment.canReuseOnPop()
+
+    private fun blockFocus(entry: Entry) {
+        (entry.fragment.view as? ViewGroup)?.let { page ->
+            if (entry.originalFocusability == null) {
+                entry.originalFocusability = page.descendantFocusability
+            }
+            page.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+    }
+
+    private fun restoreFocusability(
+        entry: Entry,
+        view: View,
+    ) {
+        if (view is ViewGroup) {
+            entry.originalFocusability?.let { view.descendantFocusability = it }
+        }
+        entry.originalFocusability = null
+    }
+
+    private fun scheduleExpiry() {
+        container.removeCallbacks(expireRetained)
+        val now = SystemClock.elapsedRealtime()
+        var minDelay = Long.MAX_VALUE
+        for (entry in drawerPool.values) {
+            val remaining = entry.hiddenAt + KEEP_DRAWER_MS - now
+            if (remaining < minDelay) minDelay = remaining
+        }
+        retainedCollection?.let { entry ->
+            val remaining = entry.hiddenAt + KEEP_COLLECTION_MS - now
+            if (remaining < minDelay) minDelay = remaining
+        }
+        retainedMovie?.let { entry ->
+            val remaining = entry.hiddenAt + KEEP_MOVIE_MS - now
+            if (remaining < minDelay) minDelay = remaining
+        }
+        if (minDelay != Long.MAX_VALUE) {
+            container.postDelayed(expireRetained, minDelay.coerceAtLeast(1L))
+        }
+    }
+
+    private fun purgeExpired() {
+        val now = SystemClock.elapsedRealtime()
+        val expired = mutableListOf<Entry>()
+        val drawerIt = drawerPool.entries.iterator()
+        while (drawerIt.hasNext()) {
+            val entry = drawerIt.next().value
+            if (!isFresh(entry, now) || !entry.fragment.isAdded || entry.session != callbacks.menuSession(entry.destination)) {
+                drawerIt.remove()
+                expired += entry
+            }
+        }
+        retainedCollection?.let { entry ->
+            if (!isFresh(entry, now) || !entry.fragment.isAdded || entry.session != callbacks.adultSession(entry.destination)) {
+                retainedCollection = null
+                expired += entry
+            }
+        }
+        retainedMovie?.let { entry ->
+            if (!isFresh(entry, now) || !entry.fragment.isAdded || entry.session != callbacks.adultSession(entry.destination)) {
+                retainedMovie = null
+                expired += entry
+            }
+        }
+        if (expired.isNotEmpty()) {
+            if (!fm.isDestroyed) {
+                val tx = fm.beginTransaction().setReorderingAllowed(true)
+                expired.forEach { entry ->
+                    entry.fragment.view?.let(container::clearKeepInvisible)
+                    tx.remove(entry.fragment)
+                }
+                tx.commitNowAllowingStateLoss()
+            }
+            expired.forEach { NavHostState.unregister(it.key) }
+        }
+        scheduleExpiry()
+    }
+
+    private fun takeAllRetained(): List<Entry> {
+        container.removeCallbacks(expireRetained)
+        if (drawerPool.isEmpty() && retainedCollection == null && retainedMovie == null) return emptyList()
+        val all = ArrayList<Entry>(drawerPool.size + 2)
+        all.addAll(drawerPool.values)
+        drawerPool.clear()
+        retainedCollection?.let {
+            all += it
+            retainedCollection = null
+        }
+        retainedMovie?.let {
+            all += it
+            retainedMovie = null
+        }
+        return all
     }
 
     fun discardLibrary() {
-        val held = takeLibrary() ?: return
-        NavHostState.unregister(held.key)
-        if (!fm.isDestroyed) fm.beginTransaction().remove(held.fragment).commitNowAllowingStateLoss()
+        val held = takeAllRetained()
+        if (held.isEmpty()) return
+        held.forEach {
+            it.fragment.view?.let(container::clearKeepInvisible)
+            NavHostState.unregister(it.key)
+        }
+        if (!fm.isDestroyed) {
+            val tx = fm.beginTransaction().setReorderingAllowed(true)
+            held.forEach { tx.remove(it.fragment) }
+            tx.commitNowAllowingStateLoss()
+        }
     }
 
     /** Pages are only built while the signed-in app content shows */
@@ -233,8 +407,15 @@ internal class NavHost(
     /** Remove every page now, without animation */
     fun clearAll() {
         pendingFocus = null
-        takeLibrary()?.let { NavHostState.unregister(it.key) }
-        entries.forEach { NavHostState.unregister(it.key) }
+        pendingStack = null
+        takeAllRetained().forEach {
+            it.fragment.view?.let(container::clearKeepInvisible)
+            NavHostState.unregister(it.key)
+        }
+        entries.forEach {
+            it.fragment.view?.let(container::clearKeepInvisible)
+            NavHostState.unregister(it.key)
+        }
         if (fm.isDestroyed) {
             entries.clear()
             return
@@ -282,11 +463,33 @@ internal class NavHost(
     /** Follow [stack]; empty stacks (a caller's clear() before addAll()) are ignored */
     fun apply(stack: List<Destination>) {
         if (!active || stack.isEmpty() || fm.isDestroyed) return
-        val old = entries.map { it.destination }
-        if (old == stack) {
-            refreshStyles()
+        if (applying) {
+            pendingStack = stack
             return
         }
+        var next: List<Destination>? = stack
+        applying = true
+        try {
+            while (next != null) {
+                val current = next
+                next = null
+                applyNow(current)
+                if (!active || fm.isDestroyed) {
+                    pendingStack = null
+                    break
+                }
+                next = pendingStack
+                pendingStack = null
+            }
+        } finally {
+            applying = false
+        }
+    }
+
+    private fun applyNow(stack: List<Destination>) {
+        if (!active || stack.isEmpty() || fm.isDestroyed) return
+        val old = entries.map { it.destination }
+        if (old == stack) return
         var common = 0
         while (common < old.size && common < stack.size && old[common] == stack[common]) common++
         val pop = old.isNotEmpty() && stack.size < old.size && common == stack.size
@@ -300,66 +503,180 @@ internal class NavHost(
         pendingFocus = null
         removed.forEach { it.fragment.isTopScreen = false }
 
-        // [Home, Movies] -> [Home, TV] replaces a page rather than pushing it. Reuse the real
-        // attached Leanback rows on the reverse switch. A session, preference or style change
-        // always takes the regular creation path. Never reuse a page nested below another library.
+        // Keep up to MAX_DRAWER_SLOTS verified adult drawer shells and 1 adult streaming collection +
+        // 1 adult movie detail shell off-stack (INVISIBLE, focus-blocked). Any session/policy/style
+        // mismatch, Home reload, or full-screen navigation evicts immediately.
         val sameHome = common == 1 && stack.first() is Destination.Home
-        val outgoing = removed.singleOrNull()?.takeIf { sameHome && reusable(it) }
-        val previous = library
-        val reopening =
-            previous?.takeIf {
-                sameHome && stack.size == 2 && stack.last() == it.destination &&
-                    SystemClock.elapsedRealtime() - hiddenAt in 0 until KEEP_LIBRARY_MS &&
-                    it.fragment.isHidden && reusable(it) &&
-                    it.fragment.pageStyle == callbacks.pageStyle(stack, it.destination)
+        val now = SystemClock.elapsedRealtime()
+        val evictAll = common == 0 || stack.last().fullScreen
+        val candidateOutgoing = removed.singleOrNull()?.takeIf { !evictAll }
+        val outgoing =
+            candidateOutgoing?.takeIf {
+                (sameHome && reusableFromMenu(it)) || (pop && reusableOnPop(it))
             }
-        if (previous != null && (
-                reopening != null || outgoing != null || common == 0 || stack.last().fullScreen ||
-                    previous.destination == stack.last() || previous.session != callbacks.menuSession(previous.destination)
-            )
-        ) {
-            takeLibrary()
-            if (reopening == null) {
-                tx.remove(previous.fragment)
-                NavHostState.unregister(previous.key)
+
+        var reopening: Entry? = null
+        if (!pop && !evictAll && stack.size - common == 1) {
+            val target = stack.last()
+            if (sameHome && stack.size == 2) {
+                val cachedDrawer = drawerPool[target]
+                if (cachedDrawer != null &&
+                    isFresh(cachedDrawer, now) &&
+                    cachedDrawer.fragment.isHidden &&
+                    reusableFromMenu(cachedDrawer) &&
+                    cachedDrawer.fragment.pageStyle == callbacks.pageStyle(stack, target)
+                ) {
+                    drawerPool.remove(target)
+                    reopening = cachedDrawer
+                }
+            }
+            if (reopening == null && target is Destination.MediaItem) {
+                val slot =
+                    when (target.type) {
+                        BaseItemKind.BOX_SET -> retainedCollection
+                        BaseItemKind.MOVIE -> retainedMovie
+                        else -> null
+                    }
+                if (slot != null &&
+                    slot.destination == target &&
+                    isFresh(slot, now) &&
+                    slot.fragment.isHidden &&
+                    reusableOnPop(slot) &&
+                    slot.fragment.pageStyle == callbacks.pageStyle(stack, target) &&
+                    slot.fragment.preparePopReopen(target)
+                ) {
+                    if (target.type == BaseItemKind.BOX_SET) retainedCollection = null else retainedMovie = null
+                    slot.fragment.destinationOrNull = target
+                    NavHostState.register(slot.key, target)
+                    reopening = slot
+                }
             }
         }
+
+        val evicted = mutableListOf<Entry>()
+        if (evictAll) {
+            evicted.addAll(takeAllRetained())
+        } else {
+            val targetLast = stack.last()
+            val drawerIt = drawerPool.entries.iterator()
+            while (drawerIt.hasNext()) {
+                val entry = drawerIt.next().value
+                if (!isFresh(entry, now) ||
+                    !entry.fragment.isAdded ||
+                    entry.session != callbacks.menuSession(entry.destination) ||
+                    !callbacks.mayOpen(entry.destination) ||
+                    entry.destination == targetLast
+                ) {
+                    drawerIt.remove()
+                    evicted += entry
+                }
+            }
+            retainedCollection?.let { entry ->
+                if (!isFresh(entry, now) ||
+                    !entry.fragment.isAdded ||
+                    entry.session != callbacks.adultSession(entry.destination) ||
+                    !callbacks.mayOpen(entry.destination) ||
+                    entry.destination == targetLast ||
+                    outgoing?.retentionKind == RetentionKind.COLLECTION_DETAIL
+                ) {
+                    retainedCollection = null
+                    evicted += entry
+                }
+            }
+            retainedMovie?.let { entry ->
+                if (!isFresh(entry, now) ||
+                    !entry.fragment.isAdded ||
+                    entry.session != callbacks.adultSession(entry.destination) ||
+                    !callbacks.mayOpen(entry.destination) ||
+                    entry.destination == targetLast ||
+                    outgoing?.retentionKind == RetentionKind.MOVIE_DETAIL
+                ) {
+                    retainedMovie = null
+                    evicted += entry
+                }
+            }
+            if (outgoing != null && outgoing.retentionKind == RetentionKind.DRAWER) {
+                drawerPool.remove(outgoing.destination)?.let { evicted += it }
+                while (drawerPool.size >= MAX_DRAWER_SLOTS) {
+                    val eldest = drawerPool.entries.iterator().next()
+                    evicted += eldest.value
+                    drawerPool.remove(eldest.key)
+                }
+            }
+        }
+        evicted.forEach { entry ->
+            entry.fragment.view?.let(container::clearKeepInvisible)
+            tx.remove(entry.fragment)
+        }
+
+        val popTargetIsHome = pop && entries[common - 1].destination is Destination.Home
         if (pop) {
-            tx.setCustomAnimations(0, R.animator.lb_shell_page_exit)
+            if (!popTargetIsHome && outgoing == null) {
+                tx.setCustomAnimations(0, R.animator.lb_shell_page_exit)
+            }
         } else if (oldTop != null && reopening == null) {
-            tx.setCustomAnimations(R.animator.lb_shell_page_enter, R.animator.lb_shell_page_hold)
+            if (outgoing != null) {
+                tx.setCustomAnimations(R.animator.lb_shell_page_enter, 0)
+            } else {
+                tx.setCustomAnimations(R.animator.lb_shell_page_enter, R.animator.lb_shell_page_hold)
+            }
         }
+
         if (outgoing != null) {
             outgoing.fragment.focusToRestore = null
-            outgoing.fragment.backdropToRestore = null
-            outgoing.fragment.onKeptFromMenu()
-            (outgoing.fragment.view as? ViewGroup)?.let { page ->
-                outgoing.originalFocusability = page.descendantFocusability
-                page.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            outgoing.fragment.backdropToRestore =
+                callbacks.currentBackdrop().takeIf { it != BackdropResult.NONE }
+            if (outgoing.retentionKind == RetentionKind.DRAWER) {
+                outgoing.fragment.onKeptFromMenu()
+                drawerPool[outgoing.destination] = outgoing
+            } else {
+                outgoing.fragment.onKeptOnPop()
+                if (outgoing.retentionKind == RetentionKind.COLLECTION_DETAIL) {
+                    retainedCollection = outgoing
+                } else {
+                    retainedMovie = outgoing
+                }
             }
+            blockFocus(outgoing)
+            outgoing.fragment.view?.let(container::keepInvisibleOnHide)
+            outgoing.hiddenAt = now
             tx.hide(outgoing.fragment)
-            library = outgoing
-            hiddenAt = SystemClock.elapsedRealtime()
-            container.postDelayed(expireLibrary, KEEP_LIBRARY_MS)
         }
+
         val discarded = if (outgoing == null) removed else emptyList()
         if (pop) {
-            discarded.forEach { tx.remove(it.fragment) }
-            tx.show(entries[common - 1].fragment)
+            discarded.forEach {
+                it.fragment.view?.let(container::clearKeepInvisible)
+                tx.remove(it.fragment)
+            }
+            val targetEntry = entries[common - 1]
+            targetEntry.fragment.view?.let { page ->
+                container.clearKeepInvisible(page)
+                restoreFocusability(targetEntry, page)
+            }
+            tx.show(targetEntry.fragment)
         } else {
-            discarded.forEach { tx.remove(it.fragment) }
+            discarded.forEach {
+                it.fragment.view?.let(container::clearKeepInvisible)
+                tx.remove(it.fragment)
+            }
             if (removed.isEmpty() && oldTop != null) {
                 // What to restore when this page is shown again: taken now, because when the page above is removed
                 // later, Android moves focus into this page by itself and that would overwrite lastFocused
                 oldTop.fragment.focusToRestore = oldTop.fragment.lastFocused
                 oldTop.fragment.backdropToRestore = callbacks.currentBackdrop()
+                blockFocus(oldTop)
+                oldTop.fragment.view?.let { page ->
+                    if (page.isLaidOut || page.visibility == View.VISIBLE) container.keepInvisibleOnHide(page)
+                }
                 tx.hide(oldTop.fragment)
             }
             for (i in common until stack.size) {
-                val entry = reopening ?: create(stack, i)
+                val entry = if (i == stack.lastIndex && reopening != null) reopening else create(stack, i)
                 if (entry === reopening) {
                     val page = entry.fragment.requireView()
-                    if (page is ViewGroup) entry.originalFocusability?.let { page.descendantFocusability = it }
+                    container.clearKeepInvisible(page)
+                    restoreFocusability(entry, page)
                     callbacks.layoutPage(entry.fragment, page)
                     tx.show(entry.fragment)
                 } else {
@@ -373,25 +690,50 @@ internal class NavHost(
         entries.addAll(added)
         entries.forEachIndexed { i, e -> e.fragment.isTopScreen = i == entries.lastIndex }
         tx.commitNowAllowingStateLoss()
-        // A retained view may still have the exit animator's terminal alpha after Back.
-        reopening?.fragment?.view?.alpha = 1f
+
+        // Ensure kept/under-stack pages stay INVISIBLE (not GONE) so returning skips measure+layout.
+        outgoing?.fragment?.view?.let { if (outgoing.fragment.isHidden && it.visibility == View.GONE) it.visibility = View.INVISIBLE }
+        if (!pop && removed.isEmpty() && oldTop != null && oldTop.fragment.isHidden) {
+            oldTop.fragment.view?.let { if (it.visibility == View.GONE) it.visibility = View.INVISIBLE }
+        }
+        // A retained or popped-to view may still carry an old animator's alpha.
+        if (reopening != null || pop) {
+            entries
+                .lastOrNull()
+                ?.fragment
+                ?.view
+                ?.alpha = 1f
+        }
+
         val trip = NavTiming.current()
         entries.lastOrNull()?.fragment?.view?.doOnPreDraw {
             NavTiming.destinationFrame(it, trip)
         }
         discarded.forEach { NavHostState.unregister(it.key) }
-        if (reopening != null) NavTiming.mark("library reused", trip, once = true)
-        refreshStyles()
+        evicted.forEach { NavHostState.unregister(it.key) }
+        if (reopening != null) {
+            if (reopening.retentionKind == RetentionKind.DRAWER) {
+                NavTiming.mark("library reused", trip, once = true)
+            } else {
+                NavTiming.mark("detail reused", trip, once = true)
+            }
+        }
+        scheduleExpiry()
 
         val newTop = entries.last()
         callbacks.onTopChanged(newTop.fragment, pop)
-        val savedBackdrop = newTop.fragment.backdropToRestore.takeIf { pop }
+        val savedBackdrop =
+            newTop.fragment.backdropToRestore.takeIf {
+                pop || (reopening != null && it != null && it != BackdropResult.NONE)
+            }
         newTop.fragment.backdropToRestore = null
         if (savedBackdrop != null) {
-            // Back to a covered page: the backdrop it showed, as its Compose page re-submitted on returning
+            // Back to a covered page or returning to a retained page that had a backdrop
             callbacks.restoreBackdrop(savedBackdrop)
         } else if (callbacks.mayOpen(newTop.destination) && clearsBackdrop(newTop.destination)) {
-            callbacks.clearBackdrop()
+            if (reopening == null || (newTop.fragment.view?.hasFocus() != true && callbacks.currentBackdrop() != BackdropResult.NONE)) {
+                callbacks.clearBackdrop()
+            }
         }
         // Focus: a page reached from the menu takes focus itself once it can (the menu keeps it meanwhile); going back
         // with focus in the menu leaves it there; otherwise the new page takes it, or it waits on the sink
@@ -422,17 +764,36 @@ internal class NavHost(
         NavHostState.register(key, destination)
         fragment.pageStyle = callbacks.pageStyle(stack, destination)
         if (!allowed) container.post { callbacks.onBlocked(destination) }
-        val scope =
-            if (index == 1 && allowed && destination is Destination.MediaItem && keepLibrary) {
-                callbacks.menuSession(destination)
-            } else {
-                null
+
+        var scope: MenuSession? = null
+        var retentionKind = RetentionKind.NONE
+        if (allowed && keepLibrary) {
+            if (index == 1 && stack.firstOrNull() is Destination.Home && isRetainableDrawerDestination(destination)) {
+                scope = callbacks.menuSession(destination)
+                if (scope != null) retentionKind = RetentionKind.DRAWER
             }
-        return Entry(destination, key, fragment, scope)
+            if (scope == null && index >= 1 && destination is Destination.MediaItem) {
+                when (destination.type) {
+                    BaseItemKind.BOX_SET -> {
+                        scope = callbacks.adultSession(destination)
+                        if (scope != null) retentionKind = RetentionKind.COLLECTION_DETAIL
+                    }
+
+                    BaseItemKind.MOVIE -> {
+                        scope = callbacks.adultSession(destination)
+                        if (scope != null) retentionKind = RetentionKind.MOVIE_DETAIL
+                    }
+
+                    else -> {}
+                }
+            }
+        }
+        return Entry(destination, key, fragment, scope, retentionKind)
     }
 
     /** Recompute every page's style (side menu items or Home settings changed) */
     fun refreshStyles() {
+        if (entries.isEmpty()) return
         val stack = entries.map { it.destination }
         entries.forEach { it.fragment.pageStyle = callbacks.pageStyle(stack, it.destination) }
     }
@@ -491,7 +852,10 @@ internal class NavHost(
 
     companion object {
         const val TAG_PREFIX = "lb_page:"
-        private const val KEEP_LIBRARY_MS = 30_000L
+        private const val MAX_DRAWER_SLOTS = 6
+        private const val KEEP_DRAWER_MS = 300_000L
+        private const val KEEP_COLLECTION_MS = 60_000L
+        private const val KEEP_MOVIE_MS = 30_000L
 
         fun isDescendant(
             view: View,

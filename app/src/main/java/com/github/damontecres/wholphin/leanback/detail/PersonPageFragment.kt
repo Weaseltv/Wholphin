@@ -37,6 +37,8 @@ import com.github.damontecres.wholphin.leanback.widget.card.loadImageUrl
 import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLayout
 import com.github.damontecres.wholphin.leanback.widget.text.OverviewTextView
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailRowHeight
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.AspectRatios
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.detail.PersonState
@@ -75,6 +77,15 @@ class PersonPageFragment : DetailPageFragment() {
     )
 
     private var page: PersonPage? = null
+    private val fast = PerfFeatures.navigation
+    private var trip: NavTiming.Trip? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        viewModel.kidPage
+    }
+
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.person is DataLoadingState.Success
 
     override fun onViewCreated(
         view: View,
@@ -82,7 +93,8 @@ class PersonPageFragment : DetailPageFragment() {
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
-        viewModel.state.collectWhileStarted { render(it) }
+        trip = NavTiming.current()
+        viewModel.state.renderWhileVisible { render(it) }
     }
 
     override fun onDestroyView() {
@@ -95,11 +107,16 @@ class PersonPageFragment : DetailPageFragment() {
     }
 
     override fun onScreenFocus(restoring: Boolean) {
+        if (!viewModel.currentSession) return
         if (!restoring) page?.firstFocus()?.let { if (it.isAttachedToWindow && it.requestFocus()) return }
         super.onScreenFocus(restoring)
     }
 
     private fun render(state: PersonState) {
+        if (!viewModel.currentSession) {
+            showLoading()
+            return
+        }
         when (val st = state.person) {
             is DataLoadingState.Error -> {
                 showError(st)
@@ -120,6 +137,7 @@ class PersonPageFragment : DetailPageFragment() {
                             }.content.viewport
                     }
                 page?.bind(st.data, state)
+                if (state.verified) NavTiming.mark("details verified", trip, once = true)
                 if (first) created?.let { c -> c.content.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
             }
         }
@@ -129,6 +147,11 @@ class PersonPageFragment : DetailPageFragment() {
         context: Context,
     ) {
         val content = DetailPageContent(context, spacingDp = 16f, bottomPaddingDp = 0f)
+        private var lastPerson: BaseItem? = null
+        private var lastState: PersonState? = null
+        private var lastStyle: PageStyle? = null
+        private val boundRows = mutableMapOf<String, Any>()
+
         private val header = PersonHeaderView(context)
         private val fitted =
             FittedDetailHeaderLayout(context, reservedHeightDp = 16f).apply {
@@ -143,9 +166,17 @@ class PersonPageFragment : DetailPageFragment() {
         private val movies = CreditsRow(context, MOVIE_ROW, CardDimens.HEIGHT_2X3_DP.toFloat(), null)
         private val series = CreditsRow(context, SERIES_ROW, CardDimens.HEIGHT_2X3_DP.toFloat(), null)
         private val episodes = CreditsRow(context, EPISODE_ROW, CardDimens.HEIGHT_EPISODE_DP.toFloat(), AspectRatios.FOUR_THREE)
-        private val discoverRow = detailCardRow(context)
-        private val discoverBinder =
-            DiscoverRowBinder(this@PersonPageFragment, pageStyle) { _, item -> viewModel.navigationManager.navigateTo(item.destination) }
+        private val discoverRow by lazy(LazyThreadSafetyMode.NONE) { detailCardRow(context) }
+        private val discoverBinder: DiscoverRowBinder? by lazy(LazyThreadSafetyMode.NONE) {
+            if (BuildConfig.FLAVOR == "weaselfin") {
+                null
+            } else {
+                DiscoverRowBinder(
+                    this@PersonPageFragment,
+                    pageStyle,
+                ) { _, item -> viewModel.navigationManager.navigateTo(item.destination) }
+            }
+        }
 
         fun firstFocus(): View? = header.firstFocus()
 
@@ -153,54 +184,74 @@ class PersonPageFragment : DetailPageFragment() {
             person: BaseItem,
             state: PersonState,
         ) {
-            val name = person.name ?: person.id.toString()
-            val imageUrl = CardImages.imageUrlService(requireContext()).getItemImageUrl(itemId = person.id, imageType = ImageType.PRIMARY)
-            header.bind(
-                name = name,
-                overview = person.data.overview,
-                imageUrl = imageUrl,
-                birthdate = person.data.premiereDate?.toLocalDate(),
-                deathdate = person.data.endDate?.toLocalDate(),
-                birthPlace = person.data.productionLocations?.firstOrNull(),
-                favorite = person.favorite,
-                overviewOnClick = {
-                    showOverviewDialog(
-                        ItemDetailsDialogInfo(title = name, overview = person.data.overview, genres = listOf(), files = listOf()),
-                        false,
-                    )
-                },
-                favoriteOnClick = { viewModel.setFavorite(!person.favorite) },
-            )
-            // A long filmography is hard to navigate as a row, so it is cut at the same limit as the home page rows
-            // and the rest is left to the full grid
-            val maxItems = preferences.appPreferences.homePagePreferences.maxItemsPerRow
-            val discovered = state.discovered.take(maxItems)
-            val rows = mutableListOf(DetailRowSpec("header", { headerBlock }))
-            rows += movies.spec("movies", getString(R.string.movies_title), state.movies)
-            rows += series.spec("series", getString(R.string.tv_shows_title), state.series)
-            rows += episodes.spec("episodes", getString(R.string.episodes), state.episodes)
-            if (discovered.isNotEmpty()) {
-                rows +=
-                    DetailRowSpec("discover", { discoverRow }) {
-                        val viewMore =
-                            if (state.discovered.size > discovered.size) {
-                                ViewMoreSpec(
-                                    bind = { it.bind(pageStyle) },
-                                    onClick = {
-                                        state.discoverPerson?.let {
-                                            viewModel.navigationManager.navigateTo(
-                                                Destination.DiscoveredItem(it, maxItems),
-                                            )
-                                        }
-                                    },
-                                )
-                            } else {
-                                null
-                            }
-                        discoverBinder.bind(discoverRow, pageStyle, pageStyle.sectionAccent, discovered, viewMore)
-                    }
+            val old = lastState
+            val styleChanged = !fast || lastStyle != pageStyle
+            if (styleChanged) boundRows.clear()
+            if (styleChanged || lastPerson !== person) {
+                lastPerson = person
+                val name = person.name ?: person.id.toString()
+                val imageUrl =
+                    person.imageUrlOverride
+                        ?: CardImages.imageUrlService(requireContext()).getItemImageUrl(itemId = person.id, imageType = ImageType.PRIMARY)
+                header.bind(
+                    name = name,
+                    overview = person.data.overview,
+                    imageUrl = imageUrl,
+                    birthdate = person.data.premiereDate?.toLocalDate(),
+                    deathdate = person.data.endDate?.toLocalDate(),
+                    birthPlace = person.data.productionLocations?.firstOrNull(),
+                    favorite = person.favorite,
+                    overviewOnClick = {
+                        showOverviewDialog(
+                            ItemDetailsDialogInfo(title = name, overview = person.data.overview, genres = listOf(), files = listOf()),
+                            false,
+                        )
+                    },
+                    favoriteOnClick = { viewModel.setFavorite(!person.favorite) },
+                )
             }
-            content.list.listAdapter.submit(rows)
+            lastStyle = pageStyle
+            lastState = state
+
+            if (styleChanged || old == null || old.movies !== state.movies || old.series !== state.series ||
+                old.episodes !== state.episodes || old.discovered !== state.discovered || old.discoverPerson !== state.discoverPerson
+            ) {
+                // A long filmography is hard to navigate as a row, so it is cut at the same limit as the home page rows
+                // and the rest is left to the full grid
+                val maxItems = preferences.appPreferences.homePagePreferences.maxItemsPerRow
+                val discovered = state.discovered.take(maxItems)
+                val rows = mutableListOf(DetailRowSpec("header", { headerBlock }))
+                rows += movies.spec("movies", getString(R.string.movies_title), state.movies, boundRows)
+                rows += series.spec("series", getString(R.string.tv_shows_title), state.series, boundRows)
+                rows += episodes.spec("episodes", getString(R.string.episodes), state.episodes, boundRows)
+                if (discovered.isNotEmpty()) {
+                    discoverBinder?.let { binder ->
+                        rows +=
+                            DetailRowSpec("discover", { discoverRow }) {
+                                if (!fast || boundRows["discover"] != discovered) {
+                                    val viewMore =
+                                        if (state.discovered.size > discovered.size) {
+                                            ViewMoreSpec(
+                                                bind = { it.bind(pageStyle) },
+                                                onClick = {
+                                                    state.discoverPerson?.let {
+                                                        viewModel.navigationManager.navigateTo(
+                                                            Destination.DiscoveredItem(it, maxItems),
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                    binder.bind(discoverRow, pageStyle, pageStyle.sectionAccent, discovered, viewMore)
+                                    boundRows["discover"] = discovered
+                                }
+                            }
+                    }
+                }
+                content.list.listAdapter.submit(rows)
+            }
         }
     }
 
@@ -237,7 +288,21 @@ class PersonPageFragment : DetailPageFragment() {
                     _,
                     item,
                     ->
-                    viewModel.navigationManager.navigateTo(item.destination())
+                    val dest = item.destination()
+                    if (!viewModel.kidPage) {
+                        when (dest) {
+                            is Destination.MediaItem -> {
+                                dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                            }
+
+                            is Destination.SeriesOverview -> {
+                                dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                            }
+
+                            else -> {}
+                        }
+                    }
+                    viewModel.navigationManager.navigateTo(dest)
                 }, onLongClick = { _, _ -> }),
             )
 
@@ -250,10 +315,19 @@ class PersonPageFragment : DetailPageFragment() {
             key: String,
             prefix: String,
             state: RowLoadingState,
+            boundRows: MutableMap<String, Any>,
         ): DetailRowSpec =
             DetailRowSpec(key, { view }) {
-                bind(rowTitle(prefix, state), state)
-                if (state is RowLoadingState.Success) watchPager(key, state.items) { bind(rowTitle(prefix, state), state) }
+                if (!fast || boundRows[key] !== state) {
+                    bind(rowTitle(prefix, state), state)
+                    boundRows[key] = state
+                }
+                if (state is RowLoadingState.Success) {
+                    watchPager(key, state.items) {
+                        boundRows.remove(key)
+                        bind(rowTitle(prefix, state), state)
+                    }
+                }
             }
 
         private fun bind(

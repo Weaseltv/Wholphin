@@ -100,15 +100,15 @@ class CollapsibleFrame(
         value: Boolean,
         animate: Boolean = true,
     ) {
-        if (value == expanded && animator == null) {
-            // Already there; make sure the visibility matches (eg after a non-animated change)
-            applyFraction(if (value) 1f else 0f)
+        val target = if (value) 1f else 0f
+        if (value == expanded && animator == null && fraction == target) {
+            val expectedVisibility = if (value) VISIBLE else GONE
+            if (visibility != expectedVisibility) visibility = expectedVisibility
             return
         }
         expanded = value
         animator?.cancel()
         animator = null
-        val target = if (value) 1f else 0f
         if (!animate || !isLaidOut || !isShown) {
             applyFraction(target)
             return
@@ -224,6 +224,16 @@ class LibraryGridTitleView(
         addView(plainTitle, LayoutParams(MATCH, WRAP))
     }
 
+    private data class BoundState(
+        val title: String,
+        val accent: Int,
+        val eyebrow: String?,
+        val collectionsOptions: HomeRowViewOptions?,
+        val neon: Boolean,
+    )
+
+    private var boundState: BoundState? = null
+
     /** @param accent the eyebrow and rule colour (the page accent, `LocalNeonAccent`) */
     fun bind(
         title: String,
@@ -231,8 +241,12 @@ class LibraryGridTitleView(
         eyebrow: String? = null,
         collectionsOptions: HomeRowViewOptions? = null,
     ) {
+        val neon = AppTheme.isNeon
+        val next = BoundState(title, accent, eyebrow, collectionsOptions, neon)
+        if (next == boundState) return
+        boundState = next
         val palette = AppTheme.palette
-        if (!AppTheme.isNeon) {
+        if (!neon) {
             eyebrowView.visibility = GONE
             titleView.visibility = GONE
             rule.visibility = GONE
@@ -355,6 +369,7 @@ class FilterButtonView(
     /** Number of filters in effect */
     var filterCount: Int = 0
         set(value) {
+            if (field == value) return
             field = value
             countView.text = value.toString()
             countView.visibility = if (value > 0) VISIBLE else GONE
@@ -487,12 +502,14 @@ class QuickListButtonView(
     /** The list is showing */
     var selectedList: Boolean = false
         set(value) {
+            if (field == value) return
             field = value
             surface.rebuild()
         }
 
     var loading: Boolean = false
         set(value) {
+            if (field == value) return
             field = value
             spinner.visibility = if (value) VISIBLE else GONE
         }

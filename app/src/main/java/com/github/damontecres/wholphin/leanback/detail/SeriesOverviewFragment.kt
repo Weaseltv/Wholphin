@@ -40,8 +40,12 @@ import com.github.damontecres.wholphin.leanback.widget.text.OverviewTextView
 import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
+import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailRowHeight
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.AspectRatios
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
@@ -62,7 +66,6 @@ import dagger.hilt.android.lifecycle.withCreationCallback
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.PersonKind
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.extensions.ticks
@@ -101,9 +104,11 @@ class SeriesOverviewFragment : DetailPageFragment() {
     )
 
     private var page: OverviewPage? = null
+    private val fast = PerfFeatures.navigation
     private var userDto: UserDto? = null
     private var cameBackFromPage = false
     private var resumedPage = false
+    private var trip: NavTiming.Trip? = null
 
     /** The season tab chosen: focus its first episode once its episodes load (`requestFocusAfterSeason`) */
     private var requestFocusAfterSeason = false
@@ -133,15 +138,23 @@ class SeriesOverviewFragment : DetailPageFragment() {
         )
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        viewModel.kidPage
+    }
+
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
+
     override fun onViewCreated(
         view: View,
         savedInstanceState: Bundle?,
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
+        trip = NavTiming.current()
         viewModel.serverRepository.currentUserDtoFlow.collectWhileStarted { userDto = it }
         viewModel.state.renderWhileVisible { render(it) }
-        viewModel.position.collectWhileStarted { render(viewModel.state.value) }
+        viewModel.position.renderWhileVisible { render(viewModel.state.value) }
         // The focused episode's chosen tracks and (adults) cast, whenever the episode or the list changes
         // (identity comparisons: comparing pagers by content would read, and so load, every page)
         combine(viewModel.position, viewModel.state.map { it.episodes }.distinctUntilChanged { a, b -> a === b }) { pos, eps ->
@@ -177,13 +190,14 @@ class SeriesOverviewFragment : DetailPageFragment() {
             page?.forgetClickedEpisode()
             viewModel.onBackFromPage(position.seasonTabIndex)
         }
-        if (viewModel.state.value.series is DataLoadingState.Success) {
+        if (viewModel.state.value.verified && viewModel.state.value.series is DataLoadingState.Success) {
             resumedPage = true
             viewModel.onResumePage()
         }
     }
 
     override fun onPageInactive() {
+        viewModel.cancelPendingActions()
         if (resumedPage) {
             resumedPage = false
             viewModel.release()
@@ -195,11 +209,16 @@ class SeriesOverviewFragment : DetailPageFragment() {
     }
 
     override fun onScreenFocus(restoring: Boolean) {
+        if (!viewModel.currentSession) return
         if (!restoring) page?.firstFocus()?.let { if (it.isAttachedToWindow && it.requestFocus()) return }
         super.onScreenFocus(restoring)
     }
 
     private fun render(state: SeriesState) {
+        if (!viewModel.currentSession) {
+            showLoading()
+            return
+        }
         when (val st = state.series) {
             is DataLoadingState.Error -> {
                 showError(st)
@@ -220,11 +239,16 @@ class SeriesOverviewFragment : DetailPageFragment() {
                             }.content.viewport
                     }
                 page?.bind(st.data, state, preferences)
-                if (first) {
+                if (state.verified) {
+                    NavTiming.mark("details verified", trip, once = true)
                     if (isPageActive && !resumedPage) {
                         resumedPage = true
                         viewModel.onResumePage()
                     }
+                }
+                if (first) {
+                    val token = PerfTrace.token()
+                    PerfTrace.stage("series_overview_bound", token)
                     created?.let { c -> c.content.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
                 }
             }
@@ -280,8 +304,17 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
         private val title = TitleOrLogoView(context)
         private val episodeHeader = FocusedEpisodeHeaderView(context, kid)
+
+        // Explicit firstRowHeightDp (120dp episode card + 2x focus clearance) eliminates DetailPageLayout's 100ms alpha timeout
+        private val episodeRowHeightDp: Float =
+            120f +
+                2f * (focusClearancePx(context, pageStyle.homeCardAppearance, context.dp(120f)) / context.resources.displayMetrics.density)
         private val fitted =
-            FittedDetailHeaderLayout(context, reservedHeightDp = if (kid) KID_BUTTONS_RESERVE_DP else ADULT_RESERVE_DP).apply {
+            FittedDetailHeaderLayout(
+                context,
+                reservedHeightDp = if (kid) KID_BUTTONS_RESERVE_DP else ADULT_RESERVE_DP,
+                firstRowHeightDp = episodeRowHeightDp,
+            ).apply {
                 val column =
                     LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
@@ -325,8 +358,9 @@ class SeriesOverviewFragment : DetailPageFragment() {
             CardStripView(context).apply {
                 scrollMode = RowScrollMode.forDetailPage()
                 setHorizontalSpacing(context.dp(16))
-                setBasePadding(context.dp(16), 0, context.dp(16), 0)
                 focusAppearance = pageStyle.homeCardAppearance
+                expectedContentHeightPx = context.dp(120f)
+                setBasePadding(context.dp(16), 0, context.dp(16), 0)
                 reportDetailRowHeight(0)
             }
         private var epPosition = -1
@@ -462,9 +496,23 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 kidFooter?.let { footerSlot.addView(it, FrameLayout.LayoutParams(MATCH, WRAP)) }
                 addView(footerSlot, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(4) })
             }
-        private val castRow = detailCardRow(context)
-        private val guestRow = detailCardRow(context)
-        private val extrasRow = detailCardRow(context)
+        private val boundRows = mutableMapOf<String, Any>()
+        private var lastStyle: PageStyle? = null
+        private var lastSeries: BaseItem? = null
+        private var lastPreferences: UserPreferences? = null
+        private var lastEp: BaseItem? = null
+        private var lastEpStreams: ChosenStreams? = null
+        private var lastEpPending: Boolean = false
+        private var lastPeople: com.github.damontecres.wholphin.ui.detail.series.PeopleInItem? = null
+        private var lastExtras: List<com.github.damontecres.wholphin.data.ExtrasItem>? = null
+        private var rowsInitialized = false
+
+        private val castRowLazy = lazy(LazyThreadSafetyMode.NONE) { detailCardRow(context) }
+        private val guestRowLazy = lazy(LazyThreadSafetyMode.NONE) { detailCardRow(context) }
+        private val extrasRowLazy = lazy(LazyThreadSafetyMode.NONE) { detailCardRow(context) }
+        private val castRow by castRowLazy
+        private val guestRow by guestRowLazy
+        private val extrasRow by extrasRowLazy
 
         // Dimming: other episodes fade to 40 % while focus is on the page but not on the episodes
         private var dimming = 1f
@@ -569,7 +617,11 @@ class SeriesOverviewFragment : DetailPageFragment() {
         }
 
         private fun updateDimming() {
-            val pageHasFocus = topBlock.hasFocus() || castRow.hasFocus() || guestRow.hasFocus() || extrasRow.hasFocus()
+            val pageHasFocus =
+                topBlock.hasFocus() ||
+                    (castRowLazy.isInitialized() && castRow.hasFocus()) ||
+                    (guestRowLazy.isInitialized() && guestRow.hasFocus()) ||
+                    (extrasRowLazy.isInitialized() && extrasRow.hasFocus())
             val target = if (pageHasFocus && !strip.hasFocus()) .4f else 1f
             if (target == dimming && dimAnimator?.isRunning != true) return
             dimAnimator?.cancel()
@@ -607,13 +659,31 @@ class SeriesOverviewFragment : DetailPageFragment() {
             card.alpha = if (current) 1f else dimming
         }
 
+        private fun row(
+            key: String,
+            data: Any,
+            create: (Context) -> View,
+            bind: () -> Unit,
+        ) = DetailRowSpec(key, create) {
+            if (!fast || boundRows[key] != data) {
+                bind()
+                boundRows[key] = data
+            }
+        }
+
         fun bind(
             series: BaseItem,
             state: SeriesState,
             preferences: UserPreferences,
         ) {
             val accent = pageStyle.accentFor(series)
-            content.viewport.provideNeonAccent(accent)
+            val styleChanged = !fast || lastStyle != pageStyle || lastSeries?.type != series.type
+            val seriesChanged = styleChanged || lastSeries !== series
+            val prefsChanged = lastPreferences != preferences
+            if (styleChanged) {
+                content.viewport.provideNeonAccent(accent)
+                boundRows.clear()
+            }
             val pos = position
             // Tabs
             val titles =
@@ -632,10 +702,18 @@ class SeriesOverviewFragment : DetailPageFragment() {
             }
             watchPager("seasons", state.seasons) { render(viewModel.state.value) }
 
-            title.bind(series, preferences.appPreferences.interfacePreferences.showLogos, CardImages.imageUrlService(requireContext()))
+            if (seriesChanged || prefsChanged) {
+                title.bind(series, preferences.appPreferences.interfacePreferences.showLogos, CardImages.imageUrlService(requireContext()))
+            }
             val ep = focusedEpisode()
-            episodeHeader.bind(ep, state.chosenStreams, preferences, series.data.officialRating) {
-                ep?.let { showOverviewDialog(ItemDetailsDialogInfo(it), isAdmin) }
+            val epStreams = state.chosenStreams?.takeIf { it.itemId == ep?.id }
+            val epStreamsPending = ep != null && epStreams == null && (ep.data.mediaSourceCount ?: 0) > 0
+            val epChanged =
+                seriesChanged || prefsChanged || ep !== lastEp || epStreams != lastEpStreams || epStreamsPending != lastEpPending
+            if (epChanged) {
+                episodeHeader.bind(ep, epStreams, preferences, series.data.officialRating, pending = epStreamsPending) {
+                    ep?.let { showOverviewDialog(ItemDetailsDialogInfo(it), isAdmin) }
+                }
             }
 
             // Episodes
@@ -694,80 +772,102 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 }
             }
 
-            // Footer
-            if (ep != null) {
-                footerSlot.visibility = View.VISIBLE
-                footer?.bind(
-                    PlayButtonsState(
-                        title = ep.title ?: "",
-                        resumePosition =
-                            ep.data.userData
-                                ?.playbackPositionTicks
-                                ?.ticks ?: Duration.ZERO,
-                        watched = ep.data.userData?.played ?: false,
-                        favorite = ep.data.userData?.isFavorite ?: false,
-                        canDelete = viewModel.canDelete(ep, preferences.appPreferences),
-                        trailers = null,
-                        mediaSources = ep.data.mediaSources.orEmpty(),
-                        chosenStreams = state.chosenStreams,
-                    ),
-                )
-                kidFooter?.let {
-                    val play = KidTitlePage.episodePlay(ep.data)
-                    it.bind(play, KidTitlePage.movieActions(play), ep.data.userData?.isFavorite ?: false)
+            // Footer: only rebind when episode/tracks/style/preferences actually changed
+            if (epChanged) {
+                if (ep != null) {
+                    footerSlot.visibility = View.VISIBLE
+                    footer?.bind(
+                        PlayButtonsState(
+                            title = ep.title ?: "",
+                            resumePosition =
+                                ep.data.userData
+                                    ?.playbackPositionTicks
+                                    ?.ticks ?: Duration.ZERO,
+                            watched = ep.data.userData?.played ?: false,
+                            favorite = ep.data.userData?.isFavorite ?: false,
+                            canDelete = viewModel.canDelete(ep, preferences.appPreferences),
+                            trailers = null,
+                            mediaSources = ep.data.mediaSources.orEmpty(),
+                            chosenStreams = epStreams,
+                        ),
+                    )
+                    kidFooter?.let {
+                        val play = KidTitlePage.episodePlay(ep.data)
+                        it.bind(play, KidTitlePage.movieActions(play), ep.data.userData?.isFavorite ?: false)
+                    }
+                } else {
+                    footerSlot.visibility = View.GONE
                 }
-            } else {
-                footerSlot.visibility = View.GONE
             }
 
-            // Rows
-            val rows = mutableListOf(DetailRowSpec("top", { topBlock }))
-            val (guestStars, castAndCrew) = state.peopleInEpisode.people.partition { it.type == PersonKind.GUEST_STAR }
-            if (state.peopleInEpisode.people.isNotEmpty() && !kid) {
-                if (castAndCrew.isNotEmpty()) {
-                    rows +=
-                        DetailRowSpec("cast", { castRow }) {
-                            castRow.showPeople(
-                                castAndCrew,
-                                pageStyle,
-                                onClick = { viewModel.navigateTo(Destination.MediaItem(it.id, BaseItemKind.PERSON)) },
-                                title = getString(R.string.cast_and_crew),
-                                titleAccent = accent,
-                                style = detailPersonRowStyle(requireContext()),
-                                accent = accent,
-                            )
-                        }
-                }
-                if (guestStars.isNotEmpty()) {
-                    rows +=
-                        DetailRowSpec("guests", { guestRow }) {
-                            guestRow.showPeople(
-                                guestStars,
-                                pageStyle,
-                                onClick = { viewModel.navigateTo(Destination.MediaItem(it.id, BaseItemKind.PERSON)) },
-                                title = getString(R.string.guest_stars),
-                                titleAccent = accent,
-                                style = detailPersonRowStyle(requireContext()),
-                                accent = accent,
-                            )
-                        }
-                }
-            }
-            if (state.extras.isNotEmpty() && !kid) {
-                rows +=
-                    DetailRowSpec("extras", { extrasRow }) {
-                        extrasRow.showExtras(
-                            state.extras,
-                            pageStyle,
-                            onClickItem = { _, extra -> viewModel.navigateTo(extra.destination) },
-                            onLongClickItem = { _, _ -> },
-                            titleAccent = accent,
-                            style = detailItemRowStyle(requireContext()),
-                            accent = accent,
-                        )
+            lastStyle = pageStyle
+            lastSeries = series
+            lastPreferences = preferences
+            lastEp = ep
+            lastEpStreams = epStreams
+            lastEpPending = epStreamsPending
+
+            // Rows: skip DiffUtil and row rebinds when only episode focus/tracks changed (D-pad LEFT/RIGHT!)
+            if (styleChanged || !rowsInitialized || lastPeople !== state.peopleInEpisode || lastExtras !== state.extras) {
+                rowsInitialized = true
+                lastPeople = state.peopleInEpisode
+                lastExtras = state.extras
+                val rows = mutableListOf(DetailRowSpec("top", { topBlock }))
+                val (guestStars, castAndCrew) = state.peopleInEpisode.people.partition { it.type == PersonKind.GUEST_STAR }
+                if (state.peopleInEpisode.people.isNotEmpty() && !kid) {
+                    if (castAndCrew.isNotEmpty()) {
+                        rows +=
+                            row("cast", castAndCrew, { castRow }) {
+                                castRow.showPeople(
+                                    castAndCrew,
+                                    pageStyle,
+                                    onClick = { person ->
+                                        val dest = Destination.MediaItem(person)
+                                        if (!kid) dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                                        viewModel.navigateTo(dest)
+                                    },
+                                    title = getString(R.string.cast_and_crew),
+                                    titleAccent = accent,
+                                    style = detailPersonRowStyle(requireContext()),
+                                    accent = accent,
+                                )
+                            }
                     }
+                    if (guestStars.isNotEmpty()) {
+                        rows +=
+                            row("guests", guestStars, { guestRow }) {
+                                guestRow.showPeople(
+                                    guestStars,
+                                    pageStyle,
+                                    onClick = { person ->
+                                        val dest = Destination.MediaItem(person)
+                                        if (!kid) dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                                        viewModel.navigateTo(dest)
+                                    },
+                                    title = getString(R.string.guest_stars),
+                                    titleAccent = accent,
+                                    style = detailPersonRowStyle(requireContext()),
+                                    accent = accent,
+                                )
+                            }
+                    }
+                }
+                if (state.extras.isNotEmpty() && !kid) {
+                    rows +=
+                        row("extras", state.extras, { extrasRow }) {
+                            extrasRow.showExtras(
+                                state.extras,
+                                pageStyle,
+                                onClickItem = { _, extra -> viewModel.navigateTo(extra.destination) },
+                                onLongClickItem = { _, _ -> },
+                                titleAccent = accent,
+                                style = detailItemRowStyle(requireContext()),
+                                accent = accent,
+                            )
+                        }
+                }
+                content.list.listAdapter.submit(rows)
             }
-            content.list.listAdapter.submit(rows)
         }
     }
 }
@@ -782,27 +882,27 @@ class FocusedEpisodeHeaderView(
     private val kid: Boolean,
 ) : FractionColumn(context, .6f, 8f) {
     private val name = episodeNameView(context)
-    private val quickDetails = QuickDetailsView(context)
-    private val streams = StreamDetailsView(context)
-    private val overview = OverviewTextView(context).apply { maxLines = 3 }
-    private val kidInfo = KidEpisodeInfoView(context)
+    private val quickDetails: QuickDetailsView? = if (kid) null else QuickDetailsView(context)
+    private val streams: StreamDetailsView? = if (kid) null else StreamDetailsView(context)
+    private val overview: OverviewTextView? = if (kid) null else OverviewTextView(context).apply { maxLines = 3 }
+    private val kidInfo: KidEpisodeInfoView? = if (kid) KidEpisodeInfoView(context) else null
 
     init {
         addPadded(name)
         if (kid) {
-            addView(kidInfo, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            kidInfo?.let { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
         } else {
-            addPadded(quickDetails)
-            addPadded(streams)
-            addView(overview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            quickDetails?.let { addPadded(it) }
+            streams?.let { addPadded(it) }
+            overview?.let { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
         }
     }
 
     var compact: Boolean = false
         set(value) {
             field = value
-            overview.compact = value
-            kidInfo.compact = value
+            overview?.compact = value
+            kidInfo?.compact = value
         }
 
     fun bind(
@@ -810,28 +910,37 @@ class FocusedEpisodeHeaderView(
         chosenStreams: ChosenStreams?,
         preferences: UserPreferences,
         seriesRating: String?,
+        pending: Boolean = false,
         overviewOnClick: () -> Unit,
     ) {
         val dto = ep?.data
         name.text = episodeName(dto)
         if (kid) {
-            kidInfo.visibility = if (dto != null) View.VISIBLE else View.GONE
-            dto?.let { kidInfo.bind(it, seriesRating) }
+            kidInfo?.let {
+                it.visibility = if (dto != null) View.VISIBLE else View.GONE
+                dto?.let { d -> it.bind(d, seriesRating) }
+            }
             return
         }
-        if (ep != null) {
-            quickDetails.visibility = View.VISIBLE
-            quickDetails.bind(
-                ep.ui.quickDetailsText,
-                ep.timeRemainingOrRuntime,
-                enabledToggles = enabledDisplayToggles(preferences.appPreferences),
-            )
-        } else {
-            quickDetails.visibility = View.GONE
+        quickDetails?.let { qd ->
+            if (ep != null) {
+                qd.visibility = View.VISIBLE
+                qd.bind(
+                    ep.ui.quickDetailsText,
+                    ep.timeRemainingOrRuntime,
+                    enabledToggles = enabledDisplayToggles(preferences.appPreferences),
+                )
+            } else {
+                qd.visibility = View.GONE
+            }
         }
-        streams.visibility = if (dto != null) View.VISIBLE else View.GONE
-        if (dto != null) streams.bind(chosenStreams, dto.mediaSourceCount ?: 0)
-        overview.setText(dto?.overview ?: "")
-        overview.onClick = overviewOnClick
+        streams?.let { st ->
+            st.visibility = if (dto != null) View.VISIBLE else View.GONE
+            if (dto != null) st.bind(chosenStreams, dto.mediaSourceCount ?: 0, pending = pending)
+        }
+        overview?.let { ov ->
+            ov.setText(dto?.overview ?: "")
+            ov.onClick = overviewOnClick
+        }
     }
 }

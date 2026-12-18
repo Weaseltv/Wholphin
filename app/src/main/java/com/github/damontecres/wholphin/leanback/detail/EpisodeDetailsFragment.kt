@@ -21,6 +21,8 @@ import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
@@ -36,6 +38,9 @@ import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.extensions.ticks
 import org.jellyfin.sdk.model.serializer.toUUID
 import kotlin.time.Duration
+
+/** Fixed adult Episode action bar (8 + 40 + 8 + 16 = 72dp) + 32dp viewport gutter -> synchronous alpha=1f lock. */
+private const val EPISODE_ACTION_BAR_RESERVE_DP = 104f
 
 /**
  * The episode page (EpisodeDetails.kt): the series name, episode name, quick details, stream chips, tagline, overview
@@ -55,8 +60,10 @@ class EpisodeDetailsFragment : DetailPageFragment() {
     )
 
     private var page: EpisodePage? = null
+    private val fast = PerfFeatures.navigation
     private var userDto: UserDto? = null
     private var themeStarted = false
+    private var trip: NavTiming.Trip? = null
 
     private val isAdmin: Boolean get() = userDto?.policy?.isAdministrator == true
 
@@ -77,15 +84,23 @@ class EpisodeDetailsFragment : DetailPageFragment() {
         )
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        viewModel.kidPage
+    }
+
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.episode is DataLoadingState.Success
+
     override fun onViewCreated(
         view: View,
         savedInstanceState: Bundle?,
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
+        trip = NavTiming.current()
         viewModel.serverRepository.currentUserDtoFlow.collectWhileStarted { userDto = it }
-        viewModel.state.collectWhileStarted { render(it) }
-        viewModel.canDelete.collectWhileStarted { render(viewModel.state.value) }
+        viewModel.state.renderWhileVisible { render(it) }
+        viewModel.canDelete.renderWhileVisible { render(viewModel.state.value) }
     }
 
     override fun onDestroyView() {
@@ -95,17 +110,20 @@ class EpisodeDetailsFragment : DetailPageFragment() {
 
     override fun onPageActive() {
         viewModel.onResume()
-        (viewModel.state.value.episode as? DataLoadingState.Success)?.let { startTheme(it.data) }
+        maybeStartTheme(viewModel.state.value)
     }
 
     override fun onPageInactive() {
+        viewModel.cancelPlay()
         if (themeStarted) {
             themeStarted = false
             viewModel.release()
         }
     }
 
-    private fun startTheme(ep: BaseItem) {
+    private fun maybeStartTheme(state: EpisodeState) {
+        if (!isPageActive || themeStarted || !state.verified) return
+        val ep = (state.episode as? DataLoadingState.Success)?.data ?: return
         themeStarted = true
         ep.data.seriesId?.let { viewModel.maybePlayThemeSong(it) }
     }
@@ -115,11 +133,16 @@ class EpisodeDetailsFragment : DetailPageFragment() {
     }
 
     override fun onScreenFocus(restoring: Boolean) {
+        if (!viewModel.currentSession) return
         if (!restoring) page?.firstFocus()?.let { if (it.isAttachedToWindow && it.requestFocus()) return }
         super.onScreenFocus(restoring)
     }
 
     private fun render(state: EpisodeState) {
+        if (!viewModel.currentSession) {
+            showLoading()
+            return
+        }
         when (val st = state.episode) {
             is DataLoadingState.Error -> {
                 showError(st)
@@ -140,8 +163,9 @@ class EpisodeDetailsFragment : DetailPageFragment() {
                             }.content.viewport
                     }
                 page?.bind(st.data, state, preferences)
+                if (state.verified) NavTiming.mark("details verified", trip, once = true)
+                maybeStartTheme(state)
                 if (first) {
-                    if (isPageActive) startTheme(st.data)
                     created?.let { c -> c.content.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
                 }
             }
@@ -155,12 +179,20 @@ class EpisodeDetailsFragment : DetailPageFragment() {
     ) {
         val content = DetailPageContent(context, spacingDp = 16f, bottomPaddingDp = 8f)
         private var ep: BaseItem? = null
+        private var lastState: EpisodeState? = null
+        private var lastCanDelete: Boolean? = null
+        private var lastStyle: PageStyle? = null
+        private var lastPreferences: UserPreferences? = null
+        private var headerSubmitted = false
         private val header = EpisodeHeaderView(context, kid)
 
-        // This page has no row under its buttons, so none is ever measured. Say so up front, with the same 280dp the
-        // header fell back to after waiting 300 ms for one: same layout, shown sooner
+        // This page has no row under its buttons, so none is ever measured. Fixed action bar + 280dp row -> synchronous alpha=1f lock
         private val fitted =
-            FittedDetailHeaderLayout(context, firstRowHeightDp = 280f).apply {
+            FittedDetailHeaderLayout(
+                context,
+                reservedHeightDp = if (kid) null else EPISODE_ACTION_BAR_RESERVE_DP,
+                firstRowHeightDp = 280f,
+            ).apply {
                 addView(header)
                 onCompactChanged = { header.compact = it }
             }
@@ -172,13 +204,14 @@ class EpisodeDetailsFragment : DetailPageFragment() {
                     context,
                     PlayButtonsActions(
                         playOnClick = { position ->
-                            ep?.let { viewModel.navigateTo(Destination.Playback(it.id, position.inWholeMilliseconds)) }
+                            val restart = position == Duration.ZERO && (ep?.playbackPosition ?: Duration.ZERO) > Duration.ZERO
+                            viewModel.play(if (restart) 0L else null)
                         },
                         watchOnClick = { ep?.let { viewModel.setWatched(it.id, !it.played) } },
                         favoriteOnClick = { ep?.let { viewModel.setFavorite(it.id, !it.favorite) } },
-                        moreOnClick = { showMore() },
+                        moreOnClick = { viewModel.whenVerified { if (page === this && isPageActive) showMore(it) } },
                         trailerOnClick = {},
-                        onConfirmDelete = { ep?.let { viewModel.deleteItem(it) } },
+                        onConfirmDelete = { viewModel.whenVerified { viewModel.deleteItem(it) } },
                         onChooseVersion = { source -> ep?.let { contextActions.onChooseVersion.invoke(it, source) } },
                     ),
                     collapseMore = false,
@@ -190,12 +223,12 @@ class EpisodeDetailsFragment : DetailPageFragment() {
                 KidTitleButtonsView(
                     context,
                     accent = accentAtStart,
-                    onPlay = { play -> ep?.let { viewModel.navigateTo(Destination.Playback(it.id, play.positionMs)) } },
+                    onPlay = { viewModel.play() },
                     onAction = { action ->
                         val e = ep ?: return@KidTitleButtonsView
                         when (action) {
                             KidAction.START_OVER -> {
-                                viewModel.navigateTo(Destination.Playback(e.id, 0L))
+                                viewModel.play(0L)
                             }
 
                             KidAction.WATCHLIST -> {
@@ -219,8 +252,7 @@ class EpisodeDetailsFragment : DetailPageFragment() {
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 
-        private fun showMore() {
-            val e = ep ?: return
+        private fun showMore(e: BaseItem) {
             showContextMenu(
                 ContextMenu.ForBaseItem(
                     fromLongClick = false,
@@ -244,29 +276,53 @@ class EpisodeDetailsFragment : DetailPageFragment() {
             state: EpisodeState,
             preferences: UserPreferences,
         ) {
+            val old = lastState
+            val canDelete = viewModel.canDelete.value
+            val styleChanged = !fast || lastStyle != pageStyle || this.ep?.type != ep.type
+            val epChanged = styleChanged || this.ep !== ep
+            val tracksChanged = old?.chosenStreams != state.chosenStreams
+            val verifiedChanged = old?.verified != state.verified
+            val ratingChanged = old?.seriesRating != state.seriesRating
             this.ep = ep
-            content.viewport.provideNeonAccent(pageStyle.accentFor(ep))
-            header.bind(ep, state.chosenStreams, preferences, state.seriesRating) { showOverviewDialog(ItemDetailsDialogInfo(ep), isAdmin) }
-            buttons?.bind(
-                PlayButtonsState(
-                    title = ep.title ?: "",
-                    resumePosition =
-                        ep.data.userData
-                            ?.playbackPositionTicks
-                            ?.ticks ?: Duration.ZERO,
-                    watched = ep.data.userData?.played ?: false,
-                    favorite = ep.data.userData?.isFavorite ?: false,
-                    canDelete = viewModel.canDelete.value,
-                    trailers = null,
-                    mediaSources = ep.data.mediaSources.orEmpty(),
+            lastState = state
+            if (styleChanged) content.viewport.provideNeonAccent(pageStyle.accentFor(ep))
+            if (epChanged || tracksChanged || verifiedChanged || ratingChanged || lastPreferences != preferences) {
+                header.bind(
+                    ep = ep,
                     chosenStreams = state.chosenStreams,
-                ),
-            )
-            kidButtons?.let {
-                val play = KidTitlePage.episodePlay(ep.data)
-                it.bind(play, KidTitlePage.movieActions(play), ep.data.userData?.isFavorite ?: false)
+                    preferences = preferences,
+                    seriesRating = state.seriesRating,
+                    verified = state.verified,
+                ) { showOverviewDialog(ItemDetailsDialogInfo(ep), isAdmin) }
             }
-            content.list.listAdapter.submit(listOf(DetailRowSpec("header", { headerBlock })))
+            if (epChanged || tracksChanged || lastCanDelete != canDelete) {
+                buttons?.bind(
+                    PlayButtonsState(
+                        title = ep.title ?: "",
+                        resumePosition =
+                            ep.data.userData
+                                ?.playbackPositionTicks
+                                ?.ticks ?: Duration.ZERO,
+                        watched = ep.data.userData?.played ?: false,
+                        favorite = ep.data.userData?.isFavorite ?: false,
+                        canDelete = canDelete,
+                        trailers = null,
+                        mediaSources = ep.data.mediaSources.orEmpty(),
+                        chosenStreams = state.chosenStreams,
+                    ),
+                )
+                kidButtons?.let {
+                    val play = KidTitlePage.episodePlay(ep.data)
+                    it.bind(play, KidTitlePage.movieActions(play), ep.data.userData?.isFavorite ?: false)
+                }
+            }
+            lastCanDelete = canDelete
+            lastStyle = pageStyle
+            lastPreferences = preferences
+            if (!headerSubmitted) {
+                headerSubmitted = true
+                content.list.listAdapter.submit(listOf(DetailRowSpec("header", { headerBlock })))
+            }
         }
     }
 }
@@ -279,22 +335,23 @@ class EpisodeHeaderView(
     context: Context,
     private val kid: Boolean,
 ) : FractionColumn(context, 1f, 8f) {
-    private val seriesName = seriesNameView(context)
-    private val logo = TitleOrLogoView(context)
+    private val seriesName: android.widget.TextView? = if (kid) null else seriesNameView(context)
+    private val logo: TitleOrLogoView? = if (kid) TitleOrLogoView(context) else null
     private val episodeNameText = episodeNameView(context)
-    private val info = FractionColumn(context, .6f, 4f)
-    private val quickDetails = QuickDetailsView(context)
-    private val streams = StreamDetailsView(context)
-    private val tagline = taglineView(context)
-    private val overview = OverviewTextView(context).apply { maxLines = 3 }
-    private val director = detailText(context, scaledRole(TextRole.BODY_MEDIUM, 1f))
-    private val kidInfo = KidEpisodeInfoView(context)
+    private val info: FractionColumn? = if (kid) null else FractionColumn(context, .6f, 4f)
+    private val quickDetails: QuickDetailsView? = if (kid) null else QuickDetailsView(context)
+    private val streams: StreamDetailsView? = if (kid) null else StreamDetailsView(context)
+    private val tagline: android.widget.TextView? = if (kid) null else taglineView(context)
+    private val overview: OverviewTextView? = if (kid) null else OverviewTextView(context).apply { maxLines = 3 }
+    private val director: android.widget.TextView? = if (kid) null else detailText(context, scaledRole(TextRole.BODY_MEDIUM, 1f))
+    private val kidInfo: KidEpisodeInfoView? = if (kid) KidEpisodeInfoView(context) else null
 
     init {
         setPadding(0, context.dp(HeaderDimens.detailTopPadding()), 0, context.dp(8f))
         addView(
             FractionColumn(context, .75f).apply {
-                addView(if (kid) logo else seriesName, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                val topView = if (kid) logo else seriesName
+                topView?.let { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
             },
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
         )
@@ -306,24 +363,28 @@ class EpisodeHeaderView(
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
         )
         if (kid) {
-            kidInfo.fraction = .6f
-            addView(kidInfo, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            kidInfo?.let {
+                it.fraction = .6f
+                addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
         } else {
-            info.addView(quickDetails, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            info.addPadded(streams, startDp = 0f, bottomDp = 8f)
-            info.addView(tagline, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            info.addView(overview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            info.addView(director, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            addView(info, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            info?.let { col ->
+                quickDetails?.let { col.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
+                streams?.let { col.addPadded(it, startDp = 0f, bottomDp = 8f) }
+                tagline?.let { col.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
+                overview?.let { col.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
+                director?.let { col.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
+                addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
         }
     }
 
     var compact: Boolean = false
         set(value) {
             field = value
-            logo.compactHeader = value
-            overview.compact = value
-            kidInfo.compact = value
+            logo?.compactHeader = value
+            overview?.compact = value
+            kidInfo?.compact = value
         }
 
     fun bind(
@@ -331,38 +392,45 @@ class EpisodeHeaderView(
         chosenStreams: ChosenStreams?,
         preferences: UserPreferences,
         seriesRating: String?,
+        verified: Boolean = true,
         overviewOnClick: () -> Unit,
     ) {
         val dto = ep.data
         if (kid) {
             // The series' logo (falling back to its name), as on the season/episode page
-            logo.bind(
+            logo?.bind(
                 dto.seriesName,
                 logoUrlFor(ep, CardImages.imageUrlService(context)),
                 preferences.appPreferences.interfacePreferences.showLogos,
             )
         } else {
-            seriesName.text = dto.seriesName ?: ""
+            seriesName?.text = dto.seriesName ?: ""
         }
         episodeNameText.text = episodeName(dto)
         if (kid) {
-            kidInfo.bind(dto, seriesRating)
+            kidInfo?.bind(dto, seriesRating)
             return
         }
-        quickDetails.bind(
+        quickDetails?.bind(
             ep.ui.quickDetailsText,
             ep.timeRemainingOrRuntime,
             enabledToggles = enabledDisplayToggles(preferences.appPreferences),
         )
-        streams.bind(chosenStreams, dto.mediaSourceCount ?: 0)
+        streams?.bind(chosenStreams, dto.mediaSourceCount ?: 0, pending = !verified)
         val taglineText = dto.taglines?.firstOrNull()
-        tagline.visibility = if (taglineText != null) View.VISIBLE else View.GONE
-        tagline.text = taglineText
-        overview.visibility = if (dto.overview != null) View.VISIBLE else View.GONE
-        overview.setText(dto.overview)
-        overview.onClick = overviewOnClick
+        tagline?.let {
+            it.visibility = if (taglineText != null) View.VISIBLE else View.GONE
+            it.text = taglineText
+        }
+        overview?.let {
+            it.visibility = if (dto.overview != null) View.VISIBLE else View.GONE
+            it.setText(dto.overview)
+            it.onClick = overviewOnClick
+        }
         val directors = directorNames(dto.people)
-        director.visibility = if (directors != null) View.VISIBLE else View.GONE
-        director.text = directors?.let { context.getString(R.string.directed_by, it) }
+        director?.let {
+            it.visibility = if (directors != null) View.VISIBLE else View.GONE
+            it.text = directors?.let { names -> context.getString(R.string.directed_by, names) }
+        }
     }
 }

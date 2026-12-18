@@ -9,7 +9,9 @@ import android.widget.LinearLayout
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import com.github.damontecres.wholphin.R
+import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.filter.DefaultFilterOptions
 import com.github.damontecres.wholphin.data.filter.DefaultTvFilterOptions
 import com.github.damontecres.wholphin.data.filter.ItemFilterBy
@@ -31,6 +33,8 @@ import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.preferences.AppThemeColors
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.StreamingCollections
 import com.github.damontecres.wholphin.ui.components.CollectionFolderViewModel
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
@@ -40,6 +44,7 @@ import com.github.damontecres.wholphin.ui.components.RecommendedViewModel
 import com.github.damontecres.wholphin.ui.components.StudioViewModel
 import com.github.damontecres.wholphin.ui.components.TabViewModel
 import com.github.damontecres.wholphin.ui.components.ViewOptionsPoster
+import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.components.recommendedMovieRows
 import com.github.damontecres.wholphin.ui.components.recommendedTvShowRows
 import com.github.damontecres.wholphin.ui.data.MovieSortOptions
@@ -48,10 +53,15 @@ import com.github.damontecres.wholphin.ui.data.VideoSortOptions
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.toServerString
 import com.github.damontecres.wholphin.util.DataLoadingState
+import com.github.damontecres.wholphin.util.HomeRowLoadingState
+import com.github.damontecres.wholphin.util.LoadingState
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ItemSortBy
@@ -66,7 +76,21 @@ abstract class LibraryFragment : DestinationFragment() {
     @Inject
     lateinit var navigationManager: NavigationManager
 
+    @Inject
+    lateinit var serverRepository: ServerRepository
+
     protected val errorViewModel: ErrorViewModel by viewModels()
+
+    protected fun stampDestination(destination: Destination): Destination {
+        val epoch = ((serverRepository.sessionEpoch as kotlinx.coroutines.flow.StateFlow<*>).value as? Long) ?: -1L
+        val userId = serverRepository.currentUser?.id
+        when (destination) {
+            is Destination.MediaItem -> destination.stampOpening(epoch, userId)
+            is Destination.SeriesOverview -> destination.stampOpening(epoch, userId)
+            else -> Unit
+        }
+        return destination
+    }
 
     private var visibleNow = false
     private var pageRootView: FrameLayout? = null
@@ -253,11 +277,11 @@ class CollectionFolderFragment : LibraryFragment() {
     ) {
         when (spec.kind) {
             FolderKind.GENERIC -> {
-                navigationManager.navigateTo(item.destination(index))
+                navigationManager.navigateTo(stampDestination(item.destination(index)))
             }
 
             FolderKind.PLAYLIST -> {
-                navigationManager.navigateTo(item.destination())
+                navigationManager.navigateTo(stampDestination(item.destination()))
             }
 
             FolderKind.PHOTO_ALBUM -> {
@@ -273,7 +297,7 @@ class CollectionFolderFragment : LibraryFragment() {
                             startSlideshow = false,
                         )
                     } else {
-                        item.destination(index)
+                        stampDestination(item.destination(index))
                     }
                 viewModel.navigateTo(destination)
             }
@@ -345,17 +369,42 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
     private val tabViewModel: TabViewModel by viewModels(
         extrasProducer = {
             defaultViewModelCreationExtras.withCreationCallback<TabViewModel.Factory> {
-                it.create(itemId.toString(), tabTitles.size, null)
+                it.create(
+                    itemId = itemId.toString(),
+                    tabCount = tabTitles.size,
+                    initialTab = null,
+                    rememberSelectedTab = preferences.appPreferences.interfacePreferences.rememberSelectedTab,
+                )
             }
         },
     )
 
+    /** Spec for idle pre-warming of a secondary folder tab (e.g. Movies/TV Shows -> Library). */
+    protected data class LibraryTabWarmupSpec(
+        val index: Int,
+        val key: String,
+        val types: List<BaseItemKind>,
+        val sortOptions: List<ItemSortBy>,
+        val filterOptions: List<ItemFilterBy<*>>,
+        val collectionType: CollectionType,
+    )
+
+    /** Optional tab to pre-warm for verified adult sessions after Recommended settles. */
+    protected open fun libraryTabWarmupSpec(): LibraryTabWarmupSpec? = null
+
     protected var page: LibraryTabbedPageView? = null
     private val foldersByTab = HashMap<Int, CollectionFolderViewModel>()
+    private val prewarmedTabViews = HashMap<Int, Pair<AppThemeColors, CollectionFolderContentView>>()
+    private var tabWarmupJob: Job? = null
+    private var libraryTabWarmed = false
+    private var pendingTabSwitchTrace: Long? = null
 
     override fun createContent(): View {
         val neon = AppTheme.isNeon
+        cancelTabWarmup(discardViews = true)
+        pendingTabSwitchTrace = null
         foldersByTab.clear()
+        val initialTab = tabViewModel.state.value.takeIf { it in tabTitles.indices } ?: -1
         val view =
             LibraryTabbedPageView(
                 context = requireContext(),
@@ -366,14 +415,87 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                 tabBottomPaddingDp = if (neon) 0f else 16f,
                 tabContentBottomPaddingDp = if (neon) 16f else 20f,
                 clockEndPaddingDp = if (preferences.appPreferences.interfacePreferences.showClock) 184f else 0f,
+                initialSelectedIndex = initialTab,
             )
         page = view
-        view.onTabClick = tabViewModel::updateSelectedTabIndex
+        view.onTabClick = { index ->
+            cancelTabWarmup(discardViews = false)
+            if (index != page?.selectedIndex) {
+                if (!PerfFeatures.benchmark) PerfTrace.begin("tab_switch")
+                pendingTabSwitchTrace = PerfTrace.token()
+            }
+            tabViewModel.updateSelectedTabIndex(index)
+            if (index in tabTitles.indices) view.select(index)
+        }
+        if (initialTab >= 0) view.select(initialTab)
         tabViewModel.state.collectInView { index ->
             if (index in tabTitles.indices) view.select(index)
         }
         tabViewModel.isShowClock.collectInView { view.setClockEndPaddingDp(if (it) 184f else 0f) }
+        serverRepository.sessionEpoch.drop(1).collectInView {
+            cancelTabWarmup(discardViews = true)
+        }
         return view
+    }
+
+    private fun isVerifiedAdultSession(): Boolean {
+        val user = serverRepository.currentUser ?: return false
+        if (isKidOrUnknown(user) || user.accessToken.isNullOrBlank() || user.maxParentalRating != null) return false
+        if (serverRepository.currentServer?.id != user.serverId) return false
+        val dto = serverRepository.currentUserDto ?: return false
+        val policy = dto.policy ?: return false
+        return dto.id == user.id && !policy.isDisabled && policy.maxParentalRating == null
+    }
+
+    private fun scheduleLibraryTabWarmup() {
+        if (PerfFeatures.benchmark || libraryTabWarmed || tabWarmupJob?.isActive == true) return
+        val spec = libraryTabWarmupSpec() ?: return
+        if (page?.selectedIndex != 0 || !isTopScreen || !isResumed || isHidden) return
+        if (!isVerifiedAdultSession()) return
+        val owner = viewLifecycleOwnerLiveData.value ?: return
+        tabWarmupJob =
+            owner.lifecycleScope.launch {
+                delay(LIBRARY_TAB_WARMUP_DELAY_MS)
+                if (!isAdded || view == null || !isTopScreen || !isResumed || isHidden) return@launch
+                if (page?.selectedIndex != 0 || !isVerifiedAdultSession()) return@launch
+                if (foldersByTab.containsKey(spec.index)) {
+                    libraryTabWarmed = true
+                    return@launch
+                }
+                libraryTabWarmed = true
+                warmLibraryTab(spec)
+            }
+    }
+
+    private fun warmLibraryTab(spec: LibraryTabWarmupSpec) {
+        val filter = CollectionFolderFilter(filter = GetItemsFilter(includeItemTypes = spec.types))
+        val viewModel =
+            keyedViewModel<CollectionFolderViewModel, CollectionFolderViewModel.Factory>(spec.key) {
+                it.create(
+                    itemId = itemId.toServerString(),
+                    initialSortAndDirection = null,
+                    recursive = true,
+                    collectionFilter = filter,
+                    useSeriesForPrimary = true,
+                    defaultViewOptions = ViewOptionsPoster,
+                    manageMedia = preferences.appPreferences.interfacePreferences.enableMediaManagement,
+                )
+            }
+        foldersByTab[spec.index] = viewModel
+        val content = buildFolderContentView(viewModel, filter, spec.sortOptions, spec.filterOptions)
+        prewarmedTabViews[spec.index]?.second?.cancelPrewarm()
+        prewarmedTabViews[spec.index] = AppTheme.theme to content
+        content.prewarmForTab(viewModel.state.value, spec.collectionType)
+    }
+
+    private fun cancelTabWarmup(discardViews: Boolean) {
+        tabWarmupJob?.cancel()
+        tabWarmupJob = null
+        if (discardViews) {
+            prewarmedTabViews.values.forEach { it.second.cancelPrewarm() }
+            prewarmedTabViews.clear()
+            libraryTabWarmed = false
+        }
     }
 
     /** `showTabs = showHeader` */
@@ -383,14 +505,26 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
 
     override fun onStyleChanged(style: PageStyle) {
         page?.onPageStyleChanged()
+        prewarmedTabViews.values.forEach { it.second.pageStyle = style }
     }
 
     override fun onBackPressed(): Boolean = page?.onBackPressed() ?: false
 
-    internal override fun canReuseFromMenu(): Boolean = (page?.selectedContent as? RecommendedContentView)?.canReuseFromMenu() == true
+    internal override fun canReuseFromMenu(): Boolean {
+        if (!PerfFeatures.navigation) return false
+        val user = serverRepository.currentUser ?: return false
+        if (isKidOrUnknown(user) || user.accessToken.isNullOrBlank() ||
+            serverRepository.currentServer?.id != user.serverId || serverRepository.currentUserDto?.id != user.id
+        ) {
+            return false
+        }
+        return page?.selectedContent?.canReuseFromMenu() == true
+    }
 
     internal override fun onKeptFromMenu() {
-        (page?.selectedContent as? RecommendedContentView)?.pauseOffStack()
+        cancelTabWarmup(discardViews = true)
+        (page?.contentAt(0) as? RecommendedContentView)?.pauseOffStack()
+        foldersByTab.values.forEach { it.release() }
     }
 
     override fun onScreenFocus(restoring: Boolean) {
@@ -411,11 +545,14 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
     }
 
     override fun onPageHidden() {
+        cancelTabWarmup(discardViews = true)
         if (isHidden) (page?.selectedContent as? RecommendedContentView)?.cancelEntry()
         foldersByTab.values.forEach { it.release() }
     }
 
     override fun onDestroyView() {
+        cancelTabWarmup(discardViews = true)
+        pendingTabSwitchTrace = null
         page = null
         super.onDestroyView()
     }
@@ -433,8 +570,53 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                 headerBox = HeaderDimens.recommended(),
                 onFocusPosition = { pos -> showTabs(pos.row < 1) },
             )
-        viewModel.state.collectInView { content.bind(it) }
+        viewModel.state.collectInView { state ->
+            content.bind(state)
+            if (state.loading == LoadingState.Success &&
+                state.rows.any { it is HomeRowLoadingState.Success && it.items.isNotEmpty() }
+            ) {
+                scheduleLibraryTabWarmup()
+            }
+        }
         return content
+    }
+
+    private fun buildFolderContentView(
+        viewModel: CollectionFolderViewModel,
+        filter: CollectionFolderFilter,
+        sortOptions: List<ItemSortBy>,
+        filterOptions: List<ItemFilterBy<*>>,
+    ): CollectionFolderContentView {
+        val contextMenu = ContextMenuHelper(this, viewModel) { preferences }
+        return CollectionFolderContentView(
+            context = requireContext(),
+            fragment = this,
+            config =
+                CollectionFolderConfig(
+                    itemId = itemId.toServerString(),
+                    initialFilter = filter,
+                    recursive = true,
+                    sortOptions = sortOptions,
+                    filterOptions = filterOptions,
+                    defaultViewOptions = ViewOptionsPoster,
+                ),
+            viewActions = viewModel,
+            actions =
+                CollectionFolderActions(
+                    onClickItem = { _, item -> navigationManager.navigateTo(stampDestination(item.destination())) },
+                    showContextMenu = { i, item, opener -> contextMenu.showContextMenu(i, item, opener) },
+                    isContextMenuShowing = { contextMenu.isShowing },
+                    positionCallback = { columns, position ->
+                        viewModel.position = position
+                        showTabs(position < columns)
+                    },
+                    focusOnEmpty = { page?.focusSelectedTab() ?: false },
+                ),
+            errorViewModel = errorViewModel,
+        ).apply {
+            showTitle = false
+            pageStyle = this@TabbedLibraryFragment.pageStyle
+        }
     }
 
     /** A library grid tab (Library, Collections) over [types], kept in its own ViewModel under [key] */
@@ -459,37 +641,17 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                 )
             }
         foldersByTab[index] = viewModel
-        val contextMenu = ContextMenuHelper(this, viewModel) { preferences }
-        lateinit var content: CollectionFolderContentView
-        content =
-            CollectionFolderContentView(
-                context = requireContext(),
-                fragment = this,
-                config =
-                    CollectionFolderConfig(
-                        itemId = itemId.toServerString(),
-                        initialFilter = filter,
-                        recursive = true,
-                        sortOptions = sortOptions,
-                        filterOptions = filterOptions,
-                        defaultViewOptions = ViewOptionsPoster,
-                    ),
-                viewActions = viewModel,
-                actions =
-                    CollectionFolderActions(
-                        onClickItem = { _, item -> navigationManager.navigateTo(item.destination()) },
-                        showContextMenu = { i, item, opener -> contextMenu.showContextMenu(i, item, opener) },
-                        isContextMenuShowing = { contextMenu.isShowing },
-                        positionCallback = { columns, position ->
-                            viewModel.position = position
-                            showTabs(position < columns)
-                        },
-                        focusOnEmpty = { page?.focusSelectedTab() ?: false },
-                    ),
-                errorViewModel = errorViewModel,
-            )
-        content.showTitle = false
-        content.pageStyle = pageStyle
+        val adopted =
+            prewarmedTabViews.remove(index)?.let { (theme, view) ->
+                if (theme == AppTheme.theme) {
+                    view.pageStyle = pageStyle
+                    view
+                } else {
+                    view.cancelPrewarm()
+                    null
+                }
+            }
+        val content = adopted ?: buildFolderContentView(viewModel, filter, sortOptions, filterOptions)
         viewModel.state.collectInView { content.bind(it, viewModel.position) }
         viewModel.homeSettingsService.currentSettings.collectInView {
             content.streamingAppearance = streamingAppearanceFrom(viewModel)
@@ -498,6 +660,14 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
             override val view: View get() = content
 
             override fun onShown(firstTime: Boolean) {
+                val switchTrace = pendingTabSwitchTrace
+                pendingTabSwitchTrace = null
+                if (firstTime) {
+                    content.bind(viewModel.state.value, viewModel.position)
+                }
+                if (switchTrace != null) {
+                    content.traceTabSwitch(switchTrace)
+                }
                 viewModel.onResumePage()
                 // The old tab content was composed again: once its items are there, focus goes into them
                 if (!firstTime && isTopScreen) {
@@ -512,6 +682,8 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
             override fun onPageStyleChanged() {
                 content.pageStyle = pageStyle
             }
+
+            override fun canReuseFromMenu(): Boolean = PerfFeatures.navigation && viewModel.state.value.items is DataLoadingState.Success
         }
     }
 
@@ -535,6 +707,10 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
         viewModel.state.collectInView { content.bind(it) }
         return content
     }
+
+    private companion object {
+        const val LIBRARY_TAB_WARMUP_DELAY_MS = 350L
+    }
 }
 
 /** A movie library: Recommended, Library, Collections, Genres */
@@ -555,6 +731,16 @@ class MovieLibraryFragment : TabbedLibraryFragment() {
             }
         },
     )
+
+    override fun libraryTabWarmupSpec(): LibraryTabWarmupSpec =
+        LibraryTabWarmupSpec(
+            index = 1,
+            key = "${itemId}_library",
+            types = listOf(BaseItemKind.MOVIE),
+            sortOptions = MovieSortOptions,
+            filterOptions = DefaultFilterOptions,
+            collectionType = CollectionType.MOVIES,
+        )
 
     override fun createTab(index: Int): LibraryTabContent =
         when (index) {
@@ -587,6 +773,16 @@ class TvLibraryFragment : TabbedLibraryFragment() {
             }
         },
     )
+
+    override fun libraryTabWarmupSpec(): LibraryTabWarmupSpec =
+        LibraryTabWarmupSpec(
+            index = 1,
+            key = "${itemId}_library",
+            types = listOf(BaseItemKind.SERIES),
+            sortOptions = SeriesSortOptions,
+            filterOptions = DefaultTvFilterOptions,
+            collectionType = CollectionType.TVSHOWS,
+        )
 
     override fun createTab(index: Int): LibraryTabContent =
         when (index) {
@@ -696,7 +892,7 @@ class ItemGridFragment : LibraryFragment() {
                     presenter = presenter,
                     callbacks =
                         CardGridCallbacks(
-                            onClick = { index, item -> viewModel.navigateTo(item.destination(index)) },
+                            onClick = { index, item -> viewModel.navigateTo(stampDestination(item.destination(index))) },
                             onLongClick = { index, item ->
                                 contextMenu.showContextMenu(index, item, grid.grid.findViewHolderForAdapterPosition(index)?.itemView)
                             },

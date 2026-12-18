@@ -56,21 +56,37 @@ class DiscoverSearchViewModelTest {
     }
 
     @Test
-    fun `typing sends only the final trimmed title after 300ms`() =
+    fun `typing sends only the final trimmed title after 200ms for 3+ chars, 300ms for 2 chars, and 16ms for whole edit`() =
         runTest(dispatcher) {
             model.search("d")
             advanceUntilIdle()
             coVerify(exactly = 0) { service.search(any(), any(), any()) }
-            model.search("dra")
-            advanceTimeBy(299)
-            model.search("  dragon  ")
+            model.search("dr")
             advanceTimeBy(299)
             runCurrent()
             coVerify(exactly = 0) { service.search(any(), any(), any()) }
             advanceTimeBy(1)
             runCurrent()
+            coVerify(exactly = 1) { service.search(any(), "dr", 1) }
+
+            model.search("dra")
+            advanceTimeBy(199)
+            model.search("  dragon  ")
+            advanceTimeBy(199)
+            runCurrent()
+            coVerify(exactly = 0) { service.search(any(), "dragon", 1) }
+            advanceTimeBy(1)
+            runCurrent()
             coVerify(exactly = 1) { service.search(any(), "dragon", 1) }
             assertTrue(model.seerrResults.value is SearchResult.SuccessSeerr)
+
+            model.search("shrek", whole = true)
+            advanceTimeBy(15)
+            runCurrent()
+            coVerify(exactly = 0) { service.search(any(), "shrek", 1) }
+            advanceTimeBy(1)
+            runCurrent()
+            coVerify(exactly = 1) { service.search(any(), "shrek", 1) }
         }
 
     @Test

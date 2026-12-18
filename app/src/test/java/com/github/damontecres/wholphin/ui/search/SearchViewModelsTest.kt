@@ -141,7 +141,7 @@ class SearchViewModelsTest {
     }
 
     @Test
-    fun `typing ranks locally and queues fresh ID checks first at 275 ms without waiting on other searches`() =
+    fun `editing shows Searching immediately and typing runs phase 1 IDs before phase 2 term scans`() =
         runTest(dispatcher) {
             val movie = item("Example")
             val hidden = item("Example Hidden")
@@ -157,30 +157,85 @@ class SearchViewModelsTest {
             val model = librarySearch()
             runCurrent()
             model.editing("example")
+            // Immediate feedback with ZERO network calls during the typing pause.
+            assertEquals(SearchResult.Searching, model.state.value.combinedResults)
+            assertTrue(calls.isEmpty())
             launch { model.typed("example", combined = true) { true } }
-            advanceTimeBy(100)
-            // The saved index itself can finish reading during the typing pause.
-            titles.value = indexOf(hidden, movie)
-            advanceTimeBy(174)
+            advanceTimeBy(94)
             runCurrent()
             assertTrue(calls.isEmpty())
-            assertEquals(SearchResult.NoQuery, model.state.value.combinedResults)
-            coVerify(exactly = 0) { discover.search(any(), any()) }
-            advanceTimeBy(1)
+            // The saved index finishes reading at 100 ms: exact match "Example" has no mid-word extension
+            // ("Example Hidden" starts a new word), so Phase-1 ID check fires as soon as the scan completes.
+            advanceTimeBy(6)
+            titles.value = indexOf(hidden, movie)
             runCurrent()
-            assertEquals(2, calls.size)
-            assertEquals(listOf(movie.id, hidden.id), calls.first().ids)
-            assertEquals("example", calls.last().searchTerm)
+            assertEquals(1, calls.size)
+            assertEquals(listOf(movie.id, hidden.id), calls.single().ids)
             assertTrue(calls.all { it.userId == member.id })
             assertEquals(SearchResult.Searching, model.state.value.combinedResults)
             permits.complete(SearchPage(listOf(movie), 1))
             runCurrent()
             assertEquals(SearchResult.Success(listOf(movie)), model.state.value.combinedResults)
+            // Phase-2 term scan launches after the brief post-hit paint yield once Phase 1 completes.
+            advanceTimeBy(PHASE2_POST_HIT_YIELD_MS)
+            runCurrent()
+            assertEquals(2, calls.size)
+            assertEquals("example", calls.last().searchTerm)
             val other = item("Other")
             server.complete(SearchPage(listOf(other, movie), 2))
             runCurrent()
             assertEquals(SearchResult.Success(listOf(movie, other)), model.state.value.combinedResults)
             assertEquals(2, calls.size)
+        }
+
+    @Test
+    fun `adaptive typing pause prevents intermediate prefix leaks while firing exact titles at 60 ms`() =
+        runTest(dispatcher) {
+            val jaws = item("Jaws")
+            val jaws2 = item("Jaws 2")
+            val car = item("Car")
+            val cars = item("Cars")
+            titles.value = indexOf(jaws, jaws2, car, cars)
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { lookups.items(any(), any()) } coAnswers {
+                val req = secondArg<GetItemsRequest>()
+                calls += req
+                SearchPage(listOf(jaws), 1)
+            }
+            coEvery { discover.search(any(), any()) } returns emptyList()
+            val model = librarySearch()
+            runCurrent()
+
+            // Simulate letter-by-letter typing "j" -> "ja" -> "jaw" -> "jaws" at 160 ms cadence: ZERO prefix leaks!
+            for (prefix in listOf("j", "ja", "jaw")) {
+                model.editing(prefix)
+                val job = launch { model.typed(prefix, combined = true) { true } }
+                advanceTimeBy(160)
+                runCurrent()
+                job.cancel()
+            }
+            assertTrue("No intermediate prefix should send a network call", calls.isEmpty())
+
+            // Final exact word "jaws" (with word-boundary sequel "Jaws 2") fires at TYPING_EXACT_DELAY_MS (60 ms).
+            model.editing("jaws")
+            launch { model.typed("jaws", combined = true) { true } }
+            advanceTimeBy(TYPING_EXACT_DELAY_MS - 1)
+            runCurrent()
+            assertTrue(calls.isEmpty())
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(listOf(jaws.id, jaws2.id), calls.first().ids)
+
+            // Exact title "car" with mid-word extension "Cars" waits 180 ms.
+            calls.clear()
+            model.editing("car")
+            launch { model.typed("car", combined = true) { true } }
+            advanceTimeBy(179)
+            runCurrent()
+            assertTrue(calls.isEmpty())
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(listOf(car.id, cars.id), calls.first().ids)
         }
 
     @Test
@@ -200,21 +255,24 @@ class SearchViewModelsTest {
             advanceTimeBy(100)
             obsolete.cancel()
             launch { model.typed("example", combined = true) { true } }
-            advanceTimeBy(100)
+            advanceTimeBy(TYPING_EXACT_DELAY_MS - 1)
             epoch.value++
             advanceTimeBy(275)
             assertTrue(calls.isEmpty())
             coVerify(exactly = 0) { discover.search(any(), any()) }
             titles.value = null
             launch { model.typed("example", combined = true) { true } }
-            advanceTimeBy(275)
+            advanceTimeBy(TYPING_NON_EXACT_DELAY_MS - 1)
+            runCurrent()
+            assertTrue(calls.isEmpty())
+            advanceTimeBy(1)
             runCurrent()
             assertEquals("example", calls.single().searchTerm)
             assertEquals(SearchResult.Success(listOf(movie)), model.state.value.combinedResults)
         }
 
     @Test
-    fun `a whole-text edit queues the same checks at 100 ms and never waits for a cold index`() =
+    fun `a whole-text edit queues the same checks at 16 ms and never waits for a cold index`() =
         runTest(dispatcher) {
             val movie = item("Example")
             val calls = mutableListOf<GetItemsRequest>()
@@ -229,14 +287,17 @@ class SearchViewModelsTest {
             // The field cancels the pause on every later edit, before any lookup.
             model.editing("exampel")
             val replaced = launch { model.typed("exampel", combined = true, whole = true) { true } }
-            advanceTimeBy(50)
+            advanceTimeBy(10)
             replaced.cancel()
             model.editing("example")
             launch { model.typed("example", combined = true, whole = true) { true } }
-            advanceTimeBy(99)
+            advanceTimeBy(15)
             runCurrent()
             assertTrue(calls.isEmpty())
             advanceTimeBy(1)
+            runCurrent()
+            assertEquals(listOf(listOf(movie.id)), calls.map { it.ids })
+            advanceTimeBy(PHASE2_POST_HIT_YIELD_MS)
             runCurrent()
             assertEquals(listOf(listOf(movie.id), null), calls.map { it.ids })
             assertEquals(listOf(null, "example"), calls.map { it.searchTerm })
@@ -249,7 +310,7 @@ class SearchViewModelsTest {
             titles.value = null
             model.editing("other")
             launch { model.typed("other", combined = true, whole = true) { true } }
-            advanceTimeBy(100)
+            advanceTimeBy(16)
             runCurrent()
             assertEquals(listOf("other"), calls.map { it.searchTerm })
         }
@@ -328,6 +389,9 @@ class SearchViewModelsTest {
             model.editing("corrected")
             runCurrent()
             assertTrue(cancelled)
+            assertEquals(SearchResult.Searching, model.state.value.combinedResults)
+            assertEquals(SearchResult.NoQuery, model.state.value.seerrResults)
+            model.editing("")
             assertEquals(SearchResult.NoQuery, model.state.value.combinedResults)
             model.search("corrected", true)
             model.search("corrected", true)

@@ -48,6 +48,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -136,6 +137,7 @@ class SearchViewModel
         private val unindexed = MutableStateFlow<List<Unindexed>>(emptyList())
 
         private val sections = mutableMapOf<BaseItemKind?, Job>()
+        private var coordinatorJob: Job? = null
         private val refreshed = mutableMapOf<UUID, BaseItem>()
         private var sectionTypes = emptyList<BaseItemKind>()
         private var discoverJob: Job? = null
@@ -251,9 +253,54 @@ class SearchViewModel
             return searchableTypes
         }
 
-        /** Invalidate outstanding results at the edit, before waiting for a typing pause. */
+        /**
+         * Invalidate outstanding results at the edit, before waiting for a typing pause.
+         * Non-blank edits immediately show [SearchResult.Searching] with zero network calls.
+         */
         fun editing(query: String) {
-            if (currentQuery != query) search("", combinedMode)
+            if (!PerfFeatures.search) {
+                if (currentQuery != query) search("", combinedMode)
+                return
+            }
+            val owner = profile
+            if (owner != serverRepository.searchProfile()) return
+            if (query.isBlank()) {
+                val old = state.value
+                val hasActiveState =
+                    currentQuery.isNotNullOrBlank() ||
+                        old.combinedResults != SearchResult.NoQuery ||
+                        old.seerrResults != SearchResult.NoQuery ||
+                        old.results.values.any { it != SearchResult.NoQuery }
+                if (hasActiveState) {
+                    cancelSearch()
+                    currentQuery = ""
+                    val ticket = generation
+                    _state.update {
+                        it.copy(
+                            edit = ticket,
+                            trace = PerfTrace.token(),
+                            results = it.includedSearchableTypes.associateWith { SearchResult.NoQuery },
+                            combinedResults = SearchResult.NoQuery,
+                            seerrResults = SearchResult.NoQuery,
+                        )
+                    }
+                }
+                return
+            }
+            if (currentQuery == query) return
+            cancelSearch()
+            currentQuery = ""
+            val ticket = generation
+            val waiting = if (owner != null) SearchResult.Searching else SearchResult.NoQuery
+            _state.update { old ->
+                old.copy(
+                    edit = ticket,
+                    trace = PerfTrace.token(),
+                    results = old.includedSearchableTypes.associateWith { waiting },
+                    combinedResults = waiting,
+                    seerrResults = SearchResult.NoQuery,
+                )
+            }
         }
 
         /**
@@ -261,7 +308,8 @@ class SearchViewModel
          * so corrections, submit, voice and leaving the screen also cancel the speculative scan.
          * A cold index or a busy worker must never postpone the server search past the ordinary pause.
          * A [whole] edit ([isWholeEdit]) starts after [WHOLE_EDIT_DELAY_MS], or once ranks of an index
-         * already in memory are ready. Requests, checks and their order are unchanged.
+         * already in memory are ready. Letter-by-letter typing adapts its pause using the local index
+         * rank (`hasExactTitle` / `hasMidWordExtension`) while keeping zero intermediate prefix leaks.
          */
         internal suspend fun typed(
             query: String,
@@ -274,12 +322,17 @@ class SearchViewModel
             val types = state.value.includedSearchableTypes.filter { it in FuzzySearch.TYPES }
             var prepared: SearchRanking? = null
             // A whole edit waits for ranking work only, never for an index still being read or fetched.
-            val indexed = owner != null && searchIndexService.index.value?.holds(owner.serverId, owner.userId, types) == true
+            val readyIndex =
+                owner?.let { searchIndexService.index.value?.takeIf { idx -> idx.holds(it.serverId, it.userId, types) } }
+            val indexed = readyIndex != null
+            val trimmed = query.trim()
             val scan =
-                if (owner != null && types.isNotEmpty() && query != currentQuery && query.trim().length >= 2) {
-                    launch {
+                if (owner != null && types.isNotEmpty() && query != currentQuery && trimmed.length >= 2) {
+                    launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
-                            val titles = searchIndexService.index.first { it?.holds(owner.serverId, owner.userId, types) == true }!!
+                            val titles =
+                                readyIndex
+                                    ?: searchIndexService.index.first { it?.holds(owner.serverId, owner.userId, types) == true }!!
                             PerfTrace.stage("search_index_ready", trace)
                             rankTitles(titles, types, query, trace)?.let { prepared = SearchRanking(titles, query, types, it) }
                         } catch (ex: CancellationException) {
@@ -297,13 +350,37 @@ class SearchViewModel
                 PerfTrace.stage("search_whole_edit", trace)
                 delay(WHOLE_EDIT_DELAY_MS)
                 if (indexed && scan != null) withTimeoutOrNull(pause - WHOLE_EDIT_DELAY_MS) { scan.join() }
+            } else if (trimmed.length < 3 || query.last().isWhitespace() || scan == null) {
+                delay(if (trimmed.length >= 3) TYPING_NON_EXACT_DELAY_MS else pause)
             } else {
-                delay(pause)
+                // Measure adaptive pause from input time while overlapping the local ranking pass.
+                val atExact = launch { delay(TYPING_EXACT_DELAY_MS) }
+                val atMidWord = launch { delay(TYPING_EXACT_MID_WORD_DELAY_MS) }
+                val atNonExact = launch { delay(TYPING_NON_EXACT_DELAY_MS) }
+                try {
+                    withTimeoutOrNull(TYPING_NON_EXACT_DELAY_MS) { scan.join() }
+                    val ranked = prepared?.ranked
+                    val target =
+                        adaptiveSearchDelayMs(
+                            query = query,
+                            hasExactTitle = ranked?.hasExactTitle == true,
+                            hasMidWordExtension = ranked?.hasMidWordExtension == true,
+                        )
+                    when (target) {
+                        TYPING_EXACT_DELAY_MS -> atExact.join()
+                        TYPING_EXACT_MID_WORD_DELAY_MS -> atMidWord.join()
+                        else -> atNonExact.join()
+                    }
+                } finally {
+                    atExact.cancel()
+                    atMidWord.cancel()
+                    atNonExact.cancel()
+                }
             }
             scan?.cancel()
             if (!stillCurrent() || owner != profile) return@coroutineScope
             if (prepared != null) PerfTrace.stage("search_rank_prepared", trace)
-            searchCurrent(query, combined, force = false, prepared = prepared)
+            searchCurrent(query, combined, force = false, prepared = prepared, fromTyped = true)
         }
 
         @Synchronized
@@ -357,6 +434,8 @@ class SearchViewModel
         private fun cancelSearch() {
             generation++
             refreshed.clear()
+            coordinatorJob?.cancel()
+            coordinatorJob = null
             sections.values.forEach { it.cancel() }
             sections.clear()
             sectionTypes = emptyList()
@@ -373,6 +452,7 @@ class SearchViewModel
             combined: Boolean,
             force: Boolean,
             prepared: SearchRanking? = null,
+            fromTyped: Boolean = false,
         ) {
             val owner = profile
             if (owner != serverRepository.searchProfile()) return
@@ -417,6 +497,28 @@ class SearchViewModel
                 )
             }
             if (!active || state.value.possibleSearchableTypes.isEmpty()) return
+            val coordinator =
+                if (sections.isEmpty()) {
+                    coordinatorJob?.cancel()
+                    val indexedTypes = types.filter { it in FuzzySearch.TYPES }
+                    val readyIndex =
+                        searchIndexService.index.value?.takeIf {
+                            indexedTypes.isNotEmpty() && it.holds(owner.serverId, owner.userId, indexedTypes)
+                        }
+                    SearchPhaseCoordinator(
+                        profile = owner,
+                        query = query,
+                        indexedTypes = indexedTypes,
+                        readyIndex = readyIndex,
+                        prepared = prepared,
+                        rankIfUnprepared = !fromTyped,
+                        lookups = lookups,
+                    ).also { coord ->
+                        coordinatorJob = coord.start(viewModelScope)
+                    }
+                } else {
+                    null
+                }
             wanted.forEach { type ->
                 if (type in sections) return@forEach
                 sections[type] =
@@ -438,7 +540,7 @@ class SearchViewModel
                                     }
                                 publish(ticket, type, latest)
                             }
-                        }.run(prepared)
+                        }.run(prepared, coordinator)
                     }
             }
             if (force && state.value.seerrResults is SearchResult.Error && discoverJob?.isActive != true) {

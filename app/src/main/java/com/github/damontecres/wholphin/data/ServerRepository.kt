@@ -19,7 +19,10 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.KidHomeCache
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
+import com.github.damontecres.wholphin.services.SavedCollections
 import com.github.damontecres.wholphin.services.SavedHome
+import com.github.damontecres.wholphin.services.SavedLibraryRows
+import com.github.damontecres.wholphin.services.StreamingServicesCache
 import com.github.damontecres.wholphin.services.hilt.IoDispatcher
 import com.github.damontecres.wholphin.services.tvprovider.LauncherRows
 import com.github.damontecres.wholphin.ui.toServerString
@@ -27,17 +30,24 @@ import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -79,6 +89,10 @@ class ServerRepository
          * change never interleaves with another one. Network calls stay outside it.
          */
         private val sessionMutex = Mutex()
+        private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+        @Volatile
+        private var publicInfoRefreshJob: Job? = null
 
         private var _current = MutableStateFlow<CurrentUser?>(null)
         val current: StateFlow<CurrentUser?> = _current
@@ -121,11 +135,16 @@ class ServerRepository
                 _current
                     .flatMapLatest { user ->
                         if (user?.user != null) {
-                            serverDao.getUserFlow(user.user.serverId, user.user.id)
+                            serverDao
+                                .getUserFlow(user.user.serverId, user.user.id)
+                                .onStart { emit(user.user) }
+                                .distinctUntilChanged()
                         } else {
-                            flow { emit(null) }
+                            flowOf(null)
                         }
                     }
+
+        internal suspend fun isDeviceProtected(): Boolean = BuildConfig.KID_PROFILES_ENABLED && kidProtectionStore.isProtected()
 
         /**
          * Adds a server to the app database and updated the [ApiClient] to the server's URL
@@ -233,34 +252,42 @@ class ServerRepository
                         apiClient.httpClientOptions,
                     )
                 // Only the public server name/version can be reused. The profile and its access policy are always live.
+                com.github.damontecres.wholphin.WholphinApplication
+                    .awaitMediaPreconnect(server.url)
                 PerfTrace.stage("profile_start", trace)
                 val savedServer = getServerSharedPreferences(context)
                 var verifiedAt: Long? = null
+                val reusableServerInfo = canReuseServerInfo(server, savedServer, System.currentTimeMillis())
+                // For an already-known compatible server, run GET /Users/Me solo on the warm preconnected
+                // socket so getPublicSystemInfo() never contends with auth; refresh server metadata after publish.
+                val deferServerInfo = !reusableServerInfo && hasCompatibleServerVersion(server)
                 val (userDto, updatedServer) =
-                    coroutineScope {
-                        val serverInfo =
-                            async {
-                                try {
-                                    if (canReuseServerInfo(server, savedServer, System.currentTimeMillis())) {
-                                        PerfTrace.stage("public_info_recent", trace)
-                                        server
-                                    } else {
+                    if (reusableServerInfo || deferServerInfo) {
+                        PerfTrace.stage(if (reusableServerInfo) "public_info_recent" else "public_info_deferred", trace)
+                        val userDto by scopedApi.userApi.getCurrentUser()
+                        PerfTrace.stage("profile_received", trace)
+                        userDto to server
+                    } else {
+                        coroutineScope {
+                            val serverInfo =
+                                async {
+                                    try {
                                         PerfTrace.stage("public_info_start", trace)
                                         val sysInfo by scopedApi.systemApi.getPublicSystemInfo()
                                         PerfTrace.stage("public_info_ready", trace)
                                         if (sysInfo.id?.toUUIDOrNull() == server.id) verifiedAt = System.currentTimeMillis()
                                         server.copy(name = sysInfo.serverName, version = sysInfo.version)
+                                    } catch (ex: CancellationException) {
+                                        throw ex
+                                    } catch (ex: Exception) {
+                                        Timber.w(ex, "Exception fetching public system info")
+                                        server
                                     }
-                                } catch (ex: CancellationException) {
-                                    throw ex
-                                } catch (ex: Exception) {
-                                    Timber.w(ex, "Exception fetching public system info")
-                                    server
                                 }
-                            }
-                        val userDto by scopedApi.userApi.getCurrentUser()
-                        PerfTrace.stage("profile_received", trace)
-                        userDto to serverInfo.await()
+                            val userDto by scopedApi.userApi.getCurrentUser()
+                            PerfTrace.stage("profile_received", trace)
+                            userDto to serverInfo.await()
+                        }
                     }
                 val fetchedUser =
                     user
@@ -296,13 +323,31 @@ class ServerRepository
                                 throw ex
                             }
                         }
-                        publishSwitch(updatedServer, updatedUser, userDto, authorize, entryOwner, newPin, newDisplayName).also {
-                            if (verifiedAt != null || savedServer.getString(SERVER_URL_KEY, null) != updatedServer.url ||
-                                savedServer.getString(ACCESS_TOKEN_KEY, null) != it.user.accessToken
+                        val serverRowUnchanged =
+                            updatedUser.rowId > 0 &&
+                                savedServer.getString(INFO_SERVER, null) == updatedServer.id.toString() &&
+                                savedServer.getString(INFO_URL, null) == updatedServer.url &&
+                                savedServer.getString(INFO_NAME, null) == updatedServer.name &&
+                                savedServer.getString(INFO_VERSION, null) == updatedServer.version
+                        publishSwitch(
+                            updatedServer,
+                            updatedUser,
+                            userDto,
+                            authorize,
+                            entryOwner,
+                            newPin,
+                            newDisplayName,
+                            serverRowUnchanged = serverRowUnchanged,
+                        ).also {
+                            if (verifiedAt != null ||
+                                savedServer.getString(SERVER_URL_KEY, null) != updatedServer.url ||
+                                savedServer.getString(ACCESS_TOKEN_KEY, null) != it.user.accessToken ||
+                                savedServer.getString(INFO_NAME, null) != updatedServer.name
                             ) {
-                                savedServer.edit(true) {
+                                savedServer.edit {
                                     putString(SERVER_URL_KEY, updatedServer.url)
                                     putString(ACCESS_TOKEN_KEY, it.user.accessToken)
+                                    putString(INFO_NAME, updatedServer.name)
                                     verifiedAt?.let { at ->
                                         putString(INFO_SERVER, server.id.toString())
                                         putString(INFO_URL, server.url)
@@ -314,8 +359,59 @@ class ServerRepository
                         }
                     }
                 PerfTrace.stage("profile_verified", trace)
+                if (deferServerInfo) {
+                    schedulePublicInfoRefresh(scopedApi, updatedServer, savedServer)
+                }
                 return@withContext currentUser
             }
+
+        private fun schedulePublicInfoRefresh(
+            scopedApi: ApiClient,
+            server: JellyfinServer,
+            savedServer: SharedPreferences,
+        ) {
+            publicInfoRefreshJob?.cancel()
+            publicInfoRefreshJob =
+                backgroundScope.launch {
+                    try {
+                        delay(PUBLIC_INFO_REFRESH_DELAY_MS)
+                        val active = _current.value?.server
+                        if (active == null || active.id != server.id || active.url != server.url) return@launch
+                        val sysInfo by scopedApi.systemApi.getPublicSystemInfo()
+                        if (sysInfo.id?.toUUIDOrNull() != server.id) return@launch
+                        val now = System.currentTimeMillis()
+                        val refreshed = server.copy(name = sysInfo.serverName, version = sysInfo.version)
+                        savedServer.edit {
+                            putString(INFO_SERVER, server.id.toString())
+                            putString(INFO_URL, server.url)
+                            putString(INFO_NAME, refreshed.name)
+                            putString(INFO_VERSION, refreshed.version)
+                            putLong(INFO_CHECKED_AT, now)
+                        }
+                        if (refreshed != server) {
+                            sessionMutex.withLock {
+                                val currentNow = _current.value
+                                if (currentNow?.server?.id == refreshed.id && currentNow.server.url == refreshed.url) {
+                                    serverDao.addOrUpdateServer(refreshed)
+                                    commitSession {
+                                        _current.update {
+                                            if (it?.server?.id == refreshed.id && it.server.url == refreshed.url) {
+                                                it.copy(server = refreshed)
+                                            } else {
+                                                it
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Background public system info refresh failed")
+                    }
+                }
+        }
 
         /**
          * Kid profiles (review round 9): only a switch that passed the gate publishes a profile, so each one brings the
@@ -351,11 +447,22 @@ class ServerRepository
             entryOwner: Any?,
             newPin: String?,
             newDisplayName: String?,
+            serverRowUnchanged: Boolean = false,
         ): CurrentUser {
             // Kid profiles: protection is on before a kid row is admitted, and the switch is journalled so an
-            // interruption before it completes restarts gated (unknown ceiling), never at a higher one
+            // interruption before it completes restarts gated (unknown ceiling), never at a higher one.
+            // Steady-state cold start of an unprotected adult whose stored ceiling is already Unlimited needs no
+            // journal DataStore fsyncs.
+            val needsJournal =
+                BuildConfig.KID_PROFILES_ENABLED &&
+                    (
+                        user.profileKind != ProfileKind.ADULT ||
+                            entryOwner != null ||
+                            kidProtectionStore.isProtected() ||
+                            kidProtectionStore.sessionCeiling() != ProfileCeiling.Unlimited
+                    )
             val journalled =
-                if (BuildConfig.KID_PROFILES_ENABLED) {
+                if (needsJournal) {
                     kidProtectionStore.beginSwitch(protect = user.profileKind != ProfileKind.ADULT)
                 } else {
                     null
@@ -368,17 +475,26 @@ class ServerRepository
             try {
                 // Review round 5: inside the journal's settlement, so a cancellation while it waits aborts the switch
                 if (journalled != null && user.profileKind != ProfileKind.ADULT) clearLauncherBeforeKidSession()
-                serverDao.addOrUpdateServer(server)
+                if (needsJournal || !serverRowUnchanged) {
+                    serverDao.addOrUpdateServer(server)
+                }
                 // Read and written with no suspension in between, under the lock every auth and local preference change
-                // holds
-                val savedUser = serverDao.addOrUpdateUser(withSavedColumns(user, newPin, newDisplayName))
+                // holds. Skip the SQLite write only on a steady-state unprotected adult start when every column matches.
+                val (userToSave, userRowUnchanged) = mergeWithSavedColumns(user, newPin, newDisplayName)
+                val savedUser = if (!needsJournal && userRowUnchanged) userToSave else serverDao.addOrUpdateUser(userToSave)
+                val targetServerId = server.id.toServerString()
+                val targetUserId = savedUser.id.toServerString()
                 userPreferencesDataStore.updateData {
-                    it
-                        .toBuilder()
-                        .apply {
-                            currentServerId = server.id.toServerString()
-                            currentUserId = savedUser.id.toServerString()
-                        }.build()
+                    if (it.currentServerId == targetServerId && it.currentUserId == targetUserId) {
+                        it
+                    } else {
+                        it
+                            .toBuilder()
+                            .apply {
+                                currentServerId = targetServerId
+                                currentUserId = targetUserId
+                            }.build()
+                    }
                 }
                 val currentUser = CurrentUser(server, savedUser)
                 commitSession {
@@ -436,20 +552,22 @@ class ServerRepository
          * name its own sign-in flow set ([newDisplayName]) replaces the saved one. The caller holds [sessionMutex],
          * which every change of these columns holds too, and writes the result right away.
          */
-        private fun withSavedColumns(
+        private fun mergeWithSavedColumns(
             user: JellyfinUser,
             newPin: String?,
             newDisplayName: String?,
-        ): JellyfinUser {
-            if (!BuildConfig.KID_PROFILES_ENABLED) return user
-            val saved = savedRowOf(user) ?: return user
-            return user.copy(
-                pin = newPin ?: saved.pin,
-                requireLogin = saved.requireLogin,
-                uiLanguage = saved.uiLanguage,
-                appPreferences = saved.appPreferences,
-                displayName = newDisplayName ?: saved.displayName,
-            )
+        ): Pair<JellyfinUser, Boolean> {
+            if (!BuildConfig.KID_PROFILES_ENABLED) return user to false
+            val saved = savedRowOf(user) ?: return user to false
+            val merged =
+                user.copy(
+                    pin = newPin ?: saved.pin,
+                    requireLogin = saved.requireLogin,
+                    uiLanguage = saved.uiLanguage,
+                    appPreferences = saved.appPreferences,
+                    displayName = newDisplayName ?: saved.displayName,
+                )
+            return merged to (merged.rowId > 0 && merged == saved)
         }
 
         /**
@@ -781,6 +899,9 @@ class ServerRepository
         ) {
             KidHomeCache.purgeUser(context, serverId, userId)
             SavedHome.purgeUser(context, serverId, userId)
+            SavedCollections.purgeUser(context, serverId, userId)
+            SavedLibraryRows.purgeUser(context, serverId, userId)
+            StreamingServicesCache.purgeUser(context, serverId, userId)
         }
 
         /**
@@ -878,6 +999,9 @@ class ServerRepository
                 serverDao.deleteServer(server.id)
                 KidHomeCache.purgeServer(context, server.id)
                 SavedHome.purgeServer(context, server.id)
+                SavedCollections.purgeServer(context, server.id)
+                SavedLibraryRows.purgeServer(context, server.id)
+                StreamingServicesCache.purgeServer(context, server.id)
             }
         }
 
@@ -1139,8 +1263,13 @@ class ServerRepository
         companion object {
             private const val INFO_SERVER = "publicInfo.server"
             private const val INFO_URL = "publicInfo.url"
+            private const val INFO_NAME = "publicInfo.name"
             private const val INFO_VERSION = "publicInfo.version"
             private const val INFO_CHECKED_AT = "publicInfo.checkedAt"
+            private const val PUBLIC_INFO_REFRESH_DELAY_MS = 2_000L
+
+            internal fun hasCompatibleServerVersion(server: JellyfinServer): Boolean =
+                runCatching { server.serverVersion }.getOrNull()?.let { it >= Jellyfin.minimumVersion } == true
 
             /** Keep the five-minute reuse window across process death, only for the exact compatible server. */
             internal fun canReuseServerInfo(

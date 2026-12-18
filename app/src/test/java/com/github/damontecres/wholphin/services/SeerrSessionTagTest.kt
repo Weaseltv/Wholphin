@@ -10,13 +10,16 @@ import com.github.damontecres.wholphin.data.model.SeerrServer
 import com.github.damontecres.wholphin.data.model.SeerrUser
 import com.github.damontecres.wholphin.kids.FakeKidSessionGate
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Before
@@ -36,6 +39,7 @@ class SeerrSessionTagTest {
     private val gate = FakeKidSessionGate()
     private val settingsApi = mockk<SettingsApi>()
     private val seerrApi = mockk<SeerrApi>(relaxed = true)
+    private val cooldown = mockk<SeerrSignInCooldown>(relaxed = true)
     private lateinit var repository: SeerrServerRepository
 
     private val seerrServer = SeerrServer(id = 1, url = "https://requests.example")
@@ -63,13 +67,14 @@ class SeerrSessionTagTest {
         every { client.settingsApi } returns settingsApi
         repository =
             SeerrServerRepository(
+                mockk(relaxed = true),
                 TestScope(),
                 seerrApi,
                 mockk(relaxed = true),
                 serverRepository,
                 mockk(relaxed = true),
                 Provider { gate },
-                mockk(relaxed = true),
+                cooldown,
             )
     }
 
@@ -104,5 +109,18 @@ class SeerrSessionTagTest {
             // The profile that started it is still the session: published
             repository.set(seerrServer, seerrUser, mockk(relaxed = true), adult)
             assertTrue(repository.connection.value is SeerrConnectionStatus.Success)
+        }
+
+    @Test
+    fun `kid profile never resumes persisted cookies or starts Seerr sign-in`() =
+        runTest {
+            switchToKid()
+
+            val connected = repository.connectForUser(kid)
+
+            assertFalse(connected)
+            assertEquals(SeerrConnectionStatus.NotConfigured, repository.connection.value)
+            coVerify(exactly = 0) { cooldown.begin(any(), any()) }
+            verify(exactly = 0) { seerrApi.update(seerrServer.url, any()) }
         }
 }

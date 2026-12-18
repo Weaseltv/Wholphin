@@ -324,13 +324,16 @@ class CardGridAdapter<T : CardGridItem>(
     var items: List<T?> = emptyList()
         private set
     private var count = 0
+    private var boundAtCurrentWidth = false
 
     /** Column width in px, set by the grid */
     internal var cellWidthPx: Int = 0
         set(value) {
             if (field != value) {
+                val hadBinds = boundAtCurrentWidth
                 field = value
-                if (count > 0) notifyItemRangeChanged(0, count, REFRESH)
+                boundAtCurrentWidth = false
+                if (count > 0 && hadBinds) notifyItemRangeChanged(0, count, REFRESH)
             }
         }
 
@@ -346,6 +349,7 @@ class CardGridAdapter<T : CardGridItem>(
         }
         this.items = items
         count = items.size
+        boundAtCurrentWidth = false
         notifyDataSetChanged()
     }
 
@@ -358,12 +362,15 @@ class CardGridAdapter<T : CardGridItem>(
     /**
      * Preserve the selected title unless the toolbar explicitly replaces the top of a settled grid.
      * At the top, Movies and Shows can have no common prefix. Their position IDs are still stable,
-     * so rebind the changed positions and adjust only the tail.
+     * so rebind the changed positions and adjust only the tail. When [grid] is provided for a
+     * settled top switch, attached visible ViewHolders are rebound synchronously in-place and only
+     * offscreen overlap positions are notified.
      */
     internal fun replaceAfterPrefix(
         items: List<T?>,
         selected: Int,
         rebindTop: Boolean = false,
+        grid: CardVerticalGrid? = null,
     ): Boolean {
         val overlap = minOf(count, items.size)
         if (selected !in 0 until overlap) return false
@@ -376,10 +383,66 @@ class CardGridAdapter<T : CardGridItem>(
         val oldCount = count
         this.items = items
         count = items.size
-        if (prefix < overlap) notifyItemRangeChanged(prefix, overlap - prefix, REFRESH)
+        if (prefix < overlap) {
+            if (replaceFirst && grid != null) {
+                rebindRangeInPlace(grid, prefix, overlap)
+            } else {
+                notifyItemRangeChanged(prefix, overlap - prefix, REFRESH)
+            }
+        }
         if (count < oldCount) notifyItemRangeRemoved(count, oldCount - count)
         if (count > oldCount) notifyItemRangeInserted(oldCount, count - oldCount)
         return true
+    }
+
+    /**
+     * Rebind attached visible ViewHolders inside `[start, endExclusive)` synchronously via
+     * [CardVerticalGrid.rebindInPlace] and notify only non-rebound gaps and offscreen positions so
+     * RecyclerView's offscreen cache stays current without re-laying out visible cards.
+     */
+    internal fun rebindRangeInPlace(
+        grid: CardVerticalGrid,
+        start: Int,
+        endExclusive: Int,
+    ) {
+        if (start >= endExclusive) return
+        val rebound = HashSet<Int>(grid.childCount * 2 + 1)
+        var minRebound = Int.MAX_VALUE
+        var maxRebound = -1
+        for (i in 0 until grid.childCount) {
+            val holder = grid.getChildViewHolder(grid.getChildAt(i)) as? CardViewHolder ?: continue
+            val pos = holder.bindingAdapterPosition
+            if (pos !in start until endExclusive) continue
+            val item = itemAt(pos)
+            if (presenter.viewType(item, pos) != holder.itemViewType) continue
+            grid.rebindInPlace(holder) { onBindViewHolder(holder, pos) }
+            rebound.add(pos)
+            if (pos < minRebound) minRebound = pos
+            if (pos > maxRebound) maxRebound = pos
+        }
+        if (rebound.isEmpty()) {
+            notifyItemRangeChanged(start, endExclusive - start, REFRESH)
+            return
+        }
+        if (minRebound > start) notifyItemRangeChanged(start, minRebound - start, REFRESH)
+        var gapStart = -1
+        for (p in minRebound..maxRebound) {
+            if (p !in rebound) {
+                if (gapStart < 0) gapStart = p
+            } else if (gapStart >= 0) {
+                notifyItemRangeChanged(gapStart, p - gapStart, REFRESH)
+                gapStart = -1
+            }
+        }
+        if (gapStart >= 0) notifyItemRangeChanged(gapStart, maxRebound - gapStart + 1, REFRESH)
+        if (maxRebound + 1 < endExclusive) {
+            notifyItemRangeChanged(maxRebound + 1, endExclusive - (maxRebound + 1), REFRESH)
+        }
+    }
+
+    /** Rebind currently attached visible cards in place after a same-size, same-ID status update. */
+    internal fun rebindAttached(grid: CardVerticalGrid) {
+        if (count > 0) rebindRangeInPlace(grid, 0, count)
     }
 
     /**
@@ -454,6 +517,7 @@ class CardGridAdapter<T : CardGridItem>(
         holder: CardViewHolder,
         position: Int,
     ) {
+        boundAtCurrentWidth = true
         val item = itemAt(position)
         holder.placeholder = item == null
         presenter.bind(holder.card, item, position, cellWidthPx)

@@ -185,15 +185,71 @@ class PosterCaptionView(
     }
 
     companion object {
+        private class CachedHeight(
+            val theme: AppThemeColors,
+            val weaselFonts: Boolean,
+            val density: Float,
+            val scaledDensity: Float,
+            val fontScale: Float,
+            val titleLines: Int,
+            val withSubtitle: Boolean,
+            val heightPx: Int,
+        ) {
+            @Suppress("DEPRECATION")
+            fun matches(
+                context: Context,
+                titleLines: Int,
+                withSubtitle: Boolean,
+            ): Boolean {
+                val metrics = context.resources.displayMetrics
+                return this.titleLines == titleLines &&
+                    this.withSubtitle == withSubtitle &&
+                    theme == AppTheme.theme &&
+                    weaselFonts == AppTheme.useWeaselFonts &&
+                    density == metrics.density &&
+                    scaledDensity == metrics.scaledDensity &&
+                    fontScale == context.resources.configuration.fontScale
+            }
+        }
+
+        @Volatile
+        private var cachedPrimary: CachedHeight? = null
+
+        @Volatile
+        private var cachedSecondary: CachedHeight? = null
+
         /** Height of a poster caption with [titleLines] title lines and a subtitle, padding included (`gridCardHeight`) */
+        @Suppress("DEPRECATION")
         fun heightPx(
             context: Context,
             titleLines: Int,
             withSubtitle: Boolean = true,
-        ): Int =
-            context.linesHeightPx(CardTextStyles.posterTitle(), titleLines) +
-                (if (withSubtitle) context.linesHeightPx(CardTextStyles.posterSubtitle(), 1) else 0) +
-                context.dp(CardDimens.SLIDE_TOTAL_DP)
+        ): Int {
+            cachedPrimary?.let { if (it.matches(context, titleLines, withSubtitle)) return it.heightPx }
+            cachedSecondary?.let { if (it.matches(context, titleLines, withSubtitle)) return it.heightPx }
+            val computed =
+                context.linesHeightPx(CardTextStyles.posterTitle(), titleLines) +
+                    (if (withSubtitle) context.linesHeightPx(CardTextStyles.posterSubtitle(), 1) else 0) +
+                    context.dp(CardDimens.SLIDE_TOTAL_DP)
+            val metrics = context.resources.displayMetrics
+            val entry =
+                CachedHeight(
+                    theme = AppTheme.theme,
+                    weaselFonts = AppTheme.useWeaselFonts,
+                    density = metrics.density,
+                    scaledDensity = metrics.scaledDensity,
+                    fontScale = context.resources.configuration.fontScale,
+                    titleLines = titleLines,
+                    withSubtitle = withSubtitle,
+                    heightPx = computed,
+                )
+            if (titleLines == 2 && withSubtitle) {
+                cachedPrimary = entry
+            } else {
+                cachedSecondary = entry
+            }
+            return computed
+        }
     }
 }
 
@@ -247,6 +303,9 @@ class NeonBadgeView(
     private val painter = NeonBadgePainter(context)
     private var accent = NeonColors.VOLT
     private var filled = false
+    private var boundRawText: String? = null
+    private var boundTextColor = 0
+    private var hasBound = false
 
     init {
         maxLines = 1
@@ -260,14 +319,32 @@ class NeonBadgeView(
         countAppearance: HomeCardAppearance?,
         filled: Boolean = false,
     ) {
-        this.accent = accent
-        this.filled = filled
         val padH = context.dp(countAppearance?.badgeHorizontalPaddingDp ?: 4)
         val padV = context.dp(countAppearance?.badgeVerticalPaddingDp ?: 4)
         val spec = roleSpec(TextRole.BODY_SMALL, sizeSp = (countAppearance?.badgeTextSizeSp ?: 11).toFloat()).copy(trackingEm = 0f)
-        typography = bindTypography(typography, spec, padH, padV)
-        this.text = text.uppercase()
-        setTextColor(if (filled) NeonColors.ON_ACCENT else accent)
+        if (hasBound && PerfFeatures.cards && boundRawText == text && this.accent == accent && this.filled == filled &&
+            typography?.matches(this, spec, padH, padV) == true
+        ) {
+            return
+        }
+        val prevTypography = typography
+        val nextTypography = bindTypography(prevTypography, spec, padH, padV)
+        typography = nextTypography
+        val typographyChanged = !PerfFeatures.cards || nextTypography !== prevTypography
+        val upper = if (boundRawText == text && hasBound) this.text else text.uppercase()
+        val textChanged = !hasBound || !TextUtils.equals(this.text, upper)
+        val nextColor = if (filled) NeonColors.ON_ACCENT else accent
+        val appearanceChanged = !hasBound || this.accent != accent || this.filled != filled || boundTextColor != nextColor
+        if (!typographyChanged && !textChanged && !appearanceChanged) return
+        hasBound = true
+        boundRawText = text
+        this.accent = accent
+        this.filled = filled
+        if (textChanged) this.text = upper
+        if (boundTextColor != nextColor) {
+            boundTextColor = nextColor
+            setTextColor(nextColor)
+        }
         invalidate()
     }
 
@@ -288,6 +365,8 @@ class CountBadgeView(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private var cornerPercent = 25
+    private var boundTextColor = 0
+    private var hasBound = false
 
     init {
         maxLines = 1
@@ -303,12 +382,31 @@ class CountBadgeView(
         paddingHorizontalPx: Int,
         paddingVerticalPx: Int,
     ) {
+        val nextTextColor = withAlpha(AppTheme.palette.onSurface, textAlpha)
+        if (hasBound && PerfFeatures.cards && this.cornerPercent == cornerPercent &&
+            bgPaint.color == backgroundColor && boundTextColor == nextTextColor &&
+            TextUtils.equals(this.text, text) &&
+            typography?.matches(this, spec, paddingHorizontalPx, paddingVerticalPx) == true
+        ) {
+            return
+        }
+        val prevTypography = typography
+        val nextTypography = bindTypography(prevTypography, spec, paddingHorizontalPx, paddingVerticalPx)
+        typography = nextTypography
+        val typographyChanged = !PerfFeatures.cards || nextTypography !== prevTypography
+        val textChanged = !hasBound || !TextUtils.equals(this.text, text)
+        val visualChanged =
+            !hasBound || this.cornerPercent != cornerPercent || bgPaint.color != backgroundColor || boundTextColor != nextTextColor
+        if (!typographyChanged && !textChanged && !visualChanged) return
+        hasBound = true
         this.cornerPercent = cornerPercent
         bgPaint.color = backgroundColor
-        typography = bindTypography(typography, spec, paddingHorizontalPx, paddingVerticalPx)
-        this.text = text
-        // `onSurface.copy(alpha = …)` replaced the colour's alpha
-        setTextColor(withAlpha(AppTheme.palette.onSurface, textAlpha))
+        if (textChanged) this.text = text
+        if (boundTextColor != nextTextColor) {
+            boundTextColor = nextTextColor
+            // `onSurface.copy(alpha = …)` replaced the colour's alpha
+            setTextColor(nextTextColor)
+        }
         invalidate()
     }
 
@@ -401,7 +499,9 @@ class CardProgressView(
         percent: Double,
         accent: Int,
     ) {
-        fraction = (percent / 100.0).toFloat().coerceIn(0f, 1f)
+        val nextFraction = (percent / 100.0).toFloat().coerceIn(0f, 1f)
+        if (nextFraction == fraction && this.accent == accent) return
+        fraction = nextFraction
         this.accent = accent
         invalidate()
     }

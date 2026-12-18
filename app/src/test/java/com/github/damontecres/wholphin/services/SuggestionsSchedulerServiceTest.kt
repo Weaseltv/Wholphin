@@ -87,6 +87,14 @@ class SuggestionsSchedulerServiceTest {
         }
 
     @Test
+    fun does_not_touch_work_manager_on_initial_null() =
+        runTest {
+            createService()
+            advanceUntilIdle()
+            verify(exactly = 0) { workManagerProvider.get() }
+        }
+
+    @Test
     fun cancels_work_when_user_null() =
         runTest {
             mockWorkInfos(emptyList())

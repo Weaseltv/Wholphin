@@ -1,14 +1,16 @@
 package com.github.damontecres.wholphin.leanback.search
 
-import android.animation.ValueAnimator
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
@@ -22,10 +24,11 @@ import com.github.damontecres.wholphin.leanback.widget.text.TimeDisplayView
 import com.github.damontecres.wholphin.ui.discover.DiscoverSearchViewModel
 import com.github.damontecres.wholphin.ui.discover.SeerrRequestsViewModel
 import com.github.damontecres.wholphin.ui.nav.Destination
+import com.github.damontecres.wholphin.ui.search.CLEAR_WINDOW_MS
 import com.github.damontecres.wholphin.ui.search.SearchResult
+import com.github.damontecres.wholphin.ui.search.isWholeEdit
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 
@@ -57,7 +60,10 @@ class DiscoverFragment : DestinationFragment() {
     private var voiceButtonVisible = true
     private var showClock = true
     private var queueVisibleReported = false
+    private var pendingVisibleReport = false
     private var started = false
+    private var clearedQuery = ""
+    private var clearedAt = 0L
 
     private lateinit var tabs: AppTabRow
     private lateinit var header: FocusRestoreRow
@@ -68,7 +74,6 @@ class DiscoverFragment : DestinationFragment() {
     private lateinit var queue: RequestsQueueView
     private lateinit var rowsList: PageRowsView
     private lateinit var results: RequestResultRows
-    private var endPaddingAnimator: ValueAnimator? = null
     private var endPaddingPx = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -209,6 +214,13 @@ class DiscoverFragment : DestinationFragment() {
         queue.attach(viewLifecycleOwner)
         renderVoiceButton()
 
+        // Seed the queue synchronously before Frame 1 so cached requests paint immediately
+        // without waiting for the background collector or contending with setVisible(true).
+        val initialResult = searchViewModel.seerrResults.value
+        val showInitialQueue = initialResult == SearchResult.NoQuery && !isHidden
+        queue.setQueueVisible(showInitialQueue)
+        queue.setQueueState(requestsViewModel.currentQueueSnapshot())
+
         // Start with the current preferences, then follow changes (the voice button can be hidden in Search)
         searchViewModel.userPreferencesService.flow
             .map { it.appPreferences.interfacePreferences.searchPreferences.showVoiceSearchButton }
@@ -221,15 +233,30 @@ class DiscoverFragment : DestinationFragment() {
             renderedResult = result
             focusSubmittedResult()
         }
-        val requests = requestsViewModel.requests
-        combine(requests.state, requests.progress.state, requestsViewModel.actionError) { state, progress, error ->
-            Triple(state, progress, error)
-        }.collectWhileStarted { (state, progress, error) -> queue.setState(state, progress, error) }
+        requestsViewModel.queueState.collectWhileStarted { state ->
+            queue.setQueueState(state)
+        }
         launchWhileStarted {
             while (isActive) {
                 delay(60_000)
-                queue.tick()
+                requestsViewModel.tick()
             }
+        }
+    }
+
+    internal override fun canReuseFromMenu(): Boolean =
+        view != null && query.isEmpty() && queueBox.visibility == View.VISIBLE &&
+            requireDestination<Destination.Discover>().focusRequestId == null
+
+    internal override fun onKeptFromMenu() {
+        searchViewModel.leavePage()
+        cancelPendingFocus()
+        voice.stop()
+        pendingVisibleReport = false
+        queue.setQueueVisible(false)
+        if (queueVisibleReported) {
+            queueVisibleReported = false
+            requestsViewModel.requests.setVisible(false)
         }
     }
 
@@ -265,7 +292,7 @@ class DiscoverFragment : DestinationFragment() {
     override fun onDestroyView() {
         cancelPendingFocus()
         renderedResult = SearchResult.NoQuery
-        endPaddingAnimator?.cancel()
+        pendingVisibleReport = false
         voice.release()
         if (queueVisibleReported) {
             queueVisibleReported = false
@@ -317,9 +344,23 @@ class DiscoverFragment : DestinationFragment() {
         fromUser: Boolean,
     ) {
         if (value == query) return
+        val whole = fromUser && wholeEdit(value)
         query = value
         if (!fromUser) field.setText(value)
-        searchViewModel.search(value)
+        searchViewModel.search(value, whole = whole)
+    }
+
+    private fun wholeEdit(value: String): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val before = if (query.isEmpty() && now - clearedAt < CLEAR_WINDOW_MS) clearedQuery else query
+        if (value.isEmpty()) {
+            clearedQuery = query
+            clearedAt = now
+        }
+        val composing =
+            field.box.editText.text
+                ?.let { BaseInputConnection.getComposingSpanStart(it) >= 0 } ?: return false
+        return isWholeEdit(before, value, composing)
     }
 
     private fun triggerImmediateSearch(searchQuery: String) {
@@ -368,6 +409,9 @@ class DiscoverFragment : DestinationFragment() {
         if (result !is SearchResult.SuccessSeerr) setShowHeader(true)
         if (result == SearchResult.NoQuery) {
             rowsList.visibility = View.GONE
+            if (queueBox.paddingEnd != endPaddingPx) {
+                queueBox.setPaddingRelative(queueBox.paddingStart, queueBox.paddingTop, endPaddingPx, queueBox.paddingBottom)
+            }
             queueBox.visibility = View.VISIBLE
         } else {
             queueBox.visibility = View.GONE
@@ -385,7 +429,7 @@ class DiscoverFragment : DestinationFragment() {
         if (show == showHeader) return
         showHeader = show
         tabs.visibility = if (show) View.VISIBLE else View.GONE
-        animateEndPadding(endPaddingFor(show))
+        applyEndPadding(endPaddingFor(show))
     }
 
     /**
@@ -397,28 +441,40 @@ class DiscoverFragment : DestinationFragment() {
         return if (fullWidth || !AppTheme.isNeon) context.dp(16) else TimeDisplayView.headerEndPaddingPx(context)
     }
 
-    private fun animateEndPadding(target: Int) {
-        endPaddingAnimator?.cancel()
-        endPaddingAnimator =
-            ValueAnimator.ofInt(endPaddingPx, target).apply {
-                duration = 300
-                addUpdateListener {
-                    endPaddingPx = it.animatedValue as Int
-                    header.setPaddingRelative(header.paddingStart, header.paddingTop, endPaddingPx, header.paddingBottom)
-                    queueBox.setPaddingRelative(queueBox.paddingStart, queueBox.paddingTop, endPaddingPx, queueBox.paddingBottom)
-                }
-                start()
-            }
+    private fun applyEndPadding(target: Int) {
+        if (endPaddingPx == target) return
+        endPaddingPx = target
+        header.setPaddingRelative(header.paddingStart, header.paddingTop, endPaddingPx, header.paddingBottom)
+        if (queueBox.visibility != View.GONE) {
+            queueBox.setPaddingRelative(queueBox.paddingStart, queueBox.paddingTop, endPaddingPx, queueBox.paddingBottom)
+        }
     }
 
-    /** The queue tells the repository it is on screen (the old `DisposableEffect` of `SeerrRequestsPage`) */
+    /**
+     * The queue tells the repository it is on screen (the old `DisposableEffect` of `SeerrRequestsPage`),
+     * deferring `setVisible(true)` until pre-draw so Frame 1 renders with zero refresh/SSE contention.
+     */
     private fun updateQueueVisible() {
         if (view == null) return
         val visible = queueBox.visibility == View.VISIBLE && !isHidden && started
-        if (visible != queueVisibleReported) {
-            queueVisibleReported = visible
-            queue.setQueueVisible(visible)
-            requestsViewModel.requests.setVisible(visible)
+        queue.setQueueVisible(visible)
+        if (visible) {
+            if (queueVisibleReported || pendingVisibleReport) return
+            pendingVisibleReport = true
+            queue.doOnPreDraw {
+                if (!pendingVisibleReport) return@doOnPreDraw
+                pendingVisibleReport = false
+                if (view != null && queueBox.visibility == View.VISIBLE && !isHidden && started && !queueVisibleReported) {
+                    queueVisibleReported = true
+                    requestsViewModel.requests.setVisible(true)
+                }
+            }
+        } else {
+            pendingVisibleReport = false
+            if (queueVisibleReported) {
+                queueVisibleReported = false
+                requestsViewModel.requests.setVisible(false)
+            }
         }
     }
 }

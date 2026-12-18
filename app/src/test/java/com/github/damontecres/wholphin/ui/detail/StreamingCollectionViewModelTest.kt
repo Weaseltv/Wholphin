@@ -12,15 +12,20 @@ import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.LibraryDisplayInfo
 import com.github.damontecres.wholphin.data.model.PolicyState
+import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
+import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.KeyValueService
+import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.StreamingCollections
 import com.github.damontecres.wholphin.services.StreamingQuickList
 import com.github.damontecres.wholphin.services.StreamingQuickListService
+import com.github.damontecres.wholphin.services.ThemeSongPlayer
 import com.github.damontecres.wholphin.ui.AspectRatio
 import com.github.damontecres.wholphin.ui.components.ViewOptionImageType
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
+import com.github.damontecres.wholphin.ui.detail.collection.CollectionDetailsMemory
 import com.github.damontecres.wholphin.ui.detail.collection.CollectionViewModel
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.successQueryResult
@@ -52,10 +57,13 @@ import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.api.operations.UserLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.SortOrder
+import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserItemDataDto
+import org.jellyfin.sdk.model.api.UserPolicy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -76,9 +84,13 @@ class StreamingCollectionViewModelTest {
     private val repository = mockk<ServerRepository>()
     private val epoch = MutableStateFlow(1L)
     private val displayInfo = mockk<LibraryDisplayInfoDao>()
+    private lateinit var displayInfoCache: LibraryDisplayInfoCache
+    private lateinit var detailsMemory: CollectionDetailsMemory
     private val saved = MutableStateFlow<LibraryDisplayInfo?>(null)
     private val requests = mutableListOf<GetItemsRequest>()
     private val favoriteWatchManager = mockk<FavoriteWatchManager>(relaxed = true)
+    private val themeSongPlayer = mockk<ThemeSongPlayer>(relaxed = true)
+    private val backdropService = mockk<BackdropService>(relaxed = true)
     private val quickLists = mockk<StreamingQuickListService>(relaxed = true)
     private val nav = mockk<NavigationManager>(relaxed = true)
     private val store = ViewModelStore()
@@ -93,11 +105,15 @@ class StreamingCollectionViewModelTest {
     fun setup() {
         assumeTrue(BuildConfig.FLAVOR == "weaselfin")
         WholphinDispatchers.configure(dispatcher)
+        displayInfoCache = LibraryDisplayInfoCache(displayInfo, TestScope(dispatcher))
+        detailsMemory = CollectionDetailsMemory()
         every { api.userLibraryApi } returns userApi
         every { repository.currentUser } returns user
+        every { repository.currentUserDto } returns null
         every { repository.sessionEpoch } returns epoch
         every { nav.backStack } returns mutableListOf()
         every { displayInfo.getItem(any<JellyfinUser>(), any<UUID>()) } answers { saved.value }
+        every { displayInfo.getItem(any<Int>(), any<String>()) } answers { saved.value }
         every { repository.currentUserFlow } returns MutableStateFlow(user)
         every { displayInfo.getItemAsFlow(any(), any()) } returns saved
         every { displayInfo.saveItem(any()) } answers {
@@ -118,6 +134,7 @@ class StreamingCollectionViewModelTest {
 
     @After
     fun cleanup() {
+        displayInfoCache.clear()
         store.clear()
         WholphinDispatchers.reset()
         unmockkObject(GetItemsRequestHandler)
@@ -132,12 +149,12 @@ class StreamingCollectionViewModelTest {
             serverRepository = repository,
             navigationManager = nav,
             preferencesService = mockk(relaxed = true),
-            themeSongPlayer = mockk(relaxed = true),
+            themeSongPlayer = themeSongPlayer,
             mediaManagementService = mockk(relaxed = true),
             favoriteWatchManager = favoriteWatchManager,
-            backdropService = mockk(relaxed = true),
+            backdropService = backdropService,
             keyValueService = KeyValueService(dataStore),
-            libraryDisplayInfoDao = displayInfo,
+            libraryDisplayInfoCache = displayInfoCache,
             imageUrlService = mockk(relaxed = true),
             serverReportService = mockk(relaxed = true),
             filterOptionCache = mockk(relaxed = true),
@@ -146,6 +163,7 @@ class StreamingCollectionViewModelTest {
                 mockk {
                     coEvery { serviceLists(any(), any(), any()) } returns StreamingCollections.justWatch("Netflix")
                 },
+            collectionDetailsMemory = detailsMemory,
             itemId = collectionId,
         ).also { store.put("collection", it) }
     }
@@ -905,5 +923,186 @@ class StreamingCollectionViewModelTest {
             )
             advanceUntilIdle()
             assertEquals(1, statusChecks())
+        }
+
+    private fun adultUserDto(): UserDto {
+        val policy =
+            mockk<UserPolicy> {
+                every { isDisabled } returns false
+                every { maxParentalRating } returns null
+                every { enableAllFolders } returns true
+            }
+        return mockk {
+            every { id } returns user.id
+            every { this@mockk.policy } returns policy
+        }
+    }
+
+    @Test
+    fun `streaming preview seeds synchronously and skips theme song`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } returns
+                successQueryResult(listOf(service))
+            val vm = create()
+            // Populated synchronously before any coroutine executes!
+            assertEquals(
+                collectionId,
+                vm.state.value.collection
+                    ?.id,
+            )
+            assertTrue(vm.state.value.isStreaming)
+            assertEquals(StreamingQuickList.NEW, vm.state.value.quickList)
+            assertEquals(StreamingCollections.justWatch("Netflix"), vm.state.value.justWatch)
+            assertFalse(vm.state.value.verified)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.verified)
+            verify(exactly = 0) { themeSongPlayer.playThemeFor(any()) }
+        }
+
+    @Test
+    fun `status overlay preserves item reference identity across All and Movies switches`() =
+        runTest(dispatcher) {
+            val first = members[0]
+            val watched =
+                UserItemDataDto(playbackPositionTicks = 0L, playCount = 1, isFavorite = false, played = true, key = "k", itemId = first.id)
+            coEvery { GetItemsRequestHandler.execute(api, match { !it.ids.isNullOrEmpty() && it.tags.isNullOrEmpty() }) } answers {
+                requests.add(secondArg())
+                successQueryResult(listOf(first.data.copy(userData = watched)))
+            }
+            every { quickLists.statusRechecked(any(), any(), any(), any()) } answers { secondArg() }
+            val vm = openService()
+            val allFirst = vm.state.value.items[0]
+            assertEquals(true, allFirst?.played)
+            vm.changeFilter(movies)
+            val moviesList = vm.state.value.items
+            assertSame(allFirst, moviesList[0])
+            vm.changeFilter(GetItemsFilter())
+            assertSame(allFirst, vm.state.value.items[0])
+            vm.changeFilter(movies)
+            // Zero-allocation cached list returned on repeated switch with same status version.
+            assertSame(moviesList, vm.state.value.items)
+        }
+
+    @Test
+    fun `prebuilt rankings make first POPULAR and TOP_10 switch instant without loading flash`() =
+        runTest(dispatcher) {
+            val popularOrder = members.reversed()
+            val topOrder = listOf(members[2], members[0])
+            coEvery { quickLists.prebuildRankings(user.id, collectionId, any()) } returns
+                mapOf(
+                    StreamingQuickList.POPULAR to
+                        StreamingQuickListService.Progress(popularOrder, complete = true, memberTotal = members.size, reusable = { true }),
+                    StreamingQuickList.TOP_10 to
+                        StreamingQuickListService.Progress(topOrder, complete = true, memberTotal = members.size, reusable = { true }),
+                )
+            val vm = openService()
+            vm.changeQuickList(StreamingQuickList.POPULAR)
+            assertEquals(StreamingQuickList.POPULAR, vm.state.value.quickList)
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            assertNull(vm.state.value.quickListLoading)
+            assertEquals(popularOrder.map { it.id }, ids(vm))
+            coVerify(exactly = 0) { quickLists.rankedProgress(any(), any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `non-streaming adult box set seeds preview, loads fast header and 48-item grid in parallel, and caches in memory`() =
+        runTest(dispatcher) {
+            val boxSet =
+                BaseItemDto(
+                    id = collectionId,
+                    name = "Marvel Collection",
+                    type = BaseItemKind.BOX_SET,
+                    tags = emptyList(),
+                    canDelete = true,
+                )
+            val adultUser = user.copy(policyState = PolicyState.ADULT)
+            every { repository.currentUser } returns adultUser
+            every { repository.currentUserDto } returns adultUserDto()
+            every { nav.backStack } returns mutableListOf(Destination.MediaItem(BaseItem(boxSet, false)))
+
+            coEvery { GetItemsRequestHandler.execute(api, match { it.ids == listOf(collectionId) && it.isFavorite == true }) } answers {
+                requests.add(secondArg())
+                successQueryResult(listOf(boxSet))
+            }
+            coEvery { GetItemsRequestHandler.execute(api, match { it.ids == listOf(collectionId) && it.isFavorite == null }) } answers {
+                requests.add(secondArg())
+                successQueryResult(listOf(boxSet))
+            }
+            val vm = create()
+            // Synchronous preview with canDelete disabled until server verification completes.
+            assertEquals(
+                collectionId,
+                vm.state.value.collection
+                    ?.id,
+            )
+            assertFalse(vm.state.value.verified)
+            assertFalse(vm.canDelete(vm.state.value.collection!!, mockk(relaxed = true)))
+
+            advanceUntilIdle()
+            assertTrue(vm.state.value.verified)
+            assertTrue(
+                vm.state.value.collection
+                    ?.favorite == true,
+            )
+            assertEquals(
+                1,
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
+            val memberReq = requests.first { it.parentId == collectionId }
+            assertEquals(48, memberReq.limit)
+            assertFalse(ItemFields.OVERVIEW in memberReq.fields.orEmpty())
+            assertEquals(listOf(ImageType.PRIMARY), memberReq.enableImageTypes)
+            assertEquals(1, memberReq.imageTypeLimit)
+            coVerify(exactly = 0) { userApi.getItem(any(), any()) }
+
+            // Reopening within 90s restores synchronously from CollectionDetailsMemory!
+            store.clear()
+            val reopened = create()
+            assertEquals(LoadingState.Success, reopened.state.value.loadingState)
+            assertEquals(1, reopened.state.value.items.size)
+            assertEquals(
+                movieId,
+                reopened.state.value.items[0]
+                    ?.id,
+            )
+            // After HomeFreshness moves, memory is invalidated.
+            HomeFreshness.changed()
+            store.clear()
+            val afterMutation = create()
+            assertEquals(LoadingState.Loading, afterMutation.state.value.loadingState)
+        }
+
+    @Test
+    fun `navigateTo stamps openingEpoch and openingUserId on MediaItem destinations`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            val dest = Destination.MediaItem(members[0])
+            vm.navigateTo(dest)
+            assertEquals(epoch.value, dest.openingEpoch)
+            assertEquals(user.id, dest.openingUserId)
+            verify(exactly = 1) { nav.navigateTo(dest) }
+        }
+
+    @Test
+    fun `canReuseOnPop and onReopened revalidate adult streaming collection`() =
+        runTest(dispatcher) {
+            every { repository.currentUserDto } returns adultUserDto()
+            val vm = openService()
+            assertTrue(vm.canReuseOnPop())
+            val dest = Destination.MediaItem(collectionId, BaseItemKind.BOX_SET).stampOpening(epoch.value, user.id)
+            assertTrue(vm.onReopened(dest))
+            assertFalse(vm.state.value.verified)
+            assertEquals(LoadingState.Loading, vm.state.value.loadingState)
+            assertTrue(
+                vm.state.value.items
+                    .isEmpty(),
+            )
+            advanceUntilIdle()
+            assertTrue(vm.state.value.verified)
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            assertEquals(members.map { it.id }, ids(vm))
         }
 }

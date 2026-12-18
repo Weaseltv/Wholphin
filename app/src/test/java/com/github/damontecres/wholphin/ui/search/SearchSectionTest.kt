@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.model.api.BaseItemDto
@@ -75,7 +76,7 @@ class SearchSectionTest {
     private fun visible() = (results.last() as SearchResult.Success).items
 
     @Test
-    fun `poster rows limit artwork consistently and mixed results keep their full fields`() =
+    fun `poster rows limit artwork consistently and mixed results drop overview while coalescing phase 1 IDs`() =
         runTest(dispatcher) {
             val requests = mutableListOf<GetItemsRequest>()
             index.value = titles()
@@ -87,16 +88,37 @@ class SearchSectionTest {
                 assertEquals(1, requests.count { !it.ids.isNullOrEmpty() })
                 for (request in requests) {
                     assertEquals(profile.userId, request.userId)
-                    assertEquals(if (PerfFeatures.search) SlimItemFields - ItemFields.SORT_NAME else SlimItemFields, request.fields)
+                    assertEquals(if (PerfFeatures.search) SearchPosterFields else SlimItemFields, request.fields)
                     assertEquals(if (PerfFeatures.search) listOf(ImageType.PRIMARY) else null, request.enableImageTypes)
                     assertEquals(if (PerfFeatures.search) 1 else null, request.imageTypeLimit)
                 }
                 requests.clear()
             }
             section().run()
-            assertEquals(3, requests.size)
-            assertTrue(requests.all { it.fields == SlimItemFields && it.enableImageTypes == null && it.imageTypeLimit == null })
+            assertEquals(if (PerfFeatures.search) 2 else 3, requests.size)
+            val idRequest = requests.first { !it.ids.isNullOrEmpty() }
+            val termRequest = requests.single { it.searchTerm == "example" }
+            assertEquals(if (PerfFeatures.search) SearchPosterFields else SlimItemFields, idRequest.fields)
+            assertEquals(if (PerfFeatures.search) listOf(ImageType.PRIMARY) else null, idRequest.enableImageTypes)
+            assertEquals(if (PerfFeatures.search) 1 else null, idRequest.imageTypeLimit)
+            assertEquals(if (PerfFeatures.search) SearchItemFields else SlimItemFields, termRequest.fields)
+            assertEquals(null, termRequest.enableImageTypes)
+            assertEquals(null, termRequest.imageTypeLimit)
+            if (PerfFeatures.search) {
+                assertFalse(ItemFields.OVERVIEW in termRequest.fields.orEmpty())
+                assertFalse(ItemFields.OVERVIEW in idRequest.fields.orEmpty())
+            }
         }
+
+    @Test
+    fun `adaptive typing pause differentiates short, mid-word, exact and trailing-space queries`() {
+        assertEquals(450L, adaptiveSearchDelayMs("j", hasExactTitle = true, hasMidWordExtension = false))
+        assertEquals(275L, adaptiveSearchDelayMs("ja", hasExactTitle = true, hasMidWordExtension = false))
+        assertEquals(TYPING_EXACT_DELAY_MS, adaptiveSearchDelayMs("jaws", hasExactTitle = true, hasMidWordExtension = false))
+        assertEquals(180L, adaptiveSearchDelayMs("car", hasExactTitle = true, hasMidWordExtension = true))
+        assertEquals(215L, adaptiveSearchDelayMs("jaw", hasExactTitle = false, hasMidWordExtension = true))
+        assertEquals(215L, adaptiveSearchDelayMs("jaws ", hasExactTitle = true, hasMidWordExtension = false))
+    }
 
     @Test
     fun `a focused card follows its ID through insertions and same-size ranking changes`() {
@@ -163,30 +185,61 @@ class SearchSectionTest {
         }
 
     @Test
-    fun `first verified type wins immediately and later sources restore rank without duplicates or hidden IDs`() =
+    fun `phase 1 coalesced IDs win immediately before term search and later sources restore rank without duplicates or hidden IDs`() =
         runTest(dispatcher) {
             index.value = titles()
             val server = CompletableDeferred<SearchPage>()
-            val series = CompletableDeferred<SearchPage>()
+            val ids = CompletableDeferred<SearchPage>()
+            val calls = mutableListOf<GetItemsRequest>()
             val other = item("Another film", BaseItemKind.MOVIE)
             coEvery { lookups.items(profile, any()) } coAnswers {
                 val request = secondArg<GetItemsRequest>()
-                when {
-                    request.searchTerm != null -> server.await()
-                    movie.id in request.ids.orEmpty() -> SearchPage(listOf(movie), 1)
-                    else -> series.await()
-                }
+                calls += request
+                if (request.searchTerm != null) server.await() else ids.await()
             }
             launch { section().run() }
             runCurrent()
-            assertEquals(listOf(movie), visible())
-            server.complete(SearchPage(listOf(other, movie, movie), 3))
+            // Phase 1 sends ONLY the coalesced by-ID batch with zero competing term scan.
+            assertEquals(1, calls.size)
+            assertTrue(calls.single().ids!!.containsAll(listOf(show.id, movie.id, hidden.id)))
+            assertTrue(results.isEmpty())
+            ids.complete(SearchPage(listOf(movie, show), 2))
             runCurrent()
-            assertEquals(listOf(movie, other), visible())
-            series.complete(SearchPage(listOf(show), 1))
+            // Verified Phase-1 items publish immediately in ranked order and unlock Phase-2 term search.
+            assertEquals(listOf(show, movie), visible())
+            assertEquals(2, calls.size)
+            assertEquals("example", calls.last().searchTerm)
+            server.complete(SearchPage(listOf(other, movie, movie), 3))
             runCurrent()
             assertEquals(listOf(show, movie, other), visible())
             assertTrue(results.none { it is SearchResult.Success && hidden in it.items })
+        }
+
+    @Test
+    fun `a slow phase 1 ID check releases phase 2 term search after the 220 ms guard timeout`() =
+        runTest(dispatcher) {
+            index.value = titles()
+            val ids = CompletableDeferred<SearchPage>()
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { lookups.items(profile, any()) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                calls += request
+                if (request.searchTerm != null) SearchPage(listOf(movie), 1) else ids.await()
+            }
+            launch { section().run() }
+            runCurrent()
+            assertEquals(1, calls.size)
+            advanceTimeBy(PHASE2_GUARD_TIMEOUT_MS - 1)
+            runCurrent()
+            assertEquals(1, calls.size)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(2, calls.size)
+            assertEquals("example", calls.last().searchTerm)
+            assertEquals(listOf(movie), visible())
+            ids.complete(SearchPage(listOf(show, movie), 2))
+            runCurrent()
+            assertEquals(listOf(show, movie), visible())
         }
 
     @Test

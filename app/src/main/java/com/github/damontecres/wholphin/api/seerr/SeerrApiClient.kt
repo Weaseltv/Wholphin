@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.api.seerr
 
 import com.github.damontecres.wholphin.api.seerr.infrastructure.ApiClient
 import com.github.damontecres.wholphin.api.seerr.model.SearchGet200Response
+import com.github.damontecres.wholphin.api.seerr.model.User
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
@@ -10,6 +11,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,6 +20,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import timber.log.Timber
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -26,11 +29,18 @@ class SeerrApiClient(
     private val apiKey: String?,
     okHttpClient: OkHttpClient,
 ) {
-    private val cookieJar = SeerrCookieJar()
+    @Volatile
+    var onCookieUpdated: ((PersistedSeerrCookie) -> Unit)? = null
+
+    private val cookieJar =
+        SeerrCookieJar { saved ->
+            onCookieUpdated?.invoke(PersistedSeerrCookie.from(saved))
+        }
 
     private val client =
         okHttpClient
             .newBuilder()
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
             .cookieJar(cookieJar)
             .addInterceptor {
                 Timber.d("SeerrApiClient: ${it.request().method} ${it.request().url}")
@@ -43,6 +53,27 @@ class SeerrApiClient(
                         }.build(),
                 )
             }.build()
+
+    /**
+     * Seeds a previously persisted `connect.sid` cookie into this client's cookie jar,
+     * if it has not expired and matches [baseUrl].
+     */
+    fun seedSessionCookie(cookie: PersistedSeerrCookie): Boolean {
+        if (!cookie.isValidAt()) return false
+        val url = baseUrl.toHttpUrlOrNull() ?: return false
+        val okCookie = runCatching { cookie.toOkHttpCookie() }.getOrNull() ?: return false
+        if (!okCookie.matches(url)) return false
+        cookieJar.seed(url.host, okCookie)
+        return true
+    }
+
+    /** Returns the current valid `connect.sid` cookie for [baseUrl], or null if none is held. */
+    fun currentSessionCookie(): PersistedSeerrCookie? = cookieJar.current(baseUrl)?.let(PersistedSeerrCookie::from)
+
+    /** Clears all cookies held by this client (for example after 401/403). */
+    fun clearCookies() {
+        cookieJar.clear()
+    }
 
     // Live progress uses only the existing personal cookie, never API-key impersonation.
     val hasProgressSession: Boolean
@@ -187,9 +218,10 @@ class SeerrApiClient(
 
     /**
      * Exchanges an approved secret for a Seerr session. The cookie jar captures the
-     * session cookie; nothing is persisted by the caller.
+     * session cookie. Returns the authenticated [User] parsed from the 200 response body
+     * when present, or null if empty/unparseable (caller falls back to `authMeGet`).
      */
-    suspend fun quickConnectAuthenticate(secret: String) {
+    suspend fun quickConnectAuthenticate(secret: String): User? {
         val payload = json.encodeToString(SeerrQuickConnectSecret(secret))
         val req =
             okhttp3.Request
@@ -198,6 +230,7 @@ class SeerrApiClient(
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
         return client.newCall(req).awaitQuickConnect { resp ->
+            val body = resp.body.string()
             if (!resp.isSuccessful) {
                 throw SeerrQuickConnectException(
                     when (resp.code) {
@@ -208,6 +241,9 @@ class SeerrApiClient(
                     resp.header("Retry-After"),
                 )
             }
+            body
+                .takeIf { it.isNotBlank() }
+                ?.let { runCatching { json.decodeFromString<User>(it) }.getOrNull() }
         }
     }
 
@@ -275,25 +311,93 @@ class SeerrQuickConnectException(
     val retryAfter: String? = null,
 ) : Exception(message)
 
-private class SeerrCookieJar : CookieJar {
-    private val cookies = mutableMapOf<String, List<Cookie>>()
+@Serializable
+data class PersistedSeerrCookie(
+    val value: String,
+    val domain: String,
+    val path: String = "/",
+    val expiresAt: Long,
+    val secure: Boolean = true,
+    val httpOnly: Boolean = true,
+    val hostOnly: Boolean = true,
+) {
+    fun isValidAt(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        value.isNotBlank() && domain.isNotBlank() && expiresAt > nowMillis
+
+    fun toOkHttpCookie(): Cookie =
+        Cookie
+            .Builder()
+            .name("connect.sid")
+            .value(value)
+            .path(path)
+            .expiresAt(expiresAt)
+            .apply {
+                if (hostOnly) hostOnlyDomain(domain) else domain(domain)
+                if (secure) secure()
+                if (httpOnly) httpOnly()
+            }.build()
+
+    companion object {
+        fun from(cookie: Cookie): PersistedSeerrCookie =
+            PersistedSeerrCookie(
+                value = cookie.value,
+                domain = cookie.domain,
+                path = cookie.path,
+                expiresAt = cookie.expiresAt,
+                secure = cookie.secure,
+                httpOnly = cookie.httpOnly,
+                hostOnly = cookie.hostOnly,
+            )
+    }
+}
+
+private class SeerrCookieJar(
+    private val onSaved: (Cookie) -> Unit = {},
+) : CookieJar {
+    private val cookies = ConcurrentHashMap<String, List<Cookie>>()
 
     override fun saveFromResponse(
         url: HttpUrl,
         cookies: List<Cookie>,
     ) {
-        cookies
-            .filter { it.name == "connect.sid" }
+        val sessionCookies = cookies.filter { it.name == "connect.sid" }
+        if (sessionCookies.isEmpty()) return
+        sessionCookies
             .groupBy { it.domain }
-            .forEach { (domain, cookies) ->
-                this.cookies[domain] = cookies
+            .forEach { (domain, list) ->
+                this.cookies[domain] = list
             }
+        if (sessionCookies.none { it.domain == url.host }) {
+            this.cookies[url.host] = sessionCookies
+        }
+        sessionCookies
+            .lastOrNull()
+            ?.takeIf { it.expiresAt > System.currentTimeMillis() }
+            ?.let(onSaved)
     }
 
-    override fun loadForRequest(url: HttpUrl): List<Cookie> = this.cookies[url.host].orEmpty()
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        return this.cookies[url.host].orEmpty().filter { it.expiresAt > now && it.matches(url) }
+    }
 
-    fun hasValidCredentials(baseUrl: String): Boolean =
-        baseUrl.toHttpUrlOrNull()?.host?.let { domain ->
-            cookies[domain]?.any { it.expiresAt > System.currentTimeMillis() }
-        } == true
+    fun seed(
+        host: String,
+        cookie: Cookie,
+    ) {
+        cookies[host] = listOf(cookie)
+        if (cookie.domain != host) cookies[cookie.domain] = listOf(cookie)
+    }
+
+    fun current(baseUrl: String): Cookie? {
+        val url = baseUrl.toHttpUrlOrNull() ?: return null
+        val now = System.currentTimeMillis()
+        return cookies[url.host]?.lastOrNull { it.expiresAt > now && it.matches(url) }
+    }
+
+    fun clear() {
+        cookies.clear()
+    }
+
+    fun hasValidCredentials(baseUrl: String): Boolean = current(baseUrl) != null
 }

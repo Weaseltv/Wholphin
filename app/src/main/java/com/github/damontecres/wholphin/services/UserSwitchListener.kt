@@ -10,13 +10,19 @@ import androidx.lifecycle.lifecycleScope
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.JellyfinUser
+import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -38,6 +44,15 @@ class UserSwitchListener
         private val setupNavigationManager: SetupNavigationManager,
         private val accountAvatars: AccountAvatars,
     ) {
+        private data class SessionSwitchKey(
+            val serverId: UUID,
+            val userId: UUID,
+            val rowId: Int,
+            val policyState: PolicyState,
+            val maxParentalRating: Int?,
+            val epoch: Long,
+        )
+
         init {
             context as AppCompatActivity
             if (BuildConfig.DISCOVER_ENABLED) {
@@ -67,17 +82,42 @@ class UserSwitchListener
                     },
                 )
             }
-            context.lifecycleScope.launchDefault {
-                // collectLatest: a newer session (or the chooser teardown) cancels the previous user's
-                // in-flight Seerr connect and home settings load, so their late results are dropped
-                serverRepository.currentUserFlow.collectLatest { user ->
-                    Timber.d("New user")
-                    seerrServerRepository.clear()
-                    homeSettingsService.currentSettings.update { HomePageResolvedSettings.EMPTY }
-                    if (user != null) {
-                        switchUser(user)
+            context.lifecycleScope.launch(WholphinDispatchers.Main) {
+                // Collect on Main (same thread as ServerRepository.commitSession) so _current and
+                // sessionEpoch are always observed together after nextEpoch() commits, avoiding a
+                // double loadCurrentSettings run on cold start while still cancelling stale loads.
+                combine(serverRepository.currentUserFlow, serverRepository.sessionEpoch) { user, epoch ->
+                    val key =
+                        user?.let {
+                            SessionSwitchKey(
+                                serverId = it.serverId,
+                                userId = it.id,
+                                rowId = it.rowId,
+                                policyState = it.policyState,
+                                maxParentalRating = it.maxParentalRating,
+                                epoch = epoch,
+                            )
+                        }
+                    key to user
+                }.distinctUntilChangedBy { (key, _) -> key }
+                    .collectLatest { (_, user) ->
+                        Timber.d("New user")
+                        seerrServerRepository.clear()
+                        homeSettingsService.currentSettings.update { HomePageResolvedSettings.EMPTY }
+                        if (user != null) {
+                            switchUser(user)
+                        }
                     }
-                }
+            }
+            context.lifecycleScope.launchDefault {
+                serverRepository.currentUserFlow
+                    .map { it?.uiLanguage }
+                    .distinctUntilChanged()
+                    .collect { uiLanguage ->
+                        if (serverRepository.currentUser != null) {
+                            applyLocaleIfChanged(uiLanguage)
+                        }
+                    }
             }
         }
 
@@ -110,25 +150,10 @@ class UserSwitchListener
 
         private suspend fun switchUser(user: JellyfinUser) =
             supervisorScope {
-                // Switch the locale to either the user's choice or the system default (empty)
-                val localeList =
-                    user.uiLanguage?.let { LocaleListCompat.forLanguageTags(it) }
-                        ?: LocaleListCompat.getEmptyLocaleList()
-                Timber.i("Switching locale to %s", localeList)
-                withContext(WholphinDispatchers.Main) {
-                    AppCompatDelegate.setApplicationLocales(localeList)
-                }
-
-                // Check for home settings
+                // Launch home settings, Seerr and avatar checks immediately on IO without blocking on
+                // a Main-thread AppCompatDelegate.setApplicationLocales hop.
                 launchIO {
                     homeSettingsService.loadCurrentSettings(user.id, user)
-                }
-                if (BuildConfig.KID_PROFILES_ENABLED) {
-                    // Contract 11.1: an adult without a picture gets a random one, once per user per TV (also when
-                    // the select-user page never shows)
-                    launchIO {
-                        serverRepository.currentServer?.let { accountAvatars.assignMissing(it.url, listOf(user)) }
-                    }
                 }
                 if (BuildConfig.DISCOVER_ENABLED) {
                     // Check for seerr server. The sign-in itself lives in the
@@ -137,5 +162,25 @@ class UserSwitchListener
                         seerrServerRepository.connectForUser(user)
                     }
                 }
+                if (BuildConfig.KID_PROFILES_ENABLED) {
+                    // Contract 11.1: an adult without a picture gets a random one, once per user per TV (also when
+                    // the select-user page never shows)
+                    launchIO {
+                        serverRepository.currentServer?.let { accountAvatars.assignMissing(it.url, listOf(user)) }
+                    }
+                }
             }
+
+        private suspend fun applyLocaleIfChanged(uiLanguage: String?) {
+            // Switch the locale to either the user's choice or the system default (empty)
+            val localeList =
+                uiLanguage?.let { LocaleListCompat.forLanguageTags(it) }
+                    ?: LocaleListCompat.getEmptyLocaleList()
+            withContext(WholphinDispatchers.Main) {
+                if (AppCompatDelegate.getApplicationLocales() != localeList) {
+                    Timber.i("Switching locale to %s", localeList)
+                    AppCompatDelegate.setApplicationLocales(localeList)
+                }
+            }
+        }
     }

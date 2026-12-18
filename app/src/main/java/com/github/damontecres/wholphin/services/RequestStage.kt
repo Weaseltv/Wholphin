@@ -29,10 +29,13 @@ data class RequestStatusItem(
     val item: DiscoverItem? = null,
     val fresh: Boolean = true,
     val availabilityDate: LocalDate? = item?.releaseDate,
+    val requestedAt: Instant? = parseRequestedAt(request.createdAt),
 ) {
     val title: String get() = item?.title ?: "Requested ${if (request.type == "tv") "show" else "movie"}"
     val jellyfinId: UUID? get() = request.media?.jellyfinId(request.is4k == true)
 }
+
+internal fun parseRequestedAt(createdAt: String?): Instant? = createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
 fun com.github.damontecres.wholphin.api.seerr.model.MediaInfo.jellyfinId(is4k: Boolean): UUID? =
     (if (is4k) jellyfinMediaId4k else jellyfinMediaId)?.toUUIDOrNull()

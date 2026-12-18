@@ -89,18 +89,23 @@ class AccountAvatars
             users: List<JellyfinUser>,
         ) {
             if (!profilePicturesEnabled) return
-            val avatars = adultAvatars.takeIf { it.isNotEmpty() } ?: return
-            users
-                .filter { it.profileKind == ProfileKind.ADULT && it.accessToken != null && !assignments.isDone(it.serverId, it.id) }
-                .forEach { user ->
-                    val token = user.accessToken ?: return@forEach
-                    val hasImage = lookup.hasPrimaryImage(serverUrl, user.id, token) ?: return@forEach
-                    if (!hasImage) {
-                        Timber.i("Giving profile %s a random avatar", user.rowId)
-                        pictures.save(ProfilePictureTarget(serverUrl, user.id, token, user.name, isKid = false), avatars.random(random))
-                    }
-                    assignments.markDone(user.serverId, user.id)
+            val pending =
+                users.filter {
+                    it.profileKind == ProfileKind.ADULT &&
+                        it.accessToken != null &&
+                        !assignments.isDone(it.serverId, it.id)
                 }
+            if (pending.isEmpty()) return
+            val avatars = adultAvatars.takeIf { it.isNotEmpty() } ?: return
+            pending.forEach { user ->
+                val token = user.accessToken ?: return@forEach
+                val hasImage = lookup.hasPrimaryImage(serverUrl, user.id, token) ?: return@forEach
+                if (!hasImage) {
+                    Timber.i("Giving profile %s a random avatar", user.rowId)
+                    pictures.save(ProfilePictureTarget(serverUrl, user.id, token, user.name, isKid = false), avatars.random(random))
+                }
+                assignments.markDone(user.serverId, user.id)
+            }
         }
     }
 

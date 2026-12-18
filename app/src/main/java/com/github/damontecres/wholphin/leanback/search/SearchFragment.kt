@@ -3,6 +3,8 @@ package com.github.damontecres.wholphin.leanback.search
 import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Looper
+import android.os.MessageQueue
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -30,6 +32,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
+import com.github.damontecres.wholphin.leanback.widget.card.CardViewPool
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PersonCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
@@ -42,6 +45,7 @@ import com.github.damontecres.wholphin.leanback.widget.control.SearchEditTextBox
 import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
 import com.github.damontecres.wholphin.leanback.widget.observeGlobalFocusWhileAttached
 import com.github.damontecres.wholphin.leanback.widget.text.TimeDisplayView
+import com.github.damontecres.wholphin.preferences.AppThemeColors
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.PerfFeatures
@@ -49,11 +53,11 @@ import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.ui.nav.Destination
+import com.github.damontecres.wholphin.ui.search.CLEAR_WINDOW_MS
 import com.github.damontecres.wholphin.ui.search.PrimarySearchTypes
 import com.github.damontecres.wholphin.ui.search.SearchResult
 import com.github.damontecres.wholphin.ui.search.SearchState
 import com.github.damontecres.wholphin.ui.search.SearchViewModel
-import com.github.damontecres.wholphin.ui.search.WHOLE_EDIT_DELAY_MS
 import com.github.damontecres.wholphin.ui.search.isWholeEdit
 import com.github.damontecres.wholphin.ui.search.searchDelayMs
 import com.github.damontecres.wholphin.ui.search.searchSelection
@@ -61,7 +65,7 @@ import com.github.damontecres.wholphin.ui.titleStringRes
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -104,6 +108,7 @@ class SearchFragment : DestinationFragment() {
     private var renderedEdit = -1L
     private var timedEdit = -1L
     private var timedEmpty = -1L
+    private var timedFeedbackTrace: Long? = null
     private var inputNanos = 0L
     private var clearedQuery = ""
     private var clearedAt = 0L
@@ -124,6 +129,21 @@ class SearchFragment : DestinationFragment() {
     private lateinit var libraryResults: CombinedResultsView<BaseItem>
     private lateinit var requestRows: RequestResultRows
     private val typeRows = HashMap<BaseItemKind, ResultRow<BaseItem>>()
+    private val posterRowPool = CardViewPool()
+    private val warmPosterCards = ArrayDeque<SeasonCardView>()
+    private val warmGridCards = ArrayDeque<GridCardView>()
+    private var cardWarmupHandler: MessageQueue.IdleHandler? = null
+    private var lastRenderedState: SearchState? = null
+    private var lastRenderedSeerrActive = false
+    private var lastRenderedQuery: String? = null
+    private var lastRenderedTab = -1
+    private var lastRenderedShowHeader = true
+    private var lastRenderedCombined = false
+    private var lastRenderedVoiceVisible = true
+    private var lastRenderedPageStyle: PageStyle? = null
+    private var lastRenderedTheme: AppThemeColors? = null
+    private var lastTogglePossible: List<BaseItemKind>? = null
+    private var lastToggleExcluded: List<BaseItemKind>? = null
     private var noResultsRow: PlaceholderRowView? = null
 
     private var viewOptionsDialog: SearchViewOptionsDialog? = null
@@ -246,7 +266,9 @@ class SearchFragment : DestinationFragment() {
                 pageStyle = { pageStyle },
                 preserveSelection = PerfFeatures.search,
                 presenter =
-                    cardPresenter<BaseItem, GridCardView>(::GridCardView) { card, item, _, w ->
+                    cardPresenter<BaseItem, GridCardView>(
+                        { ctx -> warmGridCards.removeFirstOrNull() ?: GridCardView(ctx) },
+                    ) { card, item, _, w ->
                         card.bind(item, pageStyle, w)
                     },
                 callbacks =
@@ -313,6 +335,7 @@ class SearchFragment : DestinationFragment() {
                 voiceButtonVisible = prefs.showVoiceSearchButton
                 viewOptionsDialog?.update(combinedMode, voiceButtonVisible)
                 if (combinedChanged) {
+                    cancelCardWarmup()
                     if (PerfFeatures.search) {
                         debounceJob?.cancel()
                         cancelPendingFocus()
@@ -325,21 +348,31 @@ class SearchFragment : DestinationFragment() {
                 }
                 render()
             }
-        combine(viewModel.state, viewModel.seerrActive) { state, active -> state to active }
-            .collectWhileStarted { (snapshot, active) ->
-                val state = if (PerfFeatures.search) viewModel.state.value else snapshot
-                if (PerfFeatures.search && state.epoch != epoch) {
-                    epoch = state.epoch
-                    debounceJob?.cancel()
-                    cancelPendingFocus()
-                    query = ""
-                    field.setText("")
-                    showHeader = true
-                }
-                typeDialog?.update(state.excludedSearchableTypes, state.discoverEnabled)
-                render(state, active)
-                autoFocusResults(state, active)
+
+        fun onSearchState(
+            snapshot: SearchState,
+            active: Boolean,
+        ) {
+            val state = if (PerfFeatures.search) viewModel.state.value else snapshot
+            if (PerfFeatures.search && state.epoch != epoch) {
+                epoch = state.epoch
+                debounceJob?.cancel()
+                cancelPendingFocus()
+                cancelCardWarmup()
+                query = ""
+                field.setText("")
+                showHeader = true
             }
+            typeDialog?.update(state.excludedSearchableTypes, state.discoverEnabled)
+            render(state, active)
+            autoFocusResults(state, active)
+        }
+        viewModel.state.collectWhileStarted { snapshot ->
+            onSearchState(snapshot, viewModel.seerrActive.value)
+        }
+        viewModel.seerrActive.drop(1).collectWhileStarted { active ->
+            onSearchState(viewModel.state.value, active)
+        }
         if (query.isNotBlank()) {
             inputNanos = NavTiming.nanoTime()
             PerfTrace.stage("search_input")
@@ -348,6 +381,13 @@ class SearchFragment : DestinationFragment() {
     }
 
     override fun onDestroyView() {
+        cancelCardWarmup()
+        warmPosterCards.clear()
+        warmGridCards.clear()
+        posterRowPool.clear()
+        lastRenderedState = null
+        lastTogglePossible = null
+        lastToggleExcluded = null
         cancelPendingFocus()
         debounceJob?.cancel()
         typeRows.clear()
@@ -362,6 +402,7 @@ class SearchFragment : DestinationFragment() {
     }
 
     override fun onPause() {
+        cancelCardWarmup()
         cancelPendingFocus()
         voice.stop()
         super.onPause()
@@ -370,6 +411,7 @@ class SearchFragment : DestinationFragment() {
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (hidden) {
+            cancelCardWarmup()
             cancelPendingFocus()
             voice.stop()
         }
@@ -394,6 +436,12 @@ class SearchFragment : DestinationFragment() {
     }
 
     override fun onPageStyleChanged(style: PageStyle) {
+        cancelCardWarmup()
+        warmPosterCards.clear()
+        warmGridCards.clear()
+        lastRenderedState = null
+        lastTogglePossible = null
+        lastToggleExcluded = null
         typeRows.values.forEach { it.restyle() }
         requestRows.restyle()
         libraryResults.grid.refresh()
@@ -424,7 +472,7 @@ class SearchFragment : DestinationFragment() {
      */
     private fun wholeEdit(value: String): Boolean {
         val now = SystemClock.uptimeMillis()
-        val before = if (query.isEmpty() && now - clearedAt < WHOLE_EDIT_DELAY_MS) clearedQuery else query
+        val before = if (query.isEmpty() && now - clearedAt < CLEAR_WINDOW_MS) clearedQuery else query
         if (value.isEmpty()) {
             clearedQuery = query
             clearedAt = now
@@ -522,6 +570,22 @@ class SearchFragment : DestinationFragment() {
         seerrActive: Boolean,
     ) {
         if (view == null) return
+        val currentPageStyle = pageStyle
+        val currentTheme = AppTheme.theme
+        if (PerfFeatures.search &&
+            lastRenderedState === state &&
+            lastRenderedSeerrActive == seerrActive &&
+            lastRenderedQuery == query &&
+            lastRenderedTab == selectedTab &&
+            lastRenderedShowHeader == showHeader &&
+            lastRenderedCombined == combinedMode &&
+            lastRenderedVoiceVisible == voiceButtonVisible &&
+            lastRenderedPageStyle == currentPageStyle &&
+            lastRenderedTheme == currentTheme
+        ) {
+            return
+        }
+        val styleChanged = lastRenderedPageStyle != currentPageStyle || lastRenderedTheme != currentTheme
         if (PerfFeatures.search && renderedEdit != state.edit) {
             libraryResults.startOver()
             requestRows.startOver()
@@ -536,10 +600,27 @@ class SearchFragment : DestinationFragment() {
         }
         if (!seerrActive || query.isBlank()) selectedTab = 0
 
+        lastRenderedState = state
+        lastRenderedSeerrActive = seerrActive
+        lastRenderedQuery = query
+        lastRenderedTab = selectedTab
+        lastRenderedShowHeader = showHeader
+        lastRenderedCombined = combinedMode
+        lastRenderedVoiceVisible = voiceButtonVisible
+        lastRenderedPageStyle = currentPageStyle
+        lastRenderedTheme = currentTheme
+
         voiceButton?.visibility = if (voiceButtonVisible) View.VISIBLE else View.GONE
         typeToggles?.let { row ->
             row.visibility = if (showHeader) View.VISIBLE else View.GONE
-            row.bind(state.possibleSearchableTypes, state.excludedSearchableTypes)
+            if (styleChanged ||
+                lastTogglePossible != state.possibleSearchableTypes ||
+                lastToggleExcluded != state.excludedSearchableTypes
+            ) {
+                lastTogglePossible = state.possibleSearchableTypes
+                lastToggleExcluded = state.excludedSearchableTypes
+                row.bind(state.possibleSearchableTypes, state.excludedSearchableTypes)
+            }
         }
         val discoverShown = seerrActive && state.discoverEnabled
         val tabTitles =
@@ -565,7 +646,18 @@ class SearchFragment : DestinationFragment() {
             combinedMode -> rowsList.setRows(requestRows.bind(state.seerrResults, query))
             else -> renderRows(state, discoverShown)
         }
-        if (isLibraryTab) traceLibraryResult(state)
+        if (isLibraryTab && query.isNotBlank()) {
+            val searching =
+                if (combinedMode) {
+                    state.combinedResults === SearchResult.Searching
+                } else {
+                    state.results.values.any { it === SearchResult.Searching }
+                }
+            if (searching) scheduleCardWarmup(combinedMode) else cancelCardWarmup()
+            traceLibraryResult(state)
+        } else {
+            cancelCardWarmup()
+        }
     }
 
     private fun renderRows(
@@ -577,7 +669,13 @@ class SearchFragment : DestinationFragment() {
         state.includedSearchableTypes.forEachIndexed { index, type ->
             val row =
                 typeRows.getOrPut(type) {
-                    ResultRow(context, RESULTS_START + index, typeRowPresenter(type)).apply {
+                    val sharedPool =
+                        if (PerfFeatures.search && type != BaseItemKind.EPISODE && type != BaseItemKind.PERSON) {
+                            posterRowPool
+                        } else {
+                            null
+                        }
+                    ResultRow(context, RESULTS_START + index, typeRowPresenter(type), sharedPool).apply {
                         callbacks =
                             CardCallbacks(
                                 onClick = { i, item ->
@@ -653,7 +751,10 @@ class SearchFragment : DestinationFragment() {
             }
 
             else -> {
-                cardPresenter<BaseItem, SeasonCardView>(::SeasonCardView, ::cardKey) { card, item, _, _ ->
+                cardPresenter<BaseItem, SeasonCardView>(
+                    { ctx -> warmPosterCards.removeFirstOrNull() ?: SeasonCardView(ctx) },
+                    ::cardKey,
+                ) { card, item, _, _ ->
                     card.bind(item, pageStyle, imageHeightDp = CardDimens.HEIGHT_2X3_DP.toFloat(), showImageOverlay = true)
                 }
             }
@@ -666,16 +767,22 @@ class SearchFragment : DestinationFragment() {
 
     /** A bound list may still be off screen or waiting for layout. Time the first visible real card. */
     private fun traceLibraryResult(state: SearchState) {
-        if (state.trace == null || query.isBlank() || timedEdit == state.edit) return
+        val trace = state.trace
+        if (trace == null || query.isBlank()) return
         val results = if (combinedMode) listOf(state.combinedResults) else state.results.values
+        if (timedFeedbackTrace != trace && results.any { it === SearchResult.Searching }) {
+            timedFeedbackTrace = trace
+            PerfTrace.stage("search_feedback", trace)
+        }
+        if (timedEdit == state.edit) return
         if (results.none { it is SearchResult.Success && it.items.isNotEmpty() }) {
             if (timedEmpty != state.edit && results.isNotEmpty() && results.all { it is SearchResult.Success && !it.awaitingIndex }) {
                 timedEmpty = state.edit
-                PerfTrace.stage("search_empty", state.trace)
+                PerfTrace.stage("search_empty", trace)
             }
             return
         }
-        PerfTrace.stage("search_bound", state.trace)
+        PerfTrace.stage("search_bound", trace)
         root.doOnPreDraw { page ->
             if (view !== page || !isTopScreen || selectedTab != 0 || timedEdit == state.edit ||
                 state.edit != renderedEdit || !viewModel.isCurrent(state.edit)
@@ -889,6 +996,54 @@ class SearchFragment : DestinationFragment() {
             }
     }
 
+    private fun scheduleCardWarmup(combined: Boolean) {
+        if (!PerfFeatures.search || cardWarmupHandler != null || view == null) return
+        val ctx = context ?: return
+        val target = if (combined) WARM_GRID_CARDS else WARM_POSTER_CARDS
+        val current = if (combined) warmGridCards.size else warmPosterCards.size
+        if (current >= target) return
+        val handler =
+            MessageQueue.IdleHandler {
+                val host = view
+                if (host == null || !isAdded || isHidden) {
+                    cardWarmupHandler = null
+                    return@IdleHandler false
+                }
+                val prepareBadge = PerfFeatures.cards && AppTheme.isNeon && !pageStyle.hidePosterTypeBadge
+                val more =
+                    if (combined) {
+                        repeat(WARM_CARDS_PER_IDLE) {
+                            if (warmGridCards.size < WARM_GRID_CARDS) {
+                                val card = GridCardView(ctx)
+                                if (prepareBadge) card.image.prepareTypeBadge()
+                                warmGridCards.addLast(card)
+                            }
+                        }
+                        warmGridCards.size < WARM_GRID_CARDS
+                    } else {
+                        repeat(WARM_CARDS_PER_IDLE) {
+                            if (warmPosterCards.size < WARM_POSTER_CARDS) {
+                                val card = SeasonCardView(ctx)
+                                if (prepareBadge) card.image.prepareTypeBadge()
+                                warmPosterCards.addLast(card)
+                            }
+                        }
+                        warmPosterCards.size < WARM_POSTER_CARDS
+                    }
+                if (!more) cardWarmupHandler = null
+                more
+            }
+        cardWarmupHandler = handler
+        Looper.myQueue().addIdleHandler(handler)
+    }
+
+    private fun cancelCardWarmup() {
+        cardWarmupHandler?.let {
+            Looper.myQueue().removeIdleHandler(it)
+            cardWarmupHandler = null
+        }
+    }
+
     // ---- result views ----
 
     /**
@@ -899,6 +1054,7 @@ class SearchFragment : DestinationFragment() {
         context: Context,
         var rowIndex: Int,
         presenter: CardPresenter<T>,
+        pool: CardViewPool? = null,
     ) {
         val view = FrameLayout(context).apply { clipChildren = false }
         private val placeholder = PlaceholderRowView(context)
@@ -909,6 +1065,10 @@ class SearchFragment : DestinationFragment() {
         private var lastStyle: CardRowStyle? = null
         private var lastPageStyle = pageStyle
         private var lastTheme = AppTheme.theme
+        private var setupTitle: String? = null
+        private var setupStyle: CardRowStyle? = null
+        private var setupPageStyle: PageStyle? = null
+        private var setupTheme: AppThemeColors? = null
         private var title = ""
         var callbacks: CardCallbacks<T>
             get() = adapter.callbacks
@@ -917,8 +1077,23 @@ class SearchFragment : DestinationFragment() {
             }
 
         init {
+            if (pool != null) cards.strip.setRecycledViewPool(pool)
             view.addView(placeholder, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             view.addView(cards, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        private fun ensureCardsSetup(
+            title: String,
+            style: CardRowStyle,
+        ) {
+            if (setupTitle != title || setupStyle != style || setupPageStyle != pageStyle || setupTheme != AppTheme.theme) {
+                cards.setup(title, pageStyle.sectionAccent, pageStyle, style)
+                setupTitle = title
+                setupStyle = style
+                setupPageStyle = pageStyle
+                setupTheme = AppTheme.theme
+            }
+            if (cards.strip.adapter == null) cards.strip.adapter = adapter
         }
 
         private fun style(): CardRowStyle =
@@ -954,6 +1129,7 @@ class SearchFragment : DestinationFragment() {
             ): Boolean {
                 lastWasCards = false
                 cards.visibility = View.GONE
+                if (PerfFeatures.search && !error) ensureCardsSetup(title, style)
                 placeholder.visibility = View.VISIBLE
                 placeholder.bind(
                     title,
@@ -971,7 +1147,7 @@ class SearchFragment : DestinationFragment() {
                 if (items.isEmpty()) return false
                 placeholder.visibility = View.GONE
                 cards.visibility = View.VISIBLE
-                cards.setup(title, pageStyle.sectionAccent, pageStyle, style)
+                ensureCardsSetup(title, style)
                 val keep =
                     if (lastWasCards && cards.hasFocus()) searchSelection(adapter.items, items, cards.strip.selectedPosition) else null
                 cards.setCards(adapter, items)
@@ -992,7 +1168,12 @@ class SearchFragment : DestinationFragment() {
 
         fun restyle() {
             if (lastWasCards) {
-                cards.setup(title, pageStyle.sectionAccent, pageStyle, style())
+                val style = style()
+                cards.setup(title, pageStyle.sectionAccent, pageStyle, style)
+                setupTitle = title
+                setupStyle = style
+                setupPageStyle = pageStyle
+                setupTheme = AppTheme.theme
                 adapter.notifyDataSetChanged()
             } else {
                 lastResult?.let { bind(title, it) }
@@ -1015,6 +1196,10 @@ class SearchFragment : DestinationFragment() {
     }
 
     companion object {
+        private const val WARM_POSTER_CARDS = 8
+        private const val WARM_GRID_CARDS = 12
+        private const val WARM_CARDS_PER_IDLE = 2
+
         /** For [SearchScreens] */
         fun newInstance(
             @Suppress("UNUSED_PARAMETER") preferences: UserPreferences,

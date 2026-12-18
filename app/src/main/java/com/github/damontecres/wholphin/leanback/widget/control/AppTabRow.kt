@@ -72,10 +72,11 @@ class AppTabRow
 
         var selectedIndex: Int = -1
             set(value) {
-                val changed = field != value
+                val previous = field
+                val changed = previous != value
                 field = value
-                updateTabs()
                 if (changed) {
+                    updateSelection(previous, value)
                     val tab = tabs.getOrNull(value)
                     scrollAfterLayout = tab != null && (!isLaidOut || !tab.isLaidOut)
                     if (!scrollAfterLayout) scrollToSelected(animate = true)
@@ -126,7 +127,10 @@ class AppTabRow
                     }
                 tab.id = View.generateViewId()
                 tab.setOnClickListener { onTabClick?.invoke(index) }
-                tab.onFocusChangeListener = OnFocusChangeListener { _, _ -> updateTabs() }
+                // StockTabView needs rowActive updated on focus moves; Neon AppButtons handle focus styling themselves.
+                if (!neon) {
+                    tab.onFocusChangeListener = OnFocusChangeListener { _, _ -> updateStockTabs() }
+                }
                 tabs.add(tab)
                 strip.addView(
                     tab,
@@ -137,23 +141,45 @@ class AppTabRow
             }
             if (selectedIndex == selected) {
                 // Replacing the children invalidated their positions even when the index is unchanged.
-                updateTabs()
+                updateAllTabs()
                 scrollAfterLayout = selected in tabs.indices
             } else {
                 selectedIndex = selected
+                updateAllTabs()
             }
         }
 
         /** The view of tab [index] */
         fun tabAt(index: Int): View? = tabs.getOrNull(index)
 
-        private fun updateTabs() {
+        private fun updateAllTabs() {
             val rowActive = hasFocus()
             tabs.forEachIndexed { index, tab ->
                 val selected = index == selectedIndex
                 when (tab) {
                     is AppButton -> tab.setSurfaceStyle { scope -> ControlStyles.tab(scope, selected) }
                     is StockTabView -> tab.update(selected = selected, rowActive = rowActive)
+                }
+            }
+        }
+
+        private fun updateSelection(
+            previous: Int,
+            next: Int,
+        ) {
+            if (!neon) {
+                updateStockTabs()
+                return
+            }
+            (tabs.getOrNull(previous) as? AppButton)?.setSurfaceStyle { scope -> ControlStyles.tab(scope, false) }
+            (tabs.getOrNull(next) as? AppButton)?.setSurfaceStyle { scope -> ControlStyles.tab(scope, true) }
+        }
+
+        private fun updateStockTabs() {
+            val rowActive = hasFocus()
+            tabs.forEachIndexed { index, tab ->
+                if (tab is StockTabView) {
+                    tab.update(selected = index == selectedIndex, rowActive = rowActive)
                 }
             }
         }

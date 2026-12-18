@@ -65,10 +65,31 @@ internal data class ActivityRow(
 internal fun etaText(seconds: Long): String =
     if (seconds < 60) "Under a minute remaining" else "${seconds / 60 + if (seconds % 60 > 0) 1 else 0} min remaining"
 
+private data class ActivityDateFormatters(
+    val locale: Locale,
+    val shortSameYear: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", locale),
+    val shortOtherYear: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", locale),
+    val airingSameYear: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", locale),
+    val airingOtherYear: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale),
+)
+
+@Volatile
+private var cachedDateFormatters: ActivityDateFormatters? = null
+
+private fun activityDateFormatters(): ActivityDateFormatters {
+    val locale = Locale.getDefault()
+    val cached = cachedDateFormatters
+    if (cached != null && cached.locale == locale) return cached
+    return ActivityDateFormatters(locale).also { cachedDateFormatters = it }
+}
+
 internal fun shortDate(
     date: LocalDate,
     today: LocalDate,
-): String = date.format(DateTimeFormatter.ofPattern(if (date.year == today.year) "MMM d" else "MMM d, yyyy", Locale.getDefault()))
+): String {
+    val formatters = activityDateFormatters()
+    return date.format(if (date.year == today.year) formatters.shortSameYear else formatters.shortOtherYear)
+}
 
 /**
  * A show part-way through its season with nothing missing: every aired episode is imported and the
@@ -83,6 +104,8 @@ internal fun airingRow(
     episodes: com.github.damontecres.wholphin.services.ProgressEpisodes?,
     clock: Instant,
     formatTime: (Instant) -> String,
+    zone: ZoneId = ZoneId.systemDefault(),
+    todayYear: Int = clock.atZone(zone).year,
 ): Triple<String, String, ActivityProgress>? {
     val schedule = live?.schedule ?: return null
     if (live.availability != "partial" || live.stage != "waiting" || live.detail != "not_released_yet") return null
@@ -102,10 +125,10 @@ internal fun airingRow(
             ?: return null
     if (season !in requested) return null
     val counts = schedule.seasons.firstOrNull { it.n == season }
-    val zone = ZoneId.systemDefault()
     val local = nextAt.atZone(zone)
-    val sameYear = local.year == clock.atZone(zone).year
-    val day = local.format(DateTimeFormatter.ofPattern(if (sameYear) "EEE, MMM d" else "EEE, MMM d, yyyy", Locale.getDefault()))
+    val sameYear = local.year == todayYear
+    val formatters = activityDateFormatters()
+    val day = local.format(if (sameYear) formatters.airingSameYear else formatters.airingOtherYear)
     val date = "$day · ${formatTime(nextAt)}"
     val progress =
         if (counts != null && counts.total > 0 && counts.aired in 0..counts.total) {
@@ -126,6 +149,8 @@ internal fun activityRow(
     liveStale: Boolean,
     clock: Instant,
     formatTime: (Instant) -> String,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = clock.atZone(zone).toLocalDate(),
 ): ActivityRow {
     val stale = !row.fresh || liveStale
 
@@ -143,11 +168,10 @@ internal fun activityRow(
     // the show partial: Seerr wants its episode count to equal TMDB's, and double episodes numbered as two by Sonarr
     // (Parks and Recreation, 125 / 125) never match.
     if (row.stage.kind == RequestStageKind.READY || live?.stage == "ready") {
-        val requestedAt = row.request.createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        val requestedAt = row.requestedAt
         val requested =
             requestedAt?.let {
-                val zone = ZoneId.systemDefault()
-                "Requested ${shortDate(it.atZone(zone).toLocalDate(), clock.atZone(zone).toLocalDate())}"
+                "Requested ${shortDate(it.atZone(zone).toLocalDate(), today)}"
             } ?: "Requested recently"
         return ActivityRow(
             row,
@@ -161,7 +185,7 @@ internal fun activityRow(
     }
 
     if (partial) {
-        airingRow(row, live, episodes, clock, formatTime)?.let { (status, detail, progress) ->
+        airingRow(row, live, episodes, clock, formatTime, zone, today.year)?.let { (status, detail, progress) ->
             return ActivityRow(row, ActivitySection.WAITING, status, withStale(detail), progress, watchable = true)
         }
         val rest =
@@ -199,7 +223,6 @@ internal fun activityRow(
     if (live == null && row.stage.kind == RequestStageKind.UNRELEASED) {
         val why =
             row.availabilityDate?.let {
-                val today = clock.atZone(ZoneId.systemDefault()).toLocalDate()
                 "Coming ${shortDate(it, today)}. Starts when it's released."
             } ?: "Not released yet. Starts when it is."
         return ActivityRow(row, ActivitySection.WAITING, "Waiting for release", withStale(why), ActivityProgress.None, watchable = false)
@@ -247,6 +270,33 @@ internal fun activityRow(
         fraction?.let { ActivityProgress.Bar(it) } ?: ActivityProgress.None,
         watchable = false,
     )
+}
+
+/** Computes and orders all rows for the Requests Activity table, hoisting timezone and date lookups once. */
+internal fun computeActivityRows(
+    items: List<RequestStatusItem>,
+    progress: RequestProgressState?,
+    clock: Instant,
+    formatTime: (Instant) -> String,
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<ActivityRow> {
+    if (items.isEmpty()) return emptyList()
+    val today = clock.atZone(zone).toLocalDate()
+    val transportStale = progress?.transportStale == true
+    val computed =
+        items.map { row ->
+            val live = row.liveProgress(progress)
+            activityRow(
+                row = row,
+                live = live,
+                liveStale = live != null && (live.stale || transportStale),
+                clock = clock,
+                formatTime = formatTime,
+                zone = zone,
+                today = today,
+            )
+        }
+    return orderedActivityRows(computed)
 }
 
 /**

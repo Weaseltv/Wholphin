@@ -22,6 +22,7 @@ import com.github.damontecres.wholphin.leanback.theme.cardFocusLook
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.neonGlowAccent
 import com.github.damontecres.wholphin.leanback.theme.typeAccent
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.AspectRatios
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
@@ -42,8 +43,10 @@ class GridCardView(
 ) : BaseCardView(context) {
     val image = ItemImageView(context)
     val caption = PosterCaptionView(context)
+    private var imageBgColor: Int = AppTheme.palette.surfaceVariant
 
     init {
+        image.setBackgroundColor(imageBgColor)
         frame.content.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
         addView(caption, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(CardDimens.CAPTION_GAP_DP) })
         frame.addFocusListener { caption.setCardFocused(it) }
@@ -70,7 +73,11 @@ class GridCardView(
         layoutParams?.let { if (it.width != widthPx) it.width = widthPx }
         frame.setLook(cardFocusLook(context, style, accent, container = CardContainer.TRANSPARENT))
         frame.contentDescription = item?.headerTitle
-        image.setBackgroundColor(AppTheme.palette.surfaceVariant)
+        val bgColor = AppTheme.palette.surfaceVariant
+        if (bgColor != imageBgColor) {
+            imageBgColor = bgColor
+            image.setBackgroundColor(bgColor)
+        }
         val dto = item?.data
         val url =
             if (item != null && ((fillWidth ?: 0) > 0 || (fillHeight ?: 0) > 0)) {
@@ -101,7 +108,8 @@ class GridCardView(
             ),
             style,
         )
-        caption.visibility = if (showTitle) View.VISIBLE else View.GONE
+        val captionVis = if (showTitle) View.VISIBLE else View.GONE
+        if (caption.visibility != captionVis) caption.visibility = captionVis
         // Every grid card is as tall as one with a two-line title and a subtitle. Leanback's multi-column grid places
         // each card in its shortest column, so cards of different heights drifted out of their rows and UP/DOWN (which
         // moves by index, one row = one column count) landed on the wrong card; the Compose grid kept strict rows.
@@ -259,20 +267,19 @@ class SeasonCardView(
 class BannerCardView(
     context: Context,
 ) : BaseCardView(context) {
+    private val deferParts: Boolean = PerfFeatures.cards
+
     val image = CardImageView(context)
-    private val fallbackText =
-        AppCompatTextView(context).apply {
-            gravity = Gravity.CENTER
-            val pad = context.dp(16)
-            setPadding(pad, pad, pad, pad)
-        }
-    private val typeBadge = NeonBadgeView(context)
-    private val topEnd = LinearLayout(context)
-    private val watched = WatchedIconView(context)
-    private val cornerText = CountBadgeView(context)
-    private val favorite = FavoriteView(context, 16f)
-    private val progress = CardProgressView(context)
-    val caption = PosterCaptionView(context)
+    private var fallbackText: AppCompatTextView? = null
+    private var typeBadge: NeonBadgeView? = null
+    private var topEnd: LinearLayout? = null
+    private var watched: WatchedIconView? = null
+    private var cornerText: CountBadgeView? = null
+    private var favorite: FavoriteView? = null
+    private var progress: CardProgressView? = null
+    private var captionField: PosterCaptionView? = null
+
+    val caption: PosterCaptionView get() = captionView()
 
     private var item: BaseItem? = null
     private var imageUrl: String? = null
@@ -280,22 +287,99 @@ class BannerCardView(
     private var useSeries = true
     private var useCollectionPoster = false
     private var imageError = false
+    private var displayName: String? = null
+    private var loadGeneration = 0
 
     init {
         val content = frame.content
         content.clipChildren = false
         content.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-        content.addView(fallbackText, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
-        content.addView(typeBadge, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
-        topEnd.orientation = LinearLayout.HORIZONTAL
-        topEnd.gravity = Gravity.CENTER_VERTICAL
-        topEnd.addView(watched, LinearLayout.LayoutParams(WRAP, WRAP))
-        topEnd.addView(cornerText, LinearLayout.LayoutParams(WRAP, WRAP))
-        content.addView(topEnd, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END))
-        content.addView(favorite, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END))
-        content.addView(progress, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM or Gravity.START))
-        addView(caption, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(CardDimens.CAPTION_GAP_DP) })
-        frame.addFocusListener { caption.setCardFocused(it) }
+        if (!deferParts) {
+            fallbackView()
+            typeBadgeView()
+            topEndView()
+            watchedView()
+            cornerTextView()
+            favoriteView()
+            progressView()
+            captionView()
+        }
+        frame.addFocusListener { captionField?.setCardFocused(it) }
+    }
+
+    private fun fallbackView(): AppCompatTextView =
+        fallbackText ?: AppCompatTextView(context)
+            .apply {
+                gravity = Gravity.CENTER
+                val pad = context.dp(16)
+                setPadding(pad, pad, pad, pad)
+            }.also {
+                fallbackText = it
+                frame.content.addView(it, 1, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
+            }
+
+    private fun typeBadgeView(): NeonBadgeView =
+        typeBadge ?: NeonBadgeView(context).also {
+            typeBadge = it
+            val index = 1 + if (fallbackText != null) 1 else 0
+            frame.content.addView(it, index, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
+        }
+
+    private fun topEndView(): LinearLayout =
+        topEnd ?: LinearLayout(context)
+            .apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }.also {
+                topEnd = it
+                val index = 1 + (if (fallbackText != null) 1 else 0) + (if (typeBadge != null) 1 else 0)
+                frame.content.addView(it, index, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END))
+            }
+
+    private fun watchedView(): WatchedIconView =
+        watched ?: WatchedIconView(context).also {
+            watched = it
+            topEndView().addView(it, 0, LinearLayout.LayoutParams(WRAP, WRAP))
+        }
+
+    private fun cornerTextView(): CountBadgeView =
+        cornerText ?: CountBadgeView(context).also {
+            cornerText = it
+            topEndView().addView(it, LinearLayout.LayoutParams(WRAP, WRAP))
+        }
+
+    private fun favoriteView(): FavoriteView =
+        favorite ?: FavoriteView(context, 16f).also {
+            favorite = it
+            val index =
+                1 + (if (fallbackText != null) 1 else 0) + (if (typeBadge != null) 1 else 0) + (if (topEnd != null) 1 else 0)
+            frame.content.addView(it, index, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END))
+        }
+
+    private fun progressView(): CardProgressView =
+        progress ?: CardProgressView(context).also {
+            progress = it
+            frame.content.addView(it, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM or Gravity.START))
+        }
+
+    private fun captionView(): PosterCaptionView =
+        captionField ?: PosterCaptionView(context).also {
+            captionField = it
+            addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = context.dp(CardDimens.CAPTION_GAP_DP) })
+        }
+
+    private fun setMarginsIfChanged(
+        view: View,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ) {
+        val lp = view.layoutParams as FrameLayout.LayoutParams
+        if (lp.leftMargin != left || lp.topMargin != top || lp.rightMargin != right || lp.bottomMargin != bottom) {
+            lp.setMargins(left, top, right, bottom)
+            view.requestLayout()
+        }
     }
 
     /**
@@ -322,7 +406,8 @@ class BannerCardView(
         title: String? = null,
         subtitle: String? = null,
     ) {
-        val displayName = if (withTitle) null else name
+        val nextDisplayName = if (withTitle) null else name
+        displayName = nextDisplayName
         val cardHeight = context.dpRound(cardHeightDp)
         // BannerCard sizes the card by the raw ratio; BannerCardWithTitle's column uses the ratio clamped to 2:3
         setFrameSize(context.dpRound(cardHeightDp * aspectRatio), cardHeight)
@@ -337,7 +422,7 @@ class BannerCardView(
         layoutParams?.let { if (it.width != columnWidth) it.width = columnWidth }
         frame.setLook(cardFocusLook(context, style, accent, container = CardContainer.SURFACE_VARIANT))
         frame.contentDescription =
-            (displayName ?: item?.title)?.let {
+            (nextDisplayName ?: item?.title)?.let {
                 if (item?.type == BaseItemKind.EPISODE) listOfNotNull(it, item.subtitle).joinToString(", ") else it
             }
 
@@ -358,60 +443,100 @@ class BannerCardView(
         useSeries = useSeriesForPrimary
         image.imageScale = imageScale
         if (reset) {
+            loadGeneration++
             useCollectionPoster = false
             imageError = false
             loadDisplayed()
         }
-        fallbackText.applySpec(roleSpec(TextRole.TITLE_MEDIUM))
-        fallbackText.setTextColor(AppTheme.palette.onSurfaceVariant)
-        fallbackText.text = displayName.orEmpty()
         showImageOrFallback()
 
-        // Badges: LocalPosterCountAppearance ?: LocalHomeCardAppearance
-        val appearance = style.posterCountAppearance.takeIf { AppTheme.isNeon } ?: style.homeCardAppearance
-        val insetX = appearance.badgeHorizontalInsetDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
-        val insetY = appearance.badgeVerticalInsetDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
-        val padX = appearance.badgeHorizontalPaddingDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
-        val padY = appearance.badgeVerticalPaddingDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
-
         val showType = typeBadge != null && AppTheme.isNeon
-        this.typeBadge.visibility = if (showType) View.VISIBLE else View.GONE
-        if (showType) this.typeBadge.bind(typeBadge!!, accent, style.posterCountAppearance)
-        (this.typeBadge.layoutParams as FrameLayout.LayoutParams).setMargins(insetX, insetY, insetX, insetY)
-
         val showWatched = played && (playPercent <= 0 || playPercent >= 100)
-        watched.visibility = if (showWatched) View.VISIBLE else View.GONE
-        this.cornerText.visibility = if (cornerText != null) View.VISIBLE else View.GONE
-        if (cornerText != null) {
-            val baseSize = roleSpec(TextRole.BODY_SMALL).sizeSp
-            this.cornerText.bind(
-                cornerText,
-                roleSpec(TextRole.BODY_SMALL, sizeSp = appearance.badgeTextSizeSp?.toFloat() ?: (baseSize * cornerTextScale)),
-                appearance.badgeTextOpacityPercent / 100f,
-                ((appearance.badgeBackgroundOpacityPercent / 100f).coerceIn(0f, 1f) * 255).toInt() shl 24,
-                appearance.badgeCornerPercent,
-                padX,
-                padY,
-            )
-        }
-        topEnd.visibility = if (played || cornerText != null) View.VISIBLE else View.GONE
-        topEnd.spaceChildren(context.dp(4))
-        (topEnd.layoutParams as FrameLayout.LayoutParams).setMargins(insetX, insetY, insetX, insetY)
-
-        this.favorite.visibility = if (favorite) View.VISIBLE else View.GONE
-        (this.favorite.layoutParams as FrameLayout.LayoutParams).apply {
-            marginEnd = insetX
-            bottomMargin = insetY
-        }
+        val showCorner = cornerText != null
+        val showTopEnd = showWatched || showCorner
         val showProgress = playPercent > 0 && playPercent < 100
-        progress.visibility = if (showProgress) View.VISIBLE else View.GONE
-        if (showProgress) progress.bind(playPercent, typeAccent(item?.type))
-        frame.content.requestLayout()
 
-        caption.visibility = if (withTitle) View.VISIBLE else View.GONE
+        if (showType || showTopEnd || favorite) {
+            // Badges: LocalPosterCountAppearance ?: LocalHomeCardAppearance
+            val appearance = style.posterCountAppearance.takeIf { AppTheme.isNeon } ?: style.homeCardAppearance
+            val insetX = appearance.badgeHorizontalInsetDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
+            val insetY = appearance.badgeVerticalInsetDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
+
+            if (showType) {
+                val badge = typeBadgeView()
+                if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
+                badge.bind(typeBadge!!, accent, style.posterCountAppearance)
+                setMarginsIfChanged(badge, insetX, insetY, insetX, insetY)
+            } else {
+                this.typeBadge?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            }
+
+            if (showTopEnd) {
+                val row = topEndView()
+                if (row.visibility != View.VISIBLE) row.visibility = View.VISIBLE
+                if (showWatched) {
+                    val w = watchedView()
+                    if (w.visibility != View.VISIBLE) w.visibility = View.VISIBLE
+                } else {
+                    watched?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+                }
+                if (showCorner) {
+                    val padX = appearance.badgeHorizontalPaddingDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
+                    val padY = appearance.badgeVerticalPaddingDp?.let { context.dp(it) } ?: context.dpRound(4f * cornerTextScale)
+                    val baseSize = roleSpec(TextRole.BODY_SMALL).sizeSp
+                    val corner = cornerTextView()
+                    if (corner.visibility != View.VISIBLE) corner.visibility = View.VISIBLE
+                    corner.bind(
+                        cornerText!!,
+                        roleSpec(TextRole.BODY_SMALL, sizeSp = appearance.badgeTextSizeSp?.toFloat() ?: (baseSize * cornerTextScale)),
+                        appearance.badgeTextOpacityPercent / 100f,
+                        ((appearance.badgeBackgroundOpacityPercent / 100f).coerceIn(0f, 1f) * 255).toInt() shl 24,
+                        appearance.badgeCornerPercent,
+                        padX,
+                        padY,
+                    )
+                } else {
+                    this.cornerText?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+                }
+                row.spaceChildren(context.dp(4))
+                setMarginsIfChanged(row, insetX, insetY, insetX, insetY)
+            } else {
+                topEnd?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            }
+
+            if (favorite) {
+                val fav = favoriteView()
+                if (fav.visibility != View.VISIBLE) fav.visibility = View.VISIBLE
+                val lp = fav.layoutParams as FrameLayout.LayoutParams
+                if (lp.marginEnd != insetX || lp.bottomMargin != insetY) {
+                    lp.marginEnd = insetX
+                    lp.bottomMargin = insetY
+                    fav.requestLayout()
+                }
+            } else {
+                this.favorite?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            }
+        } else {
+            this.typeBadge?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            topEnd?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            this.favorite?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+        }
+
+        if (showProgress) {
+            val bar = progressView()
+            if (bar.visibility != View.VISIBLE) bar.visibility = View.VISIBLE
+            bar.bind(playPercent, typeAccent(item?.type))
+        } else {
+            progress?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+        }
+
         if (withTitle) {
-            caption.bind(title, subtitle)
-            caption.setCardFocused(frame.isFocused, animate = false)
+            val cap = captionView()
+            if (cap.visibility != View.VISIBLE) cap.visibility = View.VISIBLE
+            cap.bind(title, subtitle)
+            cap.setCardFocused(frame.isFocused, animate = false)
+        } else {
+            captionField?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
         }
     }
 
@@ -423,8 +548,9 @@ class BannerCardView(
             image.clear()
             return
         }
+        val generation = loadGeneration
         image.load(url, onError = {
-            if (displayedUrl() != url) return@load
+            if (generation != loadGeneration || displayedUrl() != url) return@load
             val collection = collectionPosterUrl
             if (!useCollectionPoster && collection != null && collection != url) {
                 useCollectionPoster = true
@@ -438,15 +564,27 @@ class BannerCardView(
 
     private fun showImageOrFallback() {
         val showImage = !imageError && displayedUrl() != null
-        image.visibility = if (showImage) View.VISIBLE else View.INVISIBLE
-        fallbackText.visibility = if (showImage) View.GONE else View.VISIBLE
+        val imageVis = if (showImage) View.VISIBLE else View.INVISIBLE
+        if (image.visibility != imageVis) image.visibility = imageVis
+        if (showImage) {
+            fallbackText?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+        } else {
+            val fb = fallbackView()
+            fb.applySpec(roleSpec(TextRole.TITLE_MEDIUM))
+            fb.setTextColor(AppTheme.palette.onSurfaceVariant)
+            val text = displayName.orEmpty()
+            if (fb.text != text) fb.text = text
+            if (fb.visibility != View.VISIBLE) fb.visibility = View.VISIBLE
+        }
     }
 
     override fun recycle() {
+        loadGeneration++
         image.clear()
         item = null
         imageUrl = null
         collectionPosterUrl = null
+        displayName = null
     }
 }
 
@@ -550,7 +688,13 @@ class DiscoverItemCardView(
         val appearance = style.posterCountAppearance
         val insetX = context.dp(appearance?.badgeHorizontalInsetDp ?: 6)
         val insetY = context.dp(appearance?.badgeVerticalInsetDp ?: 6)
-        (badge.layoutParams as FrameLayout.LayoutParams).setMargins(insetX, insetY, insetX, insetY)
+        val badgeLp = badge.layoutParams as FrameLayout.LayoutParams
+        if (badgeLp.leftMargin != insetX || badgeLp.topMargin != insetY || badgeLp.rightMargin != insetX ||
+            badgeLp.bottomMargin != insetY
+        ) {
+            badgeLp.setMargins(insetX, insetY, insetX, insetY)
+            badge.requestLayout()
+        }
         showStatus(null)
         image.bind(
             ItemImageState(

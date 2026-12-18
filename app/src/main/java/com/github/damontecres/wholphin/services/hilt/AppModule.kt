@@ -18,6 +18,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import org.jellyfin.sdk.Jellyfin
@@ -27,6 +28,7 @@ import org.jellyfin.sdk.api.okhttp.OkHttpFactory
 import org.jellyfin.sdk.createJellyfin
 import org.jellyfin.sdk.model.ClientInfo
 import org.jellyfin.sdk.model.DeviceInfo
+import java.util.concurrent.TimeUnit
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
@@ -95,6 +97,7 @@ object AppModule {
     fun okHttpClient() =
         OkHttpClient
             .Builder()
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
             .apply {
                 PerfTrace.configure(this)
             }.build()

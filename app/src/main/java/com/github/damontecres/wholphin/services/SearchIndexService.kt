@@ -67,12 +67,26 @@ class SearchIndexService
         ) {
             // Built once on the index worker. Row searches needn't scan the whole catalogue per type and edit.
             private val byType = if (PerfFeatures.search) entries.groupBy { it.type } else emptyMap()
+            private val byTypeSet = java.util.concurrent.ConcurrentHashMap<Set<BaseItemKind>, List<FuzzySearch.Entry>>()
 
             internal fun entriesFor(types: List<BaseItemKind>): List<FuzzySearch.Entry> =
                 when {
-                    types.size == 1 && PerfFeatures.search -> byType[types.first()].orEmpty()
-                    PerfFeatures.search && types.containsAll(byType.keys) -> entries
-                    else -> entries.filter { it.type in types }
+                    types.size == 1 && PerfFeatures.search -> {
+                        byType[types.first()].orEmpty()
+                    }
+
+                    PerfFeatures.search && types.containsAll(byType.keys) -> {
+                        entries
+                    }
+
+                    PerfFeatures.search -> {
+                        val wanted = types.toSet()
+                        byTypeSet[wanted] ?: entries.filter { it.type in wanted }.also { byTypeSet[wanted] = it }
+                    }
+
+                    else -> {
+                        entries.filter { it.type in types }
+                    }
                 }
 
             /** Whether this is the member's index and has their titles of [types]. */

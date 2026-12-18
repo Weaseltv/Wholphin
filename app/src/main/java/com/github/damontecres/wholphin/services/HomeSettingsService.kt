@@ -47,7 +47,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -89,6 +91,7 @@ import org.jellyfin.sdk.model.api.request.GetStudiosRequest
 import timber.log.Timber
 import java.io.File
 import java.time.LocalDateTime
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.days
@@ -115,13 +118,7 @@ class HomeSettingsService
         private val justWatchRowService: JustWatchRowService,
         private val kidHomeCache: KidHomeCache,
     ) {
-        @OptIn(ExperimentalSerializationApi::class)
-        val jsonParser =
-            Json {
-                isLenient = true
-                ignoreUnknownKeys = true
-                allowTrailingComma = true
-            }
+        val jsonParser: Json get() = sharedJsonParser
 
         /**
          * The current home page settings
@@ -210,6 +207,7 @@ class HomeSettingsService
 
         private val kidLoadLock = Any()
         private var kidLoad: KidLoad? = null
+        private var approvedLayoutSyncJob: Job? = null
 
         /** Kid settings publishes: the saved collection list never replaces one just found */
         private val kidPublishLock = Any()
@@ -267,11 +265,6 @@ class HomeSettingsService
                 }
 
         /**
-         * Computes the filename for locally saved [HomePageSettings]
-         */
-        private fun filename(userId: UUID) = "${CUSTOM_PREF_ID}_${userId.toServerString()}.json"
-
-        /**
          * Save the [HomePageSettings] for the user locally on the device
          *
          * @see loadFromLocal
@@ -281,9 +274,11 @@ class HomeSettingsService
             userId: UUID,
             settings: HomePageSettings,
         ) {
-            val dir = File(context.filesDir, CUSTOM_PREF_ID)
-            dir.mkdirs()
-            File(dir, filename(userId)).outputStream().use {
+            clearSpeculativeLocal()
+            synchronized(localLayoutLock) { localLayoutRevision++ }
+            val file = localFile(context, userId)
+            file.parentFile?.mkdirs()
+            file.outputStream().use {
                 jsonParser.encodeToStream(
                     if (BuildConfig.FLAVOR ==
                         "weaselfin"
@@ -303,49 +298,14 @@ class HomeSettingsService
          * @see saveToLocal
          */
         @OptIn(ExperimentalSerializationApi::class)
-        suspend fun loadFromLocal(userId: UUID): HomePageSettings? {
-            val dir = File(context.filesDir, CUSTOM_PREF_ID)
-            val file = File(dir, filename(userId))
-            return if (file.exists()) {
-                val fileContents = file.readText()
-                val jsonElement = jsonParser.parseToJsonElement(fileContents)
-                decode(jsonElement)
-            } else {
-                null
-            }
-        }
+        suspend fun loadFromLocal(userId: UUID): HomePageSettings? = readLocalFile(context, userId)
 
         /**
          * Decodes [HomePageSettings] from a [JsonElement] skipping any unknown/unparsable rows
          *
          * This is public only for testing
          */
-        fun decode(element: JsonElement): HomePageSettings {
-            val version = element.jsonObject["version"]?.jsonPrimitive?.intOrNull
-            if (version == null || version > SUPPORTED_HOME_PAGE_SETTINGS_VERSION) {
-                throw UnsupportedHomeSettingsVersionException(version)
-            }
-            val rowsElement = element.jsonObject["rows"]?.jsonArray
-            val rows =
-                rowsElement
-                    ?.mapNotNull { row ->
-                        try {
-                            // A saved Favorites row for a kind the app no longer shows is dropped like an unknown row
-                            jsonParser
-                                .decodeFromJsonElement<HomeRowConfig>(row)
-                                .takeUnless { it is HomeRowConfig.Favorite && it.kind in RemovedFavoriteKinds }
-                        } catch (ex: Exception) {
-                            Timber.w(ex, "Unknown row %s", row)
-                            // TODO maybe use placeholder instead of null?
-                            null
-                        }
-                    }.orEmpty()
-            return HomePageSettings(
-                rows,
-                version,
-                layoutDefaultsRevision = element.jsonObject["layoutDefaultsRevision"]?.jsonPrimitive?.intOrNull ?: 0,
-            )
-        }
+        fun decode(element: JsonElement): HomePageSettings = decodeElement(element)
 
         /**
          * Loads [HomePageSettings] into [currentSettings]
@@ -397,7 +357,7 @@ class HomeSettingsService
                     }
                 }
                 if (!PerfFeatures.home) publishHome()
-                if (isCurrent(owner)) syncApprovedLayoutToServer(userId, home)
+                if (isCurrent(owner)) scheduleApprovedLayoutSync(owner, home)
                 return
             }
             Timber.v("Getting setting for %s", userId)
@@ -443,7 +403,7 @@ class HomeSettingsService
                     resolvedSettings
                 }
             publish(homeSettings.copy(owner = owner))
-            if (BuildConfig.FLAVOR == "weaselfin") syncApprovedLayoutToServer(userId, homeSettings)
+            if (BuildConfig.FLAVOR == "weaselfin") scheduleApprovedLayoutSync(owner, homeSettings)
         }
 
         /**
@@ -461,7 +421,7 @@ class HomeSettingsService
             val userId = owner.userId
             val saved =
                 try {
-                    loadFromLocal(userId)
+                    consumeSpeculativeLocal(owner) ?: loadFromLocal(userId)
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
@@ -514,6 +474,37 @@ class HomeSettingsService
             return StreamingCollections.withStreamingRow(resolved) to toSave
         }
 
+        private suspend fun consumeSpeculativeLocal(owner: HomeSettingsOwner): HomePageSettings? {
+            val entry = speculativeLocal.getAndSet(null) ?: return null
+            if (owner.kid || !isCurrent(owner)) {
+                entry.read.cancel()
+                return null
+            }
+            val current = serverRepository.current.value
+            val dto = serverRepository.currentUserDto
+            if (current == null || dto == null || current.user.id != owner.userId || dto.id != owner.userId ||
+                isKidOrUnknown(current.user) || current.user.maxParentalRating != null ||
+                !SavedHome.permitsSnapshot(dto.policy) ||
+                entry.serverId != current.server.id || entry.userId != current.user.id ||
+                entry.profileRowId != current.user.rowId || entry.revision != currentLocalLayoutRevision()
+            ) {
+                entry.read.cancel()
+                return null
+            }
+            val decoded =
+                try {
+                    entry.read.await()
+                } catch (ex: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                } catch (_: Exception) {
+                    null
+                }
+            return decoded?.takeIf {
+                entry.revision == currentLocalLayoutRevision() && isCurrent(owner)
+            }
+        }
+
         private fun fixedConfigs(
             savedRecent: List<HomeRowConfig>,
             libraries: List<Library>,
@@ -531,6 +522,7 @@ class HomeSettingsService
          * A repeat load for the same session (eg its saved profile row changed) reuses the one already made.
          */
         private suspend fun loadKidSettings(owner: HomeSettingsOwner) {
+            clearSpeculativeLocal()
             HomeTiming.mark(owner.userId, "kids Home load started")
             val known = kidDiscovery?.takeIf { it.owner == owner }?.collections.orEmpty()
             publish(kidSettings(owner, known))
@@ -914,6 +906,24 @@ class HomeSettingsService
         }
 
         private suspend fun homeLibraries(userId: UUID): List<Library> = navDrawerService.getAllUserLibraries(userId)
+
+        /** Defer server-side approved layout migration so it does not contend with Home's initial refresh. */
+        private fun scheduleApprovedLayoutSync(
+            owner: HomeSettingsOwner,
+            settings: HomePageResolvedSettings,
+        ) {
+            val migrations = context.getSharedPreferences("home_layout_server_migrations", Context.MODE_PRIVATE)
+            val clients = listOf(DisplayPreferencesService.DEFAULT_CLIENT, "Wholphin").distinct()
+            if (clients.all { migrations.getBoolean("approved_layout_${ApprovedHomeLayout.REVISION}_${owner.userId}_$it", false) }) {
+                return
+            }
+            approvedLayoutSyncJob?.cancel()
+            approvedLayoutSyncJob =
+                kidScope.launch {
+                    delay(APPROVED_LAYOUT_SYNC_DELAY_MS)
+                    if (isCurrent(owner)) syncApprovedLayoutToServer(owner.userId, settings)
+                }
+        }
 
         /** Save approved defaults to both Alpha and customer server-backed Home preferences. */
         private suspend fun syncApprovedLayoutToServer(
@@ -1731,7 +1741,7 @@ class HomeSettingsService
                         }
                     val items =
                         if (streaming) {
-                            streamingOrderService.sort(userDto.id, streamingServices.get(api, userDto.id)).map {
+                            streamingOrderService.sort(userDto.id, streamingServices.get(api, userDto.id, forHome = true)).map {
                                 // Collection unwatched counts include episodes; these tiles represent services.
                                 BaseItem(
                                     it.copy(
@@ -1885,8 +1895,121 @@ class HomeSettingsService
                 }
             }
 
+        internal suspend fun refreshStreamingServicesChildCounts(userId: UUID): Map<UUID, Int> =
+            streamingServices.refreshChildCountsInBackground(api, userId)
+
+        internal fun prefetchJustWatchStreamingLists(userId: UUID) {
+            justWatchRowService.prefetchStreamingLists(userId)
+        }
+
         companion object {
             const val CUSTOM_PREF_ID = "home_settings"
+            private const val APPROVED_LAYOUT_SYNC_DELAY_MS = 2_000L
+
+            @OptIn(ExperimentalSerializationApi::class)
+            private val sharedJsonParser =
+                Json {
+                    isLenient = true
+                    ignoreUnknownKeys = true
+                    allowTrailingComma = true
+                }
+
+            private class SpeculativeLocalLayout(
+                val serverId: UUID,
+                val userId: UUID,
+                val profileRowId: Int,
+                val revision: Long,
+                val read: Deferred<HomePageSettings?>,
+            )
+
+            private val localLayoutLock = Any()
+            private var localLayoutRevision = 0L
+            private val speculativeLocal = AtomicReference<SpeculativeLocalLayout?>()
+
+            private fun currentLocalLayoutRevision(): Long = synchronized(localLayoutLock) { localLayoutRevision }
+
+            private fun localFile(
+                context: Context,
+                userId: UUID,
+            ): File = File(File(context.filesDir, CUSTOM_PREF_ID), "${CUSTOM_PREF_ID}_${userId.toServerString()}.json")
+
+            private fun readLocalFile(
+                context: Context,
+                userId: UUID,
+            ): HomePageSettings? {
+                val file = localFile(context, userId)
+                return if (file.exists()) {
+                    val fileContents = file.readText()
+                    val jsonElement = sharedJsonParser.parseToJsonElement(fileContents)
+                    decodeElement(jsonElement)
+                } else {
+                    null
+                }
+            }
+
+            private fun decodeElement(element: JsonElement): HomePageSettings {
+                val version = element.jsonObject["version"]?.jsonPrimitive?.intOrNull
+                if (version == null || version > SUPPORTED_HOME_PAGE_SETTINGS_VERSION) {
+                    throw UnsupportedHomeSettingsVersionException(version)
+                }
+                val rowsElement = element.jsonObject["rows"]?.jsonArray
+                val rows =
+                    rowsElement
+                        ?.mapNotNull { row ->
+                            try {
+                                // A saved Favorites row for a kind the app no longer shows is dropped like an unknown row
+                                sharedJsonParser
+                                    .decodeFromJsonElement<HomeRowConfig>(row)
+                                    .takeUnless { it is HomeRowConfig.Favorite && it.kind in RemovedFavoriteKinds }
+                            } catch (ex: Exception) {
+                                Timber.w(ex, "Unknown row %s", row)
+                                null
+                            }
+                        }.orEmpty()
+                return HomePageSettings(
+                    rows,
+                    version,
+                    layoutDefaultsRevision = element.jsonObject["layoutDefaultsRevision"]?.jsonPrimitive?.intOrNull ?: 0,
+                )
+            }
+
+            /** Warm HomePageSettings serializers alongside [SavedHome.prepareSerializers] during auth wait. */
+            internal fun prepareSerializers() {
+                sharedJsonParser
+                HomePageSettings.serializer()
+                HomeRowConfig.serializer()
+                HomeRowViewOptions.serializer()
+            }
+
+            /**
+             * Strictly private speculative read of local `home_settings_<uid>.json` for an unprotected
+             * single-profile adult TV while GET /Users/Me is in flight. Never exposed until live
+             * verification confirms the exact same adult user; consumed once in [fixedHome] or cancelled.
+             */
+            internal fun prepareSpeculativeLocal(
+                scope: CoroutineScope,
+                context: Context,
+                serverId: UUID,
+                userId: UUID,
+                profileRowId: Int,
+            ) {
+                val revision = currentLocalLayoutRevision()
+                val read =
+                    scope.async(WholphinDispatchers.IO) {
+                        try {
+                            readLocalFile(context, userId)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                speculativeLocal.getAndSet(SpeculativeLocalLayout(serverId, userId, profileRowId, revision, read))?.read?.cancel()
+            }
+
+            internal fun clearSpeculativeLocal() {
+                speculativeLocal.getAndSet(null)?.read?.cancel()
+            }
         }
     }
 

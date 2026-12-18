@@ -1,5 +1,7 @@
 package com.github.damontecres.wholphin.ui.detail.movie
 
+import com.github.damontecres.wholphin.data.ChosenStreams
+import com.github.damontecres.wholphin.data.TrackChoiceFreshness
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
@@ -121,5 +123,66 @@ class MovieDetailsMemoryTest {
         keys.forEach { memory.verified(it, movie, stamp()) }
         assertNull(memory.get(keys.first(), 5L))
         keys.drop(1).forEach { assertNotNull(memory.get(it, 5L)) }
+    }
+
+    @Test
+    fun `cached chosenStreams stay only while TrackChoiceFreshness matches`() {
+        val chosen = mockk<ChosenStreams>()
+        val mark = TrackChoiceFreshness.mark()
+        memory.verified(key, movie, stamp(), chosenStreams = chosen, trackChoiceMark = mark)
+        assertSame(chosen, memory.get(key, 5L, mark)?.chosenStreams)
+        TrackChoiceFreshness.changed()
+        val after = memory.get(key, 5L)
+        assertSame(movie, after?.movie)
+        assertNull(after?.chosenStreams)
+    }
+
+    @Test
+    fun `SeriesDetailsMemory, EpisodeDetailsMemory and PersonDetailsMemory isolate keys and expire after 60 seconds`() {
+        val seriesMemory = SeriesDetailsMemory().also { it.nanoTime = { now } }
+        val episodeMemory = EpisodeDetailsMemory().also { it.nanoTime = { now } }
+        val personMemory = PersonDetailsMemory().also { it.nanoTime = { now } }
+
+        val seriesItem = BaseItem(BaseItemDto(id = itemId, type = BaseItemKind.SERIES, name = "Show"))
+        val episodeItem = BaseItem(BaseItemDto(id = itemId, type = BaseItemKind.EPISODE, name = "Ep 1"))
+        val personItem = BaseItem(BaseItemDto(id = itemId, type = BaseItemKind.PERSON, name = "Actor"))
+        val chosen = mockk<ChosenStreams>()
+        val trackMark = TrackChoiceFreshness.mark()
+
+        seriesMemory.verified(key, seriesItem, stamp())
+        episodeMemory.verified(key, episodeItem, stamp(), chosenStreams = chosen, trackChoiceMark = trackMark)
+        personMemory.verified(key, personItem, stamp())
+
+        assertSame(seriesItem, seriesMemory.get(key, 5L)?.series)
+        assertSame(episodeItem, episodeMemory.get(key, 5L, trackMark)?.episode)
+        assertSame(chosen, episodeMemory.get(key, 5L, trackMark)?.chosenStreams)
+        assertSame(personItem, personMemory.get(key, 5L)?.person)
+
+        // Kid/other keys never see adult snapshots
+        val kidKey = key.copy(policyState = PolicyState.KID)
+        assertNull(seriesMemory.get(kidKey, 5L))
+        assertNull(episodeMemory.get(kidKey, 5L, trackMark))
+        assertNull(personMemory.get(kidKey, 5L))
+
+        // Valid at 59s, expired at 60s
+        now += SeriesDetailsMemory.REUSE_NANOS - 1
+        assertNotNull(seriesMemory.get(key, 5L))
+        assertNotNull(episodeMemory.get(key, 5L, trackMark))
+        assertNotNull(personMemory.get(key, 5L))
+        now += 1
+        assertNull(seriesMemory.get(key, 5L))
+        assertNull(episodeMemory.get(key, 5L, trackMark))
+        assertNull(personMemory.get(key, 5L))
+
+        // retainEpoch clears old sessions
+        seriesMemory.verified(key, seriesItem, stamp())
+        episodeMemory.verified(key, episodeItem, stamp())
+        personMemory.verified(key, personItem, stamp())
+        seriesMemory.retainEpoch(4L)
+        episodeMemory.retainEpoch(4L)
+        personMemory.retainEpoch(4L)
+        assertNull(seriesMemory.get(key, 5L))
+        assertNull(episodeMemory.get(key, 5L))
+        assertNull(personMemory.get(key, 5L))
     }
 }

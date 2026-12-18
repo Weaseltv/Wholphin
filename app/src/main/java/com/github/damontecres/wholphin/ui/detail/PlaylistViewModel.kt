@@ -4,39 +4,32 @@ import android.content.Context
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.data.LibraryDisplayInfoDao
 import com.github.damontecres.wholphin.data.ServerRepository
-import com.github.damontecres.wholphin.data.filter.DefaultPlaylistItemsOptions
 import com.github.damontecres.wholphin.data.filter.FilterValueOption
 import com.github.damontecres.wholphin.data.filter.ItemFilterBy
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
+import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.LibraryDisplayInfo
 import com.github.damontecres.wholphin.preferences.AppPreferences
-import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
 import com.github.damontecres.wholphin.services.FilterOptionCache
+import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PlaylistCreator
+import com.github.damontecres.wholphin.services.SavedHome
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.ui.SlimItemFields
-import com.github.damontecres.wholphin.ui.components.ContextMenu
-import com.github.damontecres.wholphin.ui.components.ContextMenuActions
-import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
-import com.github.damontecres.wholphin.ui.data.BoxSetSortOptions
+import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
-import com.github.damontecres.wholphin.ui.formatDateTime
-import com.github.damontecres.wholphin.ui.formatDuration
-import com.github.damontecres.wholphin.ui.formatTime
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.main.settings.MoveDirection
 import com.github.damontecres.wholphin.ui.nav.Destination
-import com.github.damontecres.wholphin.ui.roundMinutes
 import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.ui.toServerString
 import com.github.damontecres.wholphin.util.ApiRequestPager
@@ -50,6 +43,7 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,15 +52,12 @@ import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.playlistsApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemKind
-import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.MediaType
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
-import org.jellyfin.sdk.model.extensions.ticks
 import timber.log.Timber
 import java.util.UUID
-import kotlin.time.Duration
 
 /*
  * The playlist page's view model and state, moved out of the Compose file PlaylistDetails.kt (no-Compose UI,
@@ -83,7 +74,7 @@ class PlaylistViewModel
         internal val mediaManagementService: MediaManagementService,
         private val backdropService: BackdropService,
         private val serverRepository: ServerRepository,
-        private val libraryDisplayInfoDao: LibraryDisplayInfoDao,
+        private val libraryDisplayInfoCache: LibraryDisplayInfoCache,
         private val favoriteWatchManager: FavoriteWatchManager,
         private val serverReportService: ServerReportService,
         private val filterOptionCache: FilterOptionCache,
@@ -97,73 +88,111 @@ class PlaylistViewModel
 
         val state = MutableStateFlow(PlaylistDetailsState())
 
+        private val epoch = serverRepository.sessionEpoch.value
+        private val fast = PerfFeatures.navigation
+
         init {
+            openingPreview()?.let { preview ->
+                state.value = PlaylistDetailsState(playlist = preview, loading = LoadingState.Loading)
+            }
             init()
         }
 
+        private fun openingPreview(): BaseItem? {
+            if (!fast) return null
+            val user = serverRepository.currentUser ?: return null
+            if (isKidOrUnknown(user)) return null
+            val dto = serverRepository.currentUserDto?.takeIf { it.id == user.id } ?: return null
+            if (!SavedHome.permitsSnapshot(dto.policy)) return null
+            val dest = navigationManager.backStack.lastOrNull() as? Destination.MediaItem ?: return null
+            val card = dest.openingCard ?: return null
+            if (card.id != itemId || card.type != BaseItemKind.PLAYLIST) return null
+            if (dest.openingEpoch != -1L && dest.openingEpoch != epoch) return null
+            if (dest.openingUserId != null && dest.openingUserId != user.id) return null
+            return card
+        }
+
+        private suspend fun fetchCanEdit(user: JellyfinUser?): Boolean =
+            user?.let { u ->
+                try {
+                    val permission by api.playlistsApi.getPlaylistUser(itemId, u.id)
+                    permission.canEdit
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: InvalidStatusException) {
+                    if (ex.status == 404) {
+                        // Server will return this if no permission exists
+                        Timber.w(
+                            "User doesn't have permission to edit playlist %s",
+                            itemId,
+                        )
+                    } else {
+                        Timber.e(
+                            ex,
+                            "Error checking user permission for playlist %s",
+                            itemId,
+                        )
+                    }
+                    false
+                } catch (ex: Exception) {
+                    Timber.e(
+                        ex,
+                        "Error checking user permission for playlist %s",
+                        itemId,
+                    )
+                    false
+                }
+            } ?: false
+
         private fun init() {
             state.update { it.copy(loading = LoadingState.Loading) }
+            val user = serverRepository.currentUser
             viewModelScope.launchDefault {
-                try {
-                    val playlist =
+                // Break the 4-step serial waterfall: fetch playlist metadata, edit permission, and items in parallel at t = 0
+                val playlistDeferred =
+                    async(WholphinDispatchers.IO) {
                         api.userLibraryApi
                             .getItem(itemId)
                             .content
                             .let { BaseItem(it, false) }
-                    val user = serverRepository.currentUser
-                    val canEdit =
-                        user?.let { user ->
-                            try {
-                                val permission by api.playlistsApi.getPlaylistUser(itemId, user.id)
-                                permission.canEdit
-                            } catch (ex: CancellationException) {
-                                throw ex
-                            } catch (ex: InvalidStatusException) {
-                                if (ex.status == 404) {
-                                    // Server will return this if no permission exists
-                                    Timber.w(
-                                        "User doesn't have permission to edit playlist %s",
-                                        itemId,
-                                    )
-                                } else {
-                                    Timber.e(
-                                        ex,
-                                        "Error checking user permission for playlist %s",
-                                        itemId,
-                                    )
-                                }
-                                false
-                            } catch (ex: Exception) {
-                                Timber.e(
-                                    ex,
-                                    "Error checking user permission for playlist %s",
-                                    itemId,
-                                )
-                                false
-                            }
-                        } ?: false
-                    state.update {
-                        it.copy(
-                            playlist = playlist,
-                            canEdit = canEdit,
-                        )
                     }
-
-                    val libraryDisplayInfo =
-                        user?.let { user ->
-                            libraryDisplayInfoDao.getItem(user, itemId)
-                        }
-                    val filter = libraryDisplayInfo?.filter ?: GetItemsFilter()
-                    val sortAndDirection =
-                        libraryDisplayInfo?.sortAndDirection ?: SortAndDirection(
-                            ItemSortBy.DEFAULT,
-                            SortOrder.ASCENDING,
-                        )
-                    loadItems(filter, sortAndDirection).join()
+                val canEditDeferred =
+                    async(WholphinDispatchers.IO) {
+                        fetchCanEdit(user)
+                    }
+                val itemsJob =
+                    launch(WholphinDispatchers.IO) {
+                        val libraryDisplayInfo =
+                            user?.let { u ->
+                                libraryDisplayInfoCache.getCached(u, itemId)
+                                    ?: libraryDisplayInfoCache.getItem(u, itemId)
+                            }
+                        val filter = libraryDisplayInfo?.filter ?: GetItemsFilter()
+                        val sortAndDirection =
+                            libraryDisplayInfo?.sortAndDirection ?: SortAndDirection(
+                                ItemSortBy.DEFAULT,
+                                SortOrder.ASCENDING,
+                            )
+                        loadItems(filter, sortAndDirection, persist = false).join()
+                    }
+                try {
+                    val playlist = playlistDeferred.await()
+                    state.update { it.copy(playlist = playlist, verified = true) }
+                    val canEdit = canEditDeferred.await()
+                    state.update { it.copy(canEdit = canEdit) }
+                    itemsJob.join()
                     determineMediaType()
+                } catch (ex: CancellationException) {
+                    playlistDeferred.cancel()
+                    canEditDeferred.cancel()
+                    itemsJob.cancel()
+                    throw ex
                 } catch (ex: Exception) {
+                    playlistDeferred.cancel()
+                    canEditDeferred.cancel()
+                    itemsJob.cancel()
                     Timber.e(ex, "Error fetching playlist %s", itemId)
-                    state.update { it.copy(loading = LoadingState.Error(ex)) }
+                    state.update { it.copy(items = emptyList(), loading = LoadingState.Error(ex), verified = false) }
                 }
             }
         }
@@ -171,8 +200,9 @@ class PlaylistViewModel
         fun loadItems(
             filter: GetItemsFilter,
             sortAndDirection: SortAndDirection,
+            persist: Boolean = true,
         ) = viewModelScope.launchIO {
-            backdropService.clearBackdrop()
+            viewModelScope.launchIO { backdropService.clearBackdrop() }
             state.update {
                 it.copy(
                     loading = LoadingState.Loading,
@@ -181,9 +211,9 @@ class PlaylistViewModel
             }
 
             serverRepository.currentUser?.let { user ->
-                viewModelScope.launchIO {
+                if (persist) {
                     val libraryDisplayInfo =
-                        libraryDisplayInfoDao.getItem(user, itemId)?.copy(
+                        (libraryDisplayInfoCache.getCached(user, itemId) ?: libraryDisplayInfoCache.getItem(user, itemId))?.copy(
                             filter = filter,
                             sort = sortAndDirection.sort,
                             direction = sortAndDirection.direction,
@@ -196,7 +226,7 @@ class PlaylistViewModel
                                 filter = filter,
                                 viewOptions = null,
                             )
-                    libraryDisplayInfoDao.saveItem(libraryDisplayInfo)
+                    libraryDisplayInfoCache.saveItemDebounced(libraryDisplayInfo)
                 }
 
                 val request =
@@ -223,6 +253,8 @@ class PlaylistViewModel
                             loading = LoadingState.Success,
                         )
                     }
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error fetching playlist %s", itemId)
                     state.update {
@@ -395,4 +427,5 @@ data class PlaylistDetailsState(
         ),
     val loading: LoadingState = LoadingState.Pending,
     val canEdit: Boolean = false,
+    val verified: Boolean = false,
 )

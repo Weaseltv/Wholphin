@@ -33,6 +33,7 @@ class TabViewModel
         @param:Assisted private val itemId: String,
         @param:Assisted private val tabCount: Int,
         @param:Assisted private val initialTab: Int?,
+        @param:Assisted private val rememberSelectedTab: Boolean?,
     ) : ViewModel() {
         @AssistedFactory
         interface Factory {
@@ -40,33 +41,60 @@ class TabViewModel
                 itemId: String,
                 tabCount: Int,
                 initialTab: Int?,
+                rememberSelectedTab: Boolean?,
             ): TabViewModel
         }
 
-        private val _state = MutableStateFlow<Int>(UNSET)
+        private val synchronousStartTab: Int? =
+            when {
+                tabCount <= 0 -> {
+                    0
+                }
+
+                initialTab != null -> {
+                    initialTab.coerceIn(0..<tabCount)
+                }
+
+                rememberSelectedTab == false -> {
+                    0
+                }
+
+                rememberSelectedTab == true -> {
+                    val (hit, cached) = rememberedTabService.getCachedForCurrentUser(itemId)
+                    if (hit) (cached ?: 0).coerceIn(0..<tabCount) else null
+                }
+
+                else -> {
+                    null
+                }
+            }
+
+        private val _state = MutableStateFlow<Int>(synchronousStartTab ?: UNSET)
         val state: StateFlow<Int> = _state
 
         val isShowClock =
             userPreferencesService.flow.map { it.appPreferences.interfacePreferences.showClock }
 
         init {
-            viewModelScope.launchIO {
-                val startingTab =
-                    initialTab?.coerceIn(0..<tabCount)
-                        ?: if (shouldRememberTabs()) {
-                            Timber.v("Getting remembered tab for %s", itemId)
-                            try {
-                                rememberedTabService
-                                    .getRememberedTab(itemId)
-                                    ?.coerceIn(0..<tabCount)
-                            } catch (ex: Exception) {
-                                Timber.e(ex, "Error getting tab for %s", itemId)
-                                null
-                            } ?: 0
-                        } else {
-                            0
-                        }
-                _state.value = startingTab
+            if (synchronousStartTab == null) {
+                viewModelScope.launchIO {
+                    val startingTab =
+                        initialTab?.coerceIn(0..<tabCount)
+                            ?: if (rememberSelectedTab ?: shouldRememberTabs()) {
+                                Timber.v("Getting remembered tab for %s", itemId)
+                                try {
+                                    rememberedTabService
+                                        .getRememberedTab(itemId)
+                                        ?.coerceIn(0..<tabCount)
+                                } catch (ex: Exception) {
+                                    Timber.e(ex, "Error getting tab for %s", itemId)
+                                    null
+                                } ?: 0
+                            } else {
+                                0
+                            }
+                    _state.value = startingTab
+                }
             }
         }
 

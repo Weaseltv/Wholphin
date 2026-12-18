@@ -1,11 +1,17 @@
 package com.github.damontecres.wholphin.ui
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import androidx.core.content.edit
 import coil3.EventListener
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.disk.directory
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.network.CacheStrategy
 import coil3.network.ConnectivityChecker
@@ -18,6 +24,8 @@ import coil3.request.ImageRequest
 import coil3.request.Options
 import coil3.request.SuccessResult
 import coil3.request.crossfade
+import coil3.serviceLoaderEnabled
+import coil3.svg.SvgDecoder
 import coil3.util.DebugLogger
 import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.preferences.AppPreferences
@@ -32,9 +40,64 @@ import kotlin.time.ExperimentalTime
  *
  * Sets the factory of Coil's singleton [ImageLoader], so `imageView.load(...)` and `context.imageLoader` everywhere use
  * it. Like Compose's `setSingletonImageLoaderFactory`, it does nothing once the singleton has been created, so the
- * first call (when the preferences are first read) decides the disk cache size until the app restarts.
+ * first call (early in Application.onCreate using the cached preference) decides the disk cache size until the app restarts.
  */
 object CoilConfig {
+    private const val PREFS_NAME = "coil_config"
+    private const val KEY_DISK_CACHE_SIZE_BYTES = "disk_cache_size_bytes"
+    private const val MAX_IMAGE_REQUESTS_PER_HOST = 12
+
+    @Volatile
+    private var installed = false
+
+    private fun resolveDiskCacheSizeBytes(configuredBytes: Long): Long =
+        if (configuredBytes < AppPreference.ImageDiskCacheSize.min * AppPreference.MEGA_BIT) {
+            AppPreference.ImageDiskCacheSize.defaultValue * AppPreference.MEGA_BIT
+        } else {
+            configuredBytes
+        }
+
+    /**
+     * Register Coil's singleton factory early during Application.onCreate so DiskLruCache journal
+     * warmup can start on IO before MainActivity inflates. Safe to follow with [install].
+     */
+    fun installEarly(
+        context: Context,
+        okHttpClientProvider: () -> OkHttpClient,
+        debugLogging: Boolean = false,
+        enableCache: Boolean = true,
+    ) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val diskCacheSizeBytes = resolveDiskCacheSizeBytes(prefs.getLong(KEY_DISK_CACHE_SIZE_BYTES, -1L))
+        installInternal(
+            diskCacheSizeBytes = diskCacheSizeBytes,
+            okHttpClientProvider = okHttpClientProvider,
+            debugLogging = debugLogging,
+            enableCache = enableCache,
+        )
+    }
+
+    /** [prefs]' disk cache size, persisting any updated value for the next early startup, then installing if needed. */
+    fun install(
+        context: Context,
+        prefs: AppPreferences,
+        okHttpClientProvider: () -> OkHttpClient,
+        debugLogging: Boolean,
+        enableCache: Boolean = true,
+    ) {
+        val sizeBytes = resolveDiskCacheSizeBytes(prefs.advancedPreferences.imageDiskCacheSizeBytes)
+        val cachedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (cachedPrefs.getLong(KEY_DISK_CACHE_SIZE_BYTES, -1L) != sizeBytes) {
+            cachedPrefs.edit { putLong(KEY_DISK_CACHE_SIZE_BYTES, sizeBytes) }
+        }
+        installInternal(
+            diskCacheSizeBytes = sizeBytes,
+            okHttpClientProvider = okHttpClientProvider,
+            debugLogging = debugLogging,
+            enableCache = enableCache,
+        )
+    }
+
     /** [prefs]' disk cache size, or the default when it's below the minimum */
     fun install(
         prefs: AppPreferences,
@@ -42,52 +105,63 @@ object CoilConfig {
         debugLogging: Boolean,
         enableCache: Boolean = true,
     ) = install(
-        diskCacheSizeBytes =
-            prefs.advancedPreferences.imageDiskCacheSizeBytes.let {
-                if (it < AppPreference.ImageDiskCacheSize.min * AppPreference.MEGA_BIT) {
-                    AppPreference.ImageDiskCacheSize.defaultValue * AppPreference.MEGA_BIT
-                } else {
-                    it
-                }
-            },
+        diskCacheSizeBytes = resolveDiskCacheSizeBytes(prefs.advancedPreferences.imageDiskCacheSizeBytes),
         okHttpClient = okHttpClient,
         debugLogging = debugLogging,
         enableCache = enableCache,
     )
 
-    @OptIn(ExperimentalTime::class, ExperimentalCoilApi::class)
     fun install(
         diskCacheSizeBytes: Long,
         okHttpClient: OkHttpClient,
         debugLogging: Boolean,
         enableCache: Boolean = true,
+    ) = installInternal(
+        diskCacheSizeBytes = diskCacheSizeBytes,
+        okHttpClientProvider = { okHttpClient },
+        debugLogging = debugLogging,
+        enableCache = enableCache,
+    )
+
+    @OptIn(ExperimentalTime::class, ExperimentalCoilApi::class)
+    private fun installInternal(
+        diskCacheSizeBytes: Long,
+        okHttpClientProvider: () -> OkHttpClient,
+        debugLogging: Boolean,
+        enableCache: Boolean,
     ) {
-        // Speed plan step 10 (2026-11): pictures get a request queue of their own. They shared one with page data,
-        // the player and theme songs, five requests per server at a time, so a screen of posters could hold up the
-        // page's own data and the other way round. The shared limit is not raised: page data keeps its five, and
-        // pictures get five of their own, over the same connections
-        val images = okHttpClient.newBuilder().dispatcher(Dispatcher())
-        val client =
-            if (debugLogging) {
-                images
-                    .addInterceptor {
-                        val start = System.currentTimeMillis()
-                        val req = it.request()
-                        val res = it.proceed(req)
-                        val time = System.currentTimeMillis() - start
-                        Timber.v("${time}ms - ${req.url}")
-                        res
-                    }.build()
-            } else {
-                images.build()
+        if (installed) return
+        installed = true
+        // Speed plan step 10 (2026-11): pictures get a request queue of their own over the shared connection pool.
+        // Raised to 12 concurrent requests per host over HTTP/2 so poster rows decode in parallel without stalling.
+        val imageClient =
+            lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+                val dispatcher = Dispatcher().apply { maxRequestsPerHost = MAX_IMAGE_REQUESTS_PER_HOST }
+                val images = okHttpClientProvider().newBuilder().dispatcher(dispatcher)
+                if (debugLogging) {
+                    images
+                        .addInterceptor {
+                            val start = System.currentTimeMillis()
+                            val req = it.request()
+                            val res = it.proceed(req)
+                            val time = System.currentTimeMillis() - start
+                            Timber.v("${time}ms - ${req.url}")
+                            res
+                        }.build()
+                } else {
+                    images.build()
+                }
             }
         SingletonImageLoader.setSafe { ctx ->
             Timber.i("Image diskCacheSizeBytes=$diskCacheSizeBytes")
+            val activityManager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memoryPercent = if (activityManager?.isLowRamDevice == true) 0.15 else 0.25
             ImageLoader
                 .Builder(ctx)
+                .serviceLoaderEnabled(false)
                 .apply {
                     if (enableCache) {
-                        memoryCache(MemoryCache.Builder().maxSizePercent(ctx).build())
+                        memoryCache(MemoryCache.Builder().maxSizePercent(ctx, memoryPercent).build())
                         diskCache(
                             DiskCache
                                 .Builder()
@@ -107,11 +181,17 @@ object CoilConfig {
                     add(
                         OkHttpNetworkFetcherFactory(
                             cacheStrategy = { WholphinCacheStrategy(CacheControlCacheStrategy()) },
-                            callFactory = { client },
+                            callFactory = { imageClient.value },
                             // Disable connectivity checker which may be unreliable for VPNs and/or some versions of Android
                             connectivityChecker = { ConnectivityChecker { true } },
                         ),
                     )
+                    add(SvgDecoder.Factory())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        add(AnimatedImageDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
                 }.build()
         }
     }

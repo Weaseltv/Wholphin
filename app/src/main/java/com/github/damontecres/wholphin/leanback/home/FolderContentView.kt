@@ -32,15 +32,16 @@ import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.forCollectionCard
 import com.github.damontecres.wholphin.leanback.theme.forWatchlistItem
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
+import com.github.damontecres.wholphin.leanback.widget.card.BaseCardView
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridConfig
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridView
 import com.github.damontecres.wholphin.leanback.widget.card.CardImageScale
 import com.github.damontecres.wholphin.leanback.widget.card.CardImages
+import com.github.damontecres.wholphin.leanback.widget.card.CardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.FavoriteView
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.GridScrollMode
-import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
 import com.github.damontecres.wholphin.leanback.widget.control.AppListItem
@@ -49,7 +50,6 @@ import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.ListLeading
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
 import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
-import com.github.damontecres.wholphin.leanback.widget.text.DetailPageLayout
 import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLayout
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.OverviewTextView
@@ -74,6 +74,8 @@ import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.extensions.ticks
+import java.util.UUID
+import kotlin.math.max
 
 /**
  * `CollectionFolderViewContent` for this area's folder pages (Watchlist, Favorites tabs): the sort / filter / view
@@ -99,7 +101,18 @@ class FolderContentView(
         set(value) {
             if (field != value) {
                 field = value
+                gridPresenter.watchlistLibraries = value
                 grid?.refresh()
+            }
+        }
+
+    /** Deferred item -> libraryId mappings resolved asynchronously for Watchlist cards */
+    var resolvedLibraryIds: Map<UUID, UUID> = emptyMap()
+        set(value) {
+            if (field != value) {
+                field = value
+                gridPresenter.resolvedLibraryIds = value
+                if (value.isNotEmpty()) grid?.refresh()
             }
         }
 
@@ -119,6 +132,7 @@ class FolderContentView(
     var pageStyle: PageStyle = PageStyle()
         set(value) {
             field = value
+            gridPresenter.pageStyle = value
             grid?.refresh()
         }
 
@@ -165,7 +179,7 @@ class FolderContentView(
     private var state: CollectionFolderState? = null
     private var contentKind = 0
     private var grid: CardGridView? = null
-    private var gridPage: DetailPageLayout? = null
+    private var gridPage: GridContainer? = null
     private var detailsHeader: HomeHeaderView? = null
     private var detailsBox: FittedDetailHeaderLayout? = null
     private var list: FolderListView? = null
@@ -181,6 +195,86 @@ class FolderContentView(
     private val collectionAppearance =
         ApprovedHomeLayout.apply(HomeRowViewOptions(cardAppearance = ApprovedCollectionCardAppearanceView)).cardAppearance
     private val streamingAppearance = StreamingCollections.row.viewOptions.cardAppearance
+    private val gridPresenter = FolderGridPresenter()
+
+    private inner class FolderGridPresenter : CardPresenter<BaseItem>() {
+        var viewOptions: ViewOptions = ViewOptions()
+        var pageStyle: PageStyle = PageStyle()
+        var watchlistLibraries: List<Library>? = null
+        var resolvedLibraryIds: Map<UUID, UUID> = emptyMap()
+
+        override fun create(
+            parent: ViewGroup,
+            viewType: Int,
+        ): BaseCardView = GridCardView(parent.context)
+
+        override fun bind(
+            card: BaseCardView,
+            item: BaseItem?,
+            position: Int,
+            cellWidthPx: Int,
+        ) {
+            val options = viewOptions
+            val libraries = watchlistLibraries
+            val styledItem =
+                if (item != null && item.libraryId == null && libraries != null) {
+                    resolvedLibraryIds[item.id]?.let { libId -> item.copy(libraryId = libId) } ?: item
+                } else {
+                    item
+                }
+            val base = if (libraries != null) pageStyle.forWatchlistItem(styledItem, libraries) else pageStyle
+            val style = base.forCollectionCard(styledItem, collectionAppearance, streamingAppearance)
+            (card as GridCardView).bind(
+                item,
+                style,
+                cellWidthPx,
+                imageAspectRatio = options.aspectRatio.ratio,
+                imageScale = CardImageScale.from(options.contentScale),
+                imageType = options.imageType.imageType,
+                showTitle = options.showTitles,
+            )
+        }
+    }
+
+    /** Plain container for the grid + optional details header, measuring [detailsBox] directly with no fade wrapper. */
+    private inner class GridContainer(
+        context: android.content.Context,
+    ) : LinearLayout(context) {
+        var viewOptions: ViewOptions = ViewOptions()
+
+        init {
+            orientation = VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        override fun onMeasure(
+            widthMeasureSpec: Int,
+            heightMeasureSpec: Int,
+        ) {
+            val box = detailsBox
+            if (box != null) {
+                val width = MeasureSpec.getSize(widthMeasureSpec)
+                val height = MeasureSpec.getSize(heightMeasureSpec)
+                if (width > 0 && height > 0) {
+                    val options = viewOptions
+                    val rowHeight =
+                        CardGridView.rowHeightPx(
+                            context,
+                            gridWidthPx = width,
+                            columns = options.columns,
+                            spacingDp = options.spacing.toFloat(),
+                            imageAspectRatio = options.aspectRatio.ratio,
+                            showTitle = options.showTitles,
+                            topPaddingDp = if (neon) 24f else 16f,
+                        )
+                    val budget = max(height - rowHeight, context.dp(1))
+                    if (box.maxHeightPx != budget) box.maxHeightPx = budget
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
 
     init {
         clipChildren = false
@@ -229,7 +323,7 @@ class FolderContentView(
             }
 
             DataLoadingState.Loading, DataLoadingState.Pending -> {
-                showContent(KIND_LOADING) { LoadingPageView(context) }
+                showContent(KIND_LOADING) { LoadingPageView(context, focusEnabled = false) }
             }
 
             is DataLoadingState.Success -> {
@@ -333,41 +427,26 @@ class FolderContentView(
         val options = state.viewOptions
         if (contentKind != KIND_GRID) {
             showContent(KIND_GRID) {
-                val page = DetailPageLayout(context)
-                val pageColumn =
-                    LinearLayout(context).apply {
-                        orientation = LinearLayout.VERTICAL
-                        clipChildren = false
-                        clipToPadding = false
-                    }
+                val container = GridContainer(context)
                 val g = CardGridView(context)
                 grid = g
-                gridPage = page
-                pageColumn.addView(g, LinearLayout.LayoutParams(MATCH, 0, 1f))
-                page.addView(pageColumn, LayoutParams(MATCH, MATCH))
-                page
+                gridPage = container
+                container.addView(g, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                container
             }
         }
         val g = grid ?: return
+        val optionsChanged = gridPresenter.viewOptions != options
+        gridPresenter.viewOptions = options
+        gridPresenter.pageStyle = pageStyle
+        gridPresenter.watchlistLibraries = watchlistLibraries
+        gridPresenter.resolvedLibraryIds = resolvedLibraryIds
+        gridPage?.viewOptions = options
         updateDetailsHeader(options)
         val topPadding = if (neon) 24f else 16f
-        val libraries = watchlistLibraries
         g.setCards(
             items = items,
-            presenter =
-                cardPresenter<BaseItem, GridCardView>(::GridCardView) { card, item, _, width ->
-                    val base = if (libraries != null) pageStyle.forWatchlistItem(item, libraries) else pageStyle
-                    val style = base.forCollectionCard(item, collectionAppearance, streamingAppearance)
-                    card.bind(
-                        item,
-                        style,
-                        width,
-                        imageAspectRatio = options.aspectRatio.ratio,
-                        imageScale = CardImageScale.from(options.contentScale),
-                        imageType = options.imageType.imageType,
-                        showTitle = options.showTitles,
-                    )
-                },
+            presenter = gridPresenter,
             callbacks =
                 CardGridCallbacks(
                     onClick = { index, item ->
@@ -393,6 +472,7 @@ class FolderContentView(
                 ),
             pageStyle = pageStyle,
         )
+        if (optionsChanged) g.refresh()
         if (shownItems !== items) {
             shownItems = items
             (items as? RequestPager<*>)?.let { pager ->
@@ -405,11 +485,10 @@ class FolderContentView(
 
     /** "Show details": the focused item's compact header above the grid, fitted above its first row */
     private fun updateDetailsHeader(options: ViewOptions) {
-        val page = gridPage ?: return
-        val pageColumn = page.getChildAt(0) as LinearLayout
+        val container = gridPage ?: return
         val show = options.showDetails
         if (!show) {
-            detailsBox?.let { pageColumn.removeView(it) }
+            detailsBox?.let { container.removeView(it) }
             detailsBox = null
             detailsHeader = null
             return
@@ -427,19 +506,9 @@ class FolderContentView(
                 pageStyle = this@FolderContentView.pageStyle
                 displayToggles = enabledDisplayToggles(prefs)
             }
-        val rowHeight =
-            CardGridView.rowHeightPx(
-                context,
-                gridWidthPx = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
-                columns = options.columns,
-                spacingDp = options.spacing.toFloat(),
-                imageAspectRatio = options.aspectRatio.ratio,
-                showTitle = options.showTitles,
-                topPaddingDp = if (neon) 24f else 16f,
-            )
-        val box = FittedDetailHeaderLayout(context, reservedHeightDp = 0f, firstRowHeightDp = rowHeight / resources.displayMetrics.density)
+        val box = FittedDetailHeaderLayout(context, reservedHeightDp = 0f)
         box.addView(headerView, LayoutParams(MATCH, WRAP))
-        pageColumn.addView(box, 0, LinearLayout.LayoutParams(MATCH, WRAP))
+        container.addView(box, 0, LinearLayout.LayoutParams(MATCH, WRAP))
         detailsBox = box
         detailsHeader = headerView
     }

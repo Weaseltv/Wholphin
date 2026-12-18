@@ -5,6 +5,9 @@ import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
 import com.github.damontecres.wholphin.ui.util.StringStringProvider
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -187,36 +190,177 @@ object StreamingCollections {
      *
      * @param namesOnly for a caller that reads only each service's id and name: also leave out the description and tags
      */
+    internal data class Inventory(
+        val visible: List<BaseItemDto>,
+        val knownIds: Set<UUID>,
+        val nonEmptyIds: Set<UUID>,
+    )
+
+    internal data class FastResult(
+        val visible: List<BaseItemDto>,
+        val probedNonEmpty: Set<UUID>,
+        val probedEmpty: Set<UUID>,
+    )
+
     suspend fun fetch(
         api: ApiClient,
         userId: UUID,
         namesOnly: Boolean = false,
-    ): List<BaseItemDto> {
+    ): List<BaseItemDto> = fetchWithInventory(api, userId, namesOnly).visible
+
+    internal suspend fun fetchWithInventory(
+        api: ApiClient,
+        userId: UUID,
+        namesOnly: Boolean = false,
+    ): Inventory {
         val request =
             row.getItems.copy(
                 userId = userId,
                 enableUserData = false,
+                enableTotalRecordCount = false,
+                imageTypeLimit = 1,
                 fields = if (namesOnly) listOf(ItemFields.CHILD_COUNT) else row.getItems.fields,
             )
         val collections = GetItemsRequestHandler.execute(api, request).content.items
         val visible =
             collections.filter { collection ->
                 // ChildCount may be absent on some servers. Probe with the same member scope.
-                collection.childCount?.let { it > 0 } ?: (
-                    GetItemsRequestHandler
-                        .execute(
-                            api,
-                            GetItemsRequest(
-                                userId = userId,
-                                parentId = collection.id,
-                                includeItemTypes = types,
-                                limit = 1,
-                                enableTotalRecordCount = false,
-                            ),
-                        ).content.items
-                        .isNotEmpty()
-                )
+                collection.childCount?.let { it > 0 } ?: probeNonEmpty(api, userId, collection.id)
             }
-        return visible
+        return Inventory(
+            visible = visible,
+            knownIds = collections.mapTo(HashSet(collections.size)) { it.id },
+            nonEmptyIds = visible.mapTo(HashSet(visible.size)) { it.id },
+        )
     }
+
+    /**
+     * Ultra-fast live adult Home fetch using known non-empty streaming service IDs (~220 ms)
+     * instead of a full-library `tags=["WeaselPlex Streaming"]` SQLite join (~1,777 ms).
+     * Still live-verified by Jellyfin for this member; any newly added/removed service is
+     * reconciled silently by [StreamingServicesCache.refreshChildCountsInBackground] right after Home settles.
+     */
+    internal suspend fun fetchByIds(
+        api: ApiClient,
+        userId: UUID,
+        ids: List<UUID>,
+    ): List<BaseItemDto> {
+        if (ids.isEmpty()) return emptyList()
+        val request =
+            GetItemsRequest(
+                userId = userId,
+                ids = ids,
+                fields = listOf(ItemFields.OVERVIEW, ItemFields.TAGS),
+                sortBy = listOf(ItemSortBy.SORT_NAME),
+                sortOrder = listOf(SortOrder.ASCENDING),
+                enableUserData = false,
+                enableTotalRecordCount = false,
+                imageTypeLimit = 1,
+            )
+        val returned = GetItemsRequestHandler.execute(api, request).content.items
+        return returned.filter { isStreamingCollection(it) }
+    }
+
+    /**
+     * Parallel chunked `CHILD_COUNT` lookup for known streaming service IDs (~350 ms across 4 chunks
+     * vs ~1.3–2.6 s for a monolithic `tags=` query).
+     */
+    internal suspend fun fetchChildCountsByIds(
+        api: ApiClient,
+        userId: UUID,
+        ids: List<UUID>,
+        namesOnly: Boolean,
+    ): List<BaseItemDto> {
+        if (ids.isEmpty()) return emptyList()
+        val fields = if (namesOnly) listOf(ItemFields.CHILD_COUNT) else row.getItems.fields
+        val chunks =
+            coroutineScope {
+                ids
+                    .chunked(6)
+                    .map { chunk ->
+                        async {
+                            GetItemsRequestHandler
+                                .execute(
+                                    api,
+                                    GetItemsRequest(
+                                        userId = userId,
+                                        ids = chunk,
+                                        fields = fields,
+                                        enableImages = !namesOnly,
+                                        enableImageTypes = null,
+                                        imageTypeLimit = if (namesOnly) null else 1,
+                                        enableUserData = false,
+                                        enableTotalRecordCount = false,
+                                    ),
+                                ).content.items
+                        }
+                    }.awaitAll()
+            }
+        val byId = chunks.flatten().associateBy { it.id }
+        return ids.mapNotNull { id -> byId[id]?.takeIf { it.childCount?.let { c -> c > 0 } ?: true } }
+    }
+
+    /**
+     * Fast live fetch for verified adult Home loads when a fresh non-empty IDs cache exists.
+     * Omits [ItemFields.CHILD_COUNT] (which takes ~2s on Jellyfin for 23 large BoxSets) and
+     * probes inline only for brand-new or rebuilt collection IDs not yet in [knownIds].
+     */
+    internal suspend fun fetchFast(
+        api: ApiClient,
+        userId: UUID,
+        knownIds: Set<UUID>,
+        nonEmptyIds: Set<UUID>,
+    ): FastResult {
+        val request =
+            GetItemsRequest(
+                userId = userId,
+                includeItemTypes = listOf(BaseItemKind.BOX_SET),
+                recursive = true,
+                tags = listOf(TAG),
+                fields = listOf(ItemFields.OVERVIEW, ItemFields.TAGS),
+                sortBy = listOf(ItemSortBy.SORT_NAME),
+                sortOrder = listOf(SortOrder.ASCENDING),
+                enableUserData = false,
+                enableTotalRecordCount = false,
+                imageTypeLimit = 1,
+            )
+        val collections = GetItemsRequestHandler.execute(api, request).content.items
+        val unknown = collections.filter { it.id !in knownIds }
+        val probedNonEmpty = HashSet<UUID>()
+        val probedEmpty = HashSet<UUID>()
+        if (unknown.isNotEmpty()) {
+            val probed =
+                coroutineScope {
+                    unknown
+                        .map { collection ->
+                            async { collection.id to probeNonEmpty(api, userId, collection.id) }
+                        }.awaitAll()
+                }
+            for ((id, hasItems) in probed) {
+                if (hasItems) probedNonEmpty.add(id) else probedEmpty.add(id)
+            }
+        }
+        val visible = collections.filter { it.id in nonEmptyIds || it.id in probedNonEmpty }
+        return FastResult(visible, probedNonEmpty, probedEmpty)
+    }
+
+    private suspend fun probeNonEmpty(
+        api: ApiClient,
+        userId: UUID,
+        collectionId: UUID,
+    ): Boolean =
+        GetItemsRequestHandler
+            .execute(
+                api,
+                GetItemsRequest(
+                    userId = userId,
+                    parentId = collectionId,
+                    includeItemTypes = types,
+                    limit = 1,
+                    enableImages = false,
+                    enableUserData = false,
+                    enableTotalRecordCount = false,
+                ),
+            ).content.items
+            .isNotEmpty()
 }

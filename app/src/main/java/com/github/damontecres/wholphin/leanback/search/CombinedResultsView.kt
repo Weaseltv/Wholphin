@@ -43,10 +43,12 @@ internal class CombinedResultsView<T : CardGridItem>(
             clipChildren = false
         }
     private val title = RowTitleView(context)
-    var grid = CardGridView(context)
-        private set
+    val grid = CardGridView(context)
     private var lastWasGrid = false
     private var bound: List<T?>? = null
+    private var lastTitleText: String? = null
+    private var lastTitleAccent: Int = 0
+    private var lastTitleNeon: Boolean? = null
 
     init {
         val pad = context.dp(16)
@@ -107,23 +109,29 @@ internal class CombinedResultsView<T : CardGridItem>(
             if (preserveSelection && bound === items) return
             val keep =
                 if (preserveSelection && grid.hasFocus()) searchSelection(bound.orEmpty(), items, grid.grid.selectedPosition) else null
-            if (!lastWasGrid) {
-                // The old grid was a new composition after "Searching…": start a fresh one at the first card
-                gridColumn.removeView(grid)
-                grid = CardGridView(context)
-                gridColumn.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            }
+            val fresh = !lastWasGrid
             lastWasGrid = true
             placeholderBox.visibility = View.GONE
             gridColumn.visibility = View.VISIBLE
-            title.bind(
-                resultsTitle,
-                pageStyle().sectionAccent,
-                insetStartPx = context.gutterStartPx(),
-                insetEndPx = context.gutterEndPx(),
-                titleStartPaddingDp = if (AppTheme.isNeon) 0f else 8f,
-            )
+            val accent = pageStyle().sectionAccent
+            val neon = AppTheme.isNeon
+            if (lastTitleText != resultsTitle || lastTitleAccent != accent || lastTitleNeon != neon) {
+                lastTitleText = resultsTitle
+                lastTitleAccent = accent
+                lastTitleNeon = neon
+                title.bind(
+                    resultsTitle,
+                    accent,
+                    insetStartPx = context.gutterStartPx(),
+                    insetEndPx = context.gutterEndPx(),
+                    titleStartPaddingDp = if (neon) 0f else 8f,
+                )
+            }
             grid.setCards(items, presenter, callbacks, CardGridConfig(), pageStyle())
+            if (fresh) {
+                grid.grid.selectedPosition = 0
+                grid.grid.scrollToPosition(0)
+            }
             if (preserveSelection) {
                 bound = items
                 // The grid can update a same-size list in place. A ranking change may still move the title.

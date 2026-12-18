@@ -43,7 +43,10 @@ internal object Christmas {
                 refresh()
             }
 
-            override fun onReceive(context: Context, intent: Intent) = refresh()
+            override fun onReceive(
+                context: Context,
+                intent: Intent,
+            ) = refresh()
 
             override fun onStop(owner: LifecycleOwner) {
                 if (SUPPORTED) context.unregisterReceiver(this)
@@ -51,7 +54,10 @@ internal object Christmas {
         }
 
     /** Recycled rows and pages retained on the back stack pick up any change on reattachment. */
-    fun observe(view: View, update: (Boolean) -> Unit) {
+    fun observe(
+        view: View,
+        update: (Boolean) -> Unit,
+    ) {
         if (!SUPPORTED) return
         view.addOnAttachStateChangeListener(
             object : View.OnAttachStateChangeListener {
@@ -71,8 +77,10 @@ internal object Christmas {
         }
     }
 
-    fun drawable(context: Context, art: String): Drawable? =
-        WeaselNavIcons.fixed(context, "weaselplex_christmas_$art")?.let { ContextCompat.getDrawable(context, it) }
+    fun drawable(
+        context: Context,
+        art: String,
+    ): Drawable? = WeaselNavIcons.fixed(context, "weaselplex_christmas_$art")?.let { ContextCompat.getDrawable(context, it) }
 }
 
 /** Paint only in the unused end of a heading. Fitting, ellipsizing and item counts keep their original space. */

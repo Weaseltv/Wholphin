@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
 import androidx.fragment.app.viewModels
+import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.studioNames
@@ -28,6 +29,9 @@ import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailActionHeight
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.NavTiming
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
 import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
@@ -43,11 +47,13 @@ import com.github.damontecres.wholphin.ui.seriesProductionYears
 import com.github.damontecres.wholphin.util.DataLoadingState
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
-import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.serializer.toUUID
 
 /** `SeasonsRowReserve`: the space kept below the buttons for the Seasons row (title, posters and captions) */
 internal val SEASONS_ROW_RESERVE_DP: Float get() = CardDimens.HEIGHT_2X3_DP + 116f
+
+/** Fixed adult Series action bar (40dp button + 16dp bottom padding = 56dp) + 32dp viewport gutter -> synchronous alpha=1f lock. */
+private const val SERIES_ACTION_BAR_RESERVE_DP = 88f
 
 private const val SEASONS_ROW = 1
 private const val PEOPLE_ROW = 2
@@ -74,7 +80,9 @@ class SeriesDetailsFragment : DetailPageFragment() {
     )
 
     private var page: SeriesPage? = null
+    private val fast = PerfFeatures.navigation
     private var resumedPage = false
+    private var trip: NavTiming.Trip? = null
 
     private val itemId get() = requireDestination<Destination.MediaItem>().itemId
 
@@ -98,12 +106,21 @@ class SeriesDetailsFragment : DetailPageFragment() {
         )
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Creating the view model here starts server reads (or synchronous adult preview) before view creation
+        viewModel.kidPage
+    }
+
+    override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
+
     override fun onViewCreated(
         view: View,
         savedInstanceState: Bundle?,
     ) {
         super.onViewCreated(view, savedInstanceState)
         page = null
+        trip = NavTiming.current()
         viewModel.state.renderWhileVisible { render(it) }
     }
 
@@ -114,7 +131,8 @@ class SeriesDetailsFragment : DetailPageFragment() {
 
     override fun onPageActive() {
         viewModel.refresh()
-        if (viewModel.state.value.series is DataLoadingState.Success) {
+        val s = viewModel.state.value
+        if (s.verified && s.series is DataLoadingState.Success) {
             resumedPage = true
             viewModel.onResumePage()
         }
@@ -122,6 +140,8 @@ class SeriesDetailsFragment : DetailPageFragment() {
 
     override fun onPageInactive() {
         resumedPage = false
+        viewModel.onLeavePage()
+        viewModel.cancelPendingActions()
         viewModel.release()
     }
 
@@ -130,25 +150,29 @@ class SeriesDetailsFragment : DetailPageFragment() {
     }
 
     override fun onScreenFocus(restoring: Boolean) {
+        if (!viewModel.currentSession) return
         if (!restoring) page?.firstFocus()?.let { if (it.isAttachedToWindow && it.requestFocus()) return }
         super.onScreenFocus(restoring)
     }
 
     private fun confirmWatched() {
-        val series = viewModel.state.value.series as? DataLoadingState.Success ?: return
-        val played =
-            series.data.data.userData
-                ?.played ?: false
-        ConfirmDialog.show(
-            context = requireContext(),
-            title = series.data.name ?: "",
-            body = getString(if (played) R.string.mark_entire_series_as_unplayed else R.string.mark_entire_series_as_played),
-            onConfirm = { viewModel.setWatchedSeries(!played) },
-            opener = view?.findFocus(),
-        )
+        viewModel.whenVerified { series ->
+            val played = series.data.userData?.played ?: false
+            ConfirmDialog.show(
+                context = requireContext(),
+                title = series.name ?: "",
+                body = getString(if (played) R.string.mark_entire_series_as_unplayed else R.string.mark_entire_series_as_played),
+                onConfirm = { viewModel.setWatchedSeries(!played) },
+                opener = view?.findFocus(),
+            )
+        }
     }
 
     private fun render(state: SeriesState) {
+        if (!viewModel.currentSession) {
+            showLoading()
+            return
+        }
         when (val st = state.series) {
             is DataLoadingState.Error -> {
                 showError(st)
@@ -168,13 +192,32 @@ class SeriesDetailsFragment : DetailPageFragment() {
                                 page = it
                             }.content.viewport
                     }
-                page?.bind(st.data, state, preferences)
-                if (first) {
+                val p = page ?: return
+                p.bind(st.data, state, preferences)
+                if (state.verified) {
+                    NavTiming.mark("details verified", trip, once = true)
                     if (isPageActive && !resumedPage) {
                         resumedPage = true
                         viewModel.onResumePage()
                     }
-                    created?.let { c -> c.content.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
+                }
+                if (first) {
+                    val token = PerfTrace.token()
+                    PerfTrace.stage("series_bound", token)
+                    created?.let { c ->
+                        c.content.afterLayout {
+                            if (page !== c || !viewModel.currentSession) return@afterLayout
+                            if (isTopScreen) {
+                                PerfTrace.stage("series_layout", token)
+                                c.firstFocus()?.let { target ->
+                                    if (requestInitialFocus(target)) {
+                                        PerfTrace.stage("series_focused", token)
+                                        NavTiming.mark("first focused card", trip, once = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -187,31 +230,69 @@ class SeriesDetailsFragment : DetailPageFragment() {
     ) {
         val content = DetailPageContent(context, spacingDp = 16f, bottomPaddingDp = 80f)
         private var series: BaseItem? = null
+        private var lastState: SeriesState? = null
+        private var lastStyle: PageStyle? = null
+        private var lastPreferences: UserPreferences? = null
+        private val boundRows = mutableMapOf<String, Any>()
+        private var measuredFocus = false
 
         val header = SeriesHeaderView(context, kid).also { if (!kid) showMonitoredTitle(it) }
         private val fitted =
-            FittedDetailHeaderLayout(context, firstRowHeightDp = if (kid) KID_ROW_PEEK_DP else SEASONS_ROW_RESERVE_DP).apply {
+            FittedDetailHeaderLayout(
+                context,
+                reservedHeightDp = if (kid) null else SERIES_ACTION_BAR_RESERVE_DP,
+                firstRowHeightDp = if (kid) KID_ROW_PEEK_DP else SEASONS_ROW_RESERVE_DP,
+            ).apply {
                 addView(header)
                 onCompactChanged = { header.compact = it }
             }
 
-        // Over the series artwork: white outlines and a dark backing for readability
+        // Over the series artwork: white outlines and a dark backing for readability (adult-only)
         private val buttons: ActionButtonRow? = if (kid) null else ActionButtonRow(context, 16f, BUTTON_GLOW_ROOM_DP)
-        private val favoriteButton =
-            DetailButtons.fa(context, R.string.add_favorite, R.string.fa_heart) {
-                series?.let { viewModel.setFavorite(it.id, !(it.data.userData?.isFavorite ?: false), null) }
+        private val favoriteButton: ExpandableButton? =
+            if (kid) {
+                null
+            } else {
+                DetailButtons.fa(context, R.string.add_favorite, R.string.fa_heart) {
+                    series?.let { viewModel.setFavorite(it.id, !(it.data.userData?.isFavorite ?: false), null) }
+                }
             }
-        private val trailerHolder =
-            DetailButtons.trailers(context) { TrailerService.onClick(requireContext(), it, viewModel::navigateTo) }
-        private val watchedButton = DetailButtons.fa(context, R.string.mark_watched, R.string.fa_eye_slash) { confirmWatched() }
-        private val randomButton =
-            DetailButtons.fa(context, R.string.sort_by_random, R.string.fa_dice, collapsed = true) { viewModel.onClickRandomEpisode() }
-        private val shuffleButton =
-            DetailButtons.fa(context, R.string.shuffle, R.string.fa_shuffle, collapsed = true) {
-                series?.let { viewModel.navigateTo(Destination.PlaybackList(itemId = it.id, shuffle = true)) }
+        private val trailerHolder: TrailerButtonHolder? =
+            if (kid) {
+                null
+            } else {
+                DetailButtons.trailers(context) { TrailerService.onClick(requireContext(), it, viewModel::navigateTo) }
             }
-        private val deleteButton =
-            DetailButtons.delete(context, title = { series?.title ?: "" }) { series?.let { contextActions.onDeleteItem.invoke(it) } }
+        private val watchedButton: ExpandableButton? =
+            if (kid) null else DetailButtons.fa(context, R.string.mark_watched, R.string.fa_eye_slash) { confirmWatched() }
+        private val randomButton: ExpandableButton? =
+            if (kid) {
+                null
+            } else {
+                DetailButtons.fa(context, R.string.sort_by_random, R.string.fa_dice, collapsed = true) { viewModel.onClickRandomEpisode() }
+            }
+        private val shuffleButton: ExpandableButton? =
+            if (kid) {
+                null
+            } else {
+                DetailButtons.fa(context, R.string.shuffle, R.string.fa_shuffle, collapsed = true) {
+                    viewModel.whenVerified { verifiedSeries ->
+                        viewModel.navigateTo(Destination.PlaybackList(itemId = verifiedSeries.id, shuffle = true))
+                    }
+                }
+            }
+        private var deleteButton: ExpandableButton? = null
+
+        private fun ensureDeleteButton(): ExpandableButton? {
+            val row = buttons ?: return null
+            return deleteButton ?: DetailButtons
+                .delete(row.context, title = { series?.title ?: "" }) {
+                    viewModel.whenVerified { contextActions.onDeleteItem.invoke(it) }
+                }.also { button ->
+                    deleteButton = button
+                    row.addButton(button)
+                }
+        }
 
         private val kidButtons: KidTitleButtonsView? =
             if (kid) {
@@ -219,6 +300,7 @@ class SeriesDetailsFragment : DetailPageFragment() {
                     context,
                     accent = accentAtStart,
                     onPlay = { viewModel.navigateTo(Destination.Playback(it.itemId, it.positionMs)) },
+                    onButtonFocused = ::onFirstFocused,
                     onAction = { action ->
                         val s = series ?: return@KidTitleButtonsView
                         when (action) {
@@ -244,14 +326,16 @@ class SeriesDetailsFragment : DetailPageFragment() {
                 addView(fitted, LinearLayout.LayoutParams(MATCH, WRAP))
                 buttons?.let { row ->
                     row.provideButtonsOverArtwork()
-                    listOf(
+                    listOfNotNull(
                         favoriteButton,
-                        trailerHolder.button,
+                        trailerHolder?.button,
                         watchedButton,
                         randomButton,
                         shuffleButton,
-                        deleteButton,
-                    ).forEach(row::addButton)
+                    ).forEach { button ->
+                        row.addButton(button)
+                        button.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) onFirstFocused() }
+                    }
                     row.firstFocus = favoriteButton
                     // `padding(start = startPadding + 16, end = 16)` inside a row bled 16dp to the start, 16dp below
                     row.strip.setPaddingRelative(
@@ -270,17 +354,27 @@ class SeriesDetailsFragment : DetailPageFragment() {
                 kidButtons?.let { addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
             }
 
+        private fun <T> optionalView(create: () -> T): Lazy<T> = if (fast) lazy(LazyThreadSafetyMode.NONE, create) else lazyOf(create())
+
         private val seasonsRow = detailCardRow(context, SEASONS_ROW)
-        private val peopleRow = detailCardRow(context, PEOPLE_ROW)
-        private val extrasRow = detailCardRow(context, EXTRAS_ROW)
-        private val similarRow = detailCardRow(context, SIMILAR_ROW)
-        private val discoverRow = detailCardRow(context)
+        private val peopleRow by optionalView { detailCardRow(context, PEOPLE_ROW) }
+        private val extrasRow by optionalView { detailCardRow(context, EXTRAS_ROW) }
+        private val similarRow by optionalView { detailCardRow(context, SIMILAR_ROW) }
+        private val discoverRow by optionalView { detailCardRow(context) }
         private val seasonBinder = SeasonRowBinder(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat(), namesShow = false)
         private val seasonsAdapter =
             CardGridAdapter(
                 seasonBinder.presenter,
                 CardCallbacks(
-                    onClick = { _, item -> viewModel.navigateTo(item.destination()) },
+                    onClick = { _, item ->
+                        val dest = item.destination()
+                        if (dest is Destination.SeriesOverview && !kid) {
+                            dest.openingSeries = series
+                            dest.openingCard = item
+                            dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                        }
+                        viewModel.navigateTo(dest)
+                    },
                     onLongClick = { _, season ->
                         showMenu(
                             ContextMenu.ForBaseItem(
@@ -298,12 +392,16 @@ class SeriesDetailsFragment : DetailPageFragment() {
                     },
                 ),
             )
-        private val similarBinder = SeasonRowBinder(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
-        private val similarAdapter =
+        private val similarBinder by optionalView { SeasonRowBinder(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat()) }
+        private val similarAdapter by optionalView {
             CardRowAdapter(
                 similarBinder.presenter,
                 CardCallbacks(
-                    onClick = { _, item -> viewModel.navigateTo(item.destination()) },
+                    onClick = { _, item ->
+                        val dest = item.destination()
+                        if (!kid && dest is Destination.MediaItem) dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                        viewModel.navigateTo(dest)
+                    },
                     onLongClick = { _, item ->
                         showMenu(
                             ContextMenu.ForBaseItem(
@@ -321,98 +419,170 @@ class SeriesDetailsFragment : DetailPageFragment() {
                     },
                 ),
             )
-        private val discoverBinder =
-            DiscoverRowBinder(this@SeriesDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
+        }
+        private val discoverBinder: DiscoverRowBinder? by optionalView {
+            if (BuildConfig.FLAVOR == "weaselfin") {
+                null
+            } else {
+                DiscoverRowBinder(this@SeriesDetailsFragment, pageStyle) { _, item -> viewModel.navigateTo(item.destination) }
+            }
+        }
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 
+        private fun onFirstFocused() {
+            if (!measuredFocus && isTopScreen && viewModel.currentSession) {
+                measuredFocus = true
+                PerfTrace.stage("series_focused")
+                NavTiming.mark("first focused card", trip, once = true)
+            }
+        }
+
         private fun showMenu(menu: ContextMenu) = showContextMenu(menu, kid, viewModel.streamChoiceService::chooseSource, null)
+
+        private fun row(
+            key: String,
+            data: Any,
+            create: (Context) -> View,
+            bind: () -> Unit,
+        ) = DetailRowSpec(key, create) {
+            if (!fast || boundRows[key] != data) {
+                bind()
+                boundRows[key] = data
+            }
+        }
 
         fun bind(
             series: BaseItem,
             state: SeriesState,
             preferences: UserPreferences,
         ) {
-            this.series = series
+            val old = lastState
             val accent = pageStyle.accentFor(series)
-            content.viewport.provideNeonAccent(accent)
+            val styleChanged = !fast || lastStyle != pageStyle || this.series?.type != series.type
+            val seriesChanged = styleChanged || this.series !== series
+            val seasonsCountChanged = old == null || old.seasons.size != state.seasons.size
+            this.series = series
+            lastState = state
+            if (styleChanged) {
+                content.viewport.provideNeonAccent(accent)
+                boundRows.clear()
+            }
+            if (seriesChanged || seasonsCountChanged || lastPreferences != preferences) {
+                header.bind(series, state.seasons.size, preferences) { showOverviewDialog(ItemDetailsDialogInfo(series), false) }
+            }
+            lastStyle = pageStyle
+            lastPreferences = preferences
+
             val favorite = series.data.userData?.isFavorite ?: false
             val played = series.data.userData?.played ?: false
-            header.bind(series, state.seasons.size, preferences) { showOverviewDialog(ItemDetailsDialogInfo(series), false) }
-            if (buttons != null) {
-                DetailButtons.updateFa(
-                    favoriteButton,
-                    getString(if (favorite) R.string.remove_favorite else R.string.add_favorite),
-                    R.string.fa_heart,
-                    if (favorite) FAVORITE_RED else null,
-                )
-                trailerHolder.bind(state.trailers)
-                DetailButtons.updateFa(
-                    watchedButton,
-                    getString(if (played) R.string.mark_unwatched else R.string.mark_watched),
-                    if (played) R.string.fa_eye else R.string.fa_eye_slash,
-                )
-                if (!state.canDeleteSeries && deleteButton.hasFocus()) favoriteButton.requestFocus()
-                deleteButton.visibility = if (state.canDeleteSeries) View.VISIBLE else View.GONE
-            }
-            kidButtons?.bind(state.kidPlay, KidTitlePage.seriesActions, favorite)
-
-            val rows = mutableListOf(DetailRowSpec("header", { headerBlock }))
-            rows +=
-                DetailRowSpec("seasons", { seasonsRow }) {
-                    seasonBinder.update(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
-                    bindSeasons(state.seasons, accent)
+            if (seriesChanged || old == null || old.trailers != state.trailers ||
+                old.canDeleteSeries != state.canDeleteSeries || old.kidPlay != state.kidPlay
+            ) {
+                if (buttons != null) {
+                    favoriteButton?.let {
+                        DetailButtons.updateFa(
+                            it,
+                            getString(if (favorite) R.string.remove_favorite else R.string.add_favorite),
+                            R.string.fa_heart,
+                            if (favorite) FAVORITE_RED else null,
+                        )
+                    }
+                    trailerHolder?.bind(state.trailers)
+                    watchedButton?.let {
+                        DetailButtons.updateFa(
+                            it,
+                            getString(if (played) R.string.mark_unwatched else R.string.mark_watched),
+                            if (played) R.string.fa_eye else R.string.fa_eye_slash,
+                        )
+                    }
+                    if (state.canDeleteSeries) {
+                        ensureDeleteButton()?.visibility = View.VISIBLE
+                    } else {
+                        deleteButton?.let { button ->
+                            if (button.hasFocus()) favoriteButton?.requestFocus()
+                            button.visibility = View.GONE
+                        }
+                    }
                 }
-            watchPager("seasons", state.seasons) { bindSeasons(viewModel.state.value.seasons, pageStyle.accentFor(series)) }
-            // Kids get only Seasons and More like this (owner 2026-10-23)
-            if (state.people.isNotEmpty() && !kid) {
-                rows +=
-                    DetailRowSpec("people", { peopleRow }) {
-                        peopleRow.showPeople(
-                            state.people,
-                            pageStyle,
-                            onClick = { viewModel.navigateTo(Destination.MediaItem(it.id, BaseItemKind.PERSON)) },
-                            onLongClick = { _, person ->
-                                showMenu(
-                                    ContextMenu.ForPerson(
-                                        fromLongClick = true,
-                                        person = person,
-                                        actions = PersonContextActions(contextActions.navigateTo, contextActions.onClickFavorite),
-                                    ),
-                                )
-                            },
-                            titleAccent = accent,
-                            style = detailPersonRowStyle(requireContext()),
-                            accent = accent,
-                        )
+                kidButtons?.bind(state.kidPlay, KidTitlePage.seriesActions, favorite)
+            }
+
+            watchPager("seasons", state.seasons) {
+                boundRows.remove("seasons")
+                bindSeasons(viewModel.state.value.seasons, pageStyle.accentFor(series))
+            }
+
+            if (styleChanged || old == null || old.seasons !== state.seasons || old.people !== state.people ||
+                old.extras !== state.extras || old.similar !== state.similar || old.discovered !== state.discovered
+            ) {
+                val rows = mutableListOf(DetailRowSpec("header", { headerBlock }))
+                if (state.seasons.isNotEmpty() || state.verified) {
+                    rows +=
+                        row("seasons", state.seasons to state.seasons.size, { seasonsRow }) {
+                            seasonBinder.update(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
+                            bindSeasons(state.seasons, accent)
+                        }
+                }
+                // Kids get only Seasons and More like this (owner 2026-10-23)
+                if (state.people.isNotEmpty() && !kid) {
+                    rows +=
+                        row("people", state.people, { peopleRow }) {
+                            peopleRow.showPeople(
+                                state.people,
+                                pageStyle,
+                                onClick = { person ->
+                                    val dest = Destination.MediaItem(person)
+                                    if (!kid) dest.stampOpening(viewModel.sessionEpoch, viewModel.ownerId)
+                                    viewModel.navigateTo(dest)
+                                },
+                                onLongClick = { _, person ->
+                                    showMenu(
+                                        ContextMenu.ForPerson(
+                                            fromLongClick = true,
+                                            person = person,
+                                            actions = PersonContextActions(contextActions.navigateTo, contextActions.onClickFavorite),
+                                        ),
+                                    )
+                                },
+                                titleAccent = accent,
+                                style = detailPersonRowStyle(requireContext()),
+                                accent = accent,
+                            )
+                        }
+                }
+                if (state.extras.isNotEmpty() && !kid) {
+                    rows +=
+                        row("extras", state.extras, { extrasRow }) {
+                            extrasRow.showExtras(
+                                state.extras,
+                                pageStyle,
+                                onClickItem = { _, extra -> viewModel.navigateTo(extra.destination) },
+                                onLongClickItem = { _, _ -> },
+                                titleAccent = accent,
+                                style = detailItemRowStyle(requireContext()),
+                                accent = accent,
+                            )
+                        }
+                }
+                if (state.similar.isNotEmpty()) {
+                    rows +=
+                        row("similar", state.similar, { similarRow }) {
+                            similarBinder.update(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
+                            similarRow.setup(getString(R.string.more_like_this), accent, pageStyle, detailItemRowStyle(requireContext()))
+                            similarRow.setCards(similarAdapter, state.similar)
+                        }
+                }
+                if (state.discovered.isNotEmpty() && !kid) {
+                    discoverBinder?.let { binder ->
+                        rows +=
+                            row("discover", state.discovered, { discoverRow }) {
+                                binder.bind(discoverRow, pageStyle, accent, state.discovered)
+                            }
                     }
+                }
+                content.list.listAdapter.submit(rows)
             }
-            if (state.extras.isNotEmpty() && !kid) {
-                rows +=
-                    DetailRowSpec("extras", { extrasRow }) {
-                        extrasRow.showExtras(
-                            state.extras,
-                            pageStyle,
-                            onClickItem = { _, extra -> viewModel.navigateTo(extra.destination) },
-                            onLongClickItem = { _, _ -> },
-                            titleAccent = accent,
-                            style = detailItemRowStyle(requireContext()),
-                            accent = accent,
-                        )
-                    }
-            }
-            if (state.similar.isNotEmpty()) {
-                rows +=
-                    DetailRowSpec("similar", { similarRow }) {
-                        similarBinder.update(pageStyle, CardDimens.HEIGHT_2X3_DP.toFloat())
-                        similarRow.setup(getString(R.string.more_like_this), accent, pageStyle, detailItemRowStyle(requireContext()))
-                        similarRow.setCards(similarAdapter, state.similar)
-                    }
-            }
-            if (state.discovered.isNotEmpty() && !kid) {
-                rows += DetailRowSpec("discover", { discoverRow }) { discoverBinder.bind(discoverRow, pageStyle, accent, state.discovered) }
-            }
-            content.list.listAdapter.submit(rows)
         }
 
         private fun bindSeasons(
@@ -445,9 +615,12 @@ class SeriesHeaderView(
     private val titleColumn = FractionColumn(context, .75f)
     private val title = TitleOrLogoView(context)
     private val info = FractionColumn(context, .60f, 4f)
-    private val quickDetails = QuickDetailsView(context).apply { setTextStyle(scaledRole(TextRole.TITLE_SMALL, scale)) }
-    private val combined = GenreTextView(context).apply { setTextAppearanceStyle(scaledRole(TextRole.BODY_MEDIUM, scale)) }
-    private val studios = GenreTextView(context).apply { setTextAppearanceStyle(scaledRole(TextRole.BODY_LARGE, scale)) }
+    private val quickDetails: QuickDetailsView? =
+        if (kid) null else QuickDetailsView(context).apply { setTextStyle(scaledRole(TextRole.TITLE_SMALL, scale)) }
+    private val combined: GenreTextView? =
+        if (kid) null else GenreTextView(context).apply { setTextAppearanceStyle(scaledRole(TextRole.BODY_MEDIUM, scale)) }
+    private val studios: GenreTextView? =
+        if (kid) null else GenreTextView(context).apply { setTextAppearanceStyle(scaledRole(TextRole.BODY_LARGE, scale)) }
     private val genres = GenreTextView(context).apply { setTextAppearanceStyle(scaledRole(TextRole.BODY_MEDIUM, scale)) }
     private val overview =
         OverviewTextView(context).apply {
@@ -455,7 +628,7 @@ class SeriesHeaderView(
             if (kid) compactMaxLines = KidTitlePage.overviewLines(compact = true)
             setTextStyle(scaledRole(TextRole.BODY_MEDIUM, scale))
         }
-    private val kidLine = KidMetadataLineView(context, scaledRole(TextRole.TITLE_SMALL, scale))
+    private val kidLine: KidMetadataLineView? = if (kid) KidMetadataLineView(context, scaledRole(TextRole.TITLE_SMALL, scale)) else null
     private var series: BaseItem? = null
     private var seasonCount = 0
 
@@ -464,12 +637,12 @@ class SeriesHeaderView(
         titleColumn.addPadded(title)
         addView(titleColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         if (kid) {
-            info.addPadded(kidLine, topDp = 4f)
+            kidLine?.let { info.addPadded(it, topDp = 4f) }
             info.addPadded(genres)
         } else {
-            info.addPadded(quickDetails)
-            info.addPadded(combined)
-            info.addPadded(studios)
+            quickDetails?.let { info.addPadded(it) }
+            combined?.let { info.addPadded(it) }
+            studios?.let { info.addPadded(it) }
             info.addPadded(genres, bottomDp = 4f)
         }
         info.addView(overview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -481,8 +654,8 @@ class SeriesHeaderView(
             field = value
             title.compactHeader = value
             overview.compact = value
-            combined.compact = value
-            studios.compact = value
+            combined?.compact = value
+            studios?.compact = value
             genres.compact = value
             series?.let { applyGenres(it) }
         }
@@ -507,7 +680,7 @@ class SeriesHeaderView(
                 } else {
                     null
                 }
-            kidLine.bind(listOfNotNull(dto.seriesProductionYears, seasons), dto.officialRating)
+            kidLine?.bind(listOfNotNull(dto.seriesProductionYears, seasons), dto.officialRating)
             val genreList = dto.genres.orEmpty()
             genres.visibility = if (genreList.isNotEmpty()) View.VISIBLE else View.GONE
             genres.setGenres(genreList)
@@ -516,7 +689,7 @@ class SeriesHeaderView(
             overview.setText(text)
             return
         }
-        quickDetails.bind(series.ui.quickDetailsText, null, enabledToggles = enabledDisplayToggles(preferences.appPreferences))
+        quickDetails?.bind(series.ui.quickDetailsText, null, enabledToggles = enabledDisplayToggles(preferences.appPreferences))
         applyGenres(series)
         overview.visibility = if (dto.overview != null) View.VISIBLE else View.GONE
         overview.setText(dto.overview)
@@ -526,14 +699,18 @@ class SeriesHeaderView(
         if (kid) return
         val dto = series.data
         if (compact) {
-            combined.visibility = View.VISIBLE
-            combined.setGenres(series.studioNames + dto.genres.orEmpty())
-            studios.visibility = View.GONE
+            combined?.let {
+                it.visibility = View.VISIBLE
+                it.setGenres(series.studioNames + dto.genres.orEmpty())
+            }
+            studios?.visibility = View.GONE
             genres.visibility = View.GONE
         } else {
-            combined.visibility = View.GONE
-            studios.visibility = if (dto.studios != null) View.VISIBLE else View.GONE
-            studios.setGenres(series.studioNames)
+            combined?.visibility = View.GONE
+            studios?.let {
+                it.visibility = if (dto.studios != null) View.VISIBLE else View.GONE
+                it.setGenres(series.studioNames)
+            }
             val genreList = dto.genres.orEmpty()
             genres.visibility = if (genreList.isNotEmpty()) View.VISIBLE else View.GONE
             genres.setGenres(genreList)

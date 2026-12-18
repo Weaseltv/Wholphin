@@ -8,22 +8,29 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.ExtrasItem
 import com.github.damontecres.wholphin.data.ItemPlaybackRepository
+import com.github.damontecres.wholphin.data.PlaybackLanguageChoiceDao
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
 import com.github.damontecres.wholphin.data.model.Person
+import com.github.damontecres.wholphin.data.model.PlaybackLanguageChoice
 import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.data.model.coversEpisodeNumber
 import com.github.damontecres.wholphin.data.model.mergeRepeated
 import com.github.damontecres.wholphin.preferences.AppPreferences
+import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.ActivePlaybackRegistry
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.ExtrasService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
+import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.PeopleFavorites
+import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.PerfTrace
+import com.github.damontecres.wholphin.services.SavedHome
 import com.github.damontecres.wholphin.services.SeerrService
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamChoiceService
@@ -37,6 +44,8 @@ import com.github.damontecres.wholphin.ui.detail.KidEpisodeSource
 import com.github.damontecres.wholphin.ui.detail.KidPlay
 import com.github.damontecres.wholphin.ui.detail.KidSeriesPlay
 import com.github.damontecres.wholphin.ui.detail.KidTitlePage
+import com.github.damontecres.wholphin.ui.detail.movie.MovieDetailsMemory
+import com.github.damontecres.wholphin.ui.detail.movie.SeriesDetailsMemory
 import com.github.damontecres.wholphin.ui.equalsNotNull
 import com.github.damontecres.wholphin.ui.gt
 import com.github.damontecres.wholphin.ui.launchDefault
@@ -64,17 +73,23 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.tvShowsApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
@@ -92,6 +107,9 @@ import java.util.UUID
 /** How long focus rests on an episode before its cast is asked for, in milliseconds */
 private const val EPISODE_CAST_WAIT = 200L
 
+/** Smaller page size for season episodes (75% smaller MEDIA_SOURCES JSON payload on large seasons). */
+private const val EPISODE_PAGE_SIZE = 25
+
 @HiltViewModel(assistedFactory = SeriesViewModel.Factory::class)
 class SeriesViewModel
     @AssistedInject
@@ -101,6 +119,8 @@ class SeriesViewModel
         val serverRepository: ServerRepository,
         private val navigationManager: NavigationManager,
         private val itemPlaybackRepository: ItemPlaybackRepository,
+        private val playbackLanguageChoiceDao: PlaybackLanguageChoiceDao,
+        private val seriesMemory: SeriesDetailsMemory,
         private val themeSongPlayer: ThemeSongPlayer,
         private val favoriteWatchManager: FavoriteWatchManager,
         private val peopleFavorites: PeopleFavorites,
@@ -131,8 +151,109 @@ class SeriesViewModel
 
         val position = MutableStateFlow(SeriesOverviewPosition(0, 0))
 
+        private val epoch = serverRepository.sessionEpoch.value
+        private val owner = serverRepository.currentUser
+        internal val sessionEpoch: Long get() = epoch
+        internal val ownerId: UUID? get() = owner?.id
+
         /** The kid title page (owner mockup 2026-10-23) for a kid or unknown session (fail closed); adults keep theirs */
-        val kidPage: Boolean = isKidOrUnknown(serverRepository.currentUser)
+        val kidPage: Boolean = isKidOrUnknown(owner)
+
+        val currentSession: Boolean
+            get() {
+                if (epoch != serverRepository.sessionEpoch.value || owner == null) return false
+                val user = serverRepository.currentUser ?: return false
+                return owner.id == user.id && owner.serverId == user.serverId && owner.rowId == user.rowId &&
+                    owner.policyState == user.policyState && owner.maxParentalRating == user.maxParentalRating
+            }
+
+        private val fast = PerfFeatures.navigation
+        private var verifyJob: Job? = null
+        private var pendingAction: Job? = null
+        private var cachedPlc: PlaybackLanguageChoice? = null
+        private var plcLoaded = false
+        private var cachedPrefs: UserPreferences? = null
+        private var openedOnce = false
+        private var freshnessWhenLeft: Long = -1L
+
+        private val memoryKey: MovieDetailsMemory.Key?
+            get() {
+                if (!fast || kidPage || owner == null || !currentSession) return null
+                val dto = serverRepository.currentUserDto?.takeIf { it.id == owner.id } ?: return null
+                val policy = dto.policy?.takeIf { SavedHome.permitsSnapshot(it) } ?: return null
+                return MovieDetailsMemory.Key.of(owner, epoch, seriesId, policy)
+            }
+
+        private fun openingSeriesPreview(key: MovieDetailsMemory.Key?): BaseItem? {
+            if (!fast || kidPage || owner == null || !currentSession || key == null) return null
+            return when (val dest = navigationManager.backStack.lastOrNull()) {
+                is Destination.MediaItem -> {
+                    if (seriesPageType != SeriesPageType.DETAILS) return null
+                    val card = dest.openingCard ?: return null
+                    if (card.id != seriesId || card.type != BaseItemKind.SERIES) return null
+                    if (dest.openingEpoch != -1L && dest.openingEpoch != epoch) return null
+                    if (dest.openingUserId != null && dest.openingUserId != owner.id) return null
+                    card
+                }
+
+                is Destination.SeriesOverview -> {
+                    if (seriesPageType != SeriesPageType.OVERVIEW) return null
+                    if (dest.itemId != seriesId) return null
+                    if (dest.openingEpoch != -1L && dest.openingEpoch != epoch) return null
+                    if (dest.openingUserId != null && dest.openingUserId != owner.id) return null
+                    dest.openingSeries?.takeIf { it.id == seriesId }
+                        ?: dest.openingCard?.let { card ->
+                            when {
+                                card.id == seriesId && card.type == BaseItemKind.SERIES -> {
+                                    card
+                                }
+
+                                card.data.seriesId == seriesId -> {
+                                    BaseItem(
+                                        org.jellyfin.sdk.model.api.BaseItemDto(
+                                            id = seriesId,
+                                            type = BaseItemKind.SERIES,
+                                            name = card.data.seriesName ?: card.name,
+                                            overview = card.data.overview,
+                                            officialRating = card.data.officialRating,
+                                            productionYear = card.data.productionYear,
+                                            communityRating = card.data.communityRating,
+                                            genres = card.data.genres,
+                                            studios = card.data.studios,
+                                            imageTags =
+                                                card.data.seriesPrimaryImageTag?.let { tag ->
+                                                    mapOf(org.jellyfin.sdk.model.api.ImageType.PRIMARY to tag)
+                                                },
+                                            backdropImageTags = card.data.parentBackdropImageTags,
+                                        ),
+                                        useSeriesForPrimary = true,
+                                    )
+                                }
+
+                                else -> {
+                                    null
+                                }
+                            }
+                        }
+                }
+
+                else -> {
+                    null
+                }
+            }
+        }
+
+        private suspend fun requireSession() {
+            currentCoroutineContext().ensureActive()
+            if (!currentSession) throw CancellationException("Series session changed")
+        }
+
+        private fun stillOnSeries(): Boolean =
+            when (val top = navigationManager.backStack.lastOrNull()) {
+                is Destination.MediaItem -> seriesPageType == SeriesPageType.DETAILS && top.itemId == seriesId
+                is Destination.SeriesOverview -> seriesPageType == SeriesPageType.OVERVIEW && top.itemId == seriesId
+                else -> false
+            }
 
         /** The kid page's Play button, found after the page shows (review round 2) */
         private val kidSeriesPlay: KidSeriesPlay? =
@@ -165,169 +286,437 @@ class SeriesViewModel
             }
 
         init {
-            viewModelScope.launchIO {
-                Timber.v("Start")
-                addCloseable { themeSongPlayer.stop() }
-                // Speed plan step 7 (2026-11): the seasons need only the show's id, so for adults they are asked for
-                // together with the show instead of after it. A kid page keeps the old order: the kid content rules
-                // look the show up themselves when its seasons are asked for first, which would add a request
-                val early = if (kidPage) null else startSeasonsAndEpisodes()
-                val series =
-                    try {
-                        api.userLibraryApi
-                            .getItem(seriesId)
-                            .content
-                            .let { BaseItem(it) }
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        Timber.e(ex, "Error fetching series %s", seriesId)
-                        early?.first?.cancel()
-                        early?.second?.cancel()
-                        _state.update { it.copy(series = DataLoadingState.Error(ex)) }
-                        return@launchIO
-                    }
-                viewModelScope.launchDefault {
-                    mediaManagementService.collectCanDelete(flowOf(series)) { canDelete ->
-                        _state.update { it.copy(canDeleteSeries = canDelete) }
-                    }
-                }
-                // Speed plan step 4 (2026-11): the page no longer waits for the backdrop, which pauses 500 ms and then
-                // works out its colours. It arrives on its own, as it does on Home
-                // Step 5: and without the half-second pause meant for moving across cards
-                viewModelScope.launchIO { backdropService.submit(series, pauseFirst = false) }
+            addCloseable { themeSongPlayer.stop() }
+            if (fast) seriesMemory.retainEpoch(epoch)
+            viewModelScope.launch {
+                serverRepository.sessionEpoch.first { it != epoch }
+                verifyJob?.cancel()
+                pendingAction?.cancel()
+                chosenStreamsJob?.cancel()
+                peopleInEpisodeJob?.cancel()
+                _state.value = SeriesState()
+            }
 
-                if (!kidPage) {
-                    _state.update { it.copy(series = DataLoadingState.Success(series)) }
-                }
-                val (seasonsDeferred, episodeListDeferred) = early ?: startSeasonsAndEpisodes()
-                val (seasons, episodes) =
-                    try {
-                        val seasons = seasonsDeferred.await()
-                        val episodes =
+            val token = PerfTrace.token()
+            val changes = HomeFreshness.mark()
+            val started = seriesMemory.nanoTime()
+            val key = memoryKey
+            val remembered = key?.let { seriesMemory.get(it, changes) }
+            val preview = remembered?.series ?: openingSeriesPreview(key)
+            if (preview != null && currentSession) {
+                _state.value = SeriesState(series = DataLoadingState.Success(preview), verified = false)
+                PerfTrace.stage(if (remembered != null) "series_remembered" else "series_opening_preview", token)
+            }
+
+            verifyJob =
+                viewModelScope.launchIO {
+                    Timber.v("Start")
+                    requireSession()
+                    // Speed plan step 7 (2026-11): the seasons need only the show's id, so for adults they are asked for
+                    // together with the show instead of after it. A kid page keeps the old order: the kid content rules
+                    // look the show up themselves when its seasons are asked for first, which would add a request
+                    val early = if (kidPage) null else startSeasonsAndEpisodes()
+                    val plcDeferred =
+                        if (seriesPageType == SeriesPageType.OVERVIEW && owner != null) {
+                            async(WholphinDispatchers.IO) {
+                                runCatching { playbackLanguageChoiceDao.get(owner.rowId, seriesId) }.getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                    val prefsDeferred =
+                        if (seriesPageType == SeriesPageType.OVERVIEW) {
+                            async(WholphinDispatchers.IO) {
+                                runCatching { userPreferencesService.getCurrent() }.getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                    val openingSeasonSpecials =
+                        (navigationManager.backStack.lastOrNull() as? Destination.SeriesOverview)
+                            ?.takeIf {
+                                !kidPage &&
+                                    it.itemId == seriesId &&
+                                    (it.openingEpoch == -1L || it.openingEpoch == epoch) &&
+                                    (it.openingUserId == null || it.openingUserId == owner?.id)
+                            }?.openingCard
+                            ?.takeIf { it.id == seasonEpisodeIds?.seasonId }
+                            ?.data
+                            ?.specialFeatureCount
+                    val earlySeasonExtras: Deferred<List<ExtrasItem>>? =
+                        if (!kidPage && seriesPageType == SeriesPageType.OVERVIEW && seasonEpisodeIds != null &&
+                            (openingSeasonSpecials ?: 1) > 0
+                        ) {
+                            async(WholphinDispatchers.IO) {
+                                runCatching { extrasService.getExtras(seasonEpisodeIds.seasonId) }.getOrDefault(emptyList())
+                            }
+                        } else {
+                            null
+                        }
+                    val series =
+                        try {
+                            PerfTrace.stage("series_fetch_start", token)
+                            val dto = api.userLibraryApi.getItem(seriesId).content
+                            requireSession()
+                            check(dto.id == seriesId) { "Unexpected series response" }
+                            PerfTrace.stage("series_fetched", token)
+                            BaseItem(dto)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            Timber.e(ex, "Error fetching series %s", seriesId)
+                            early?.first?.cancel()
+                            early?.second?.cancel()
+                            plcDeferred?.cancel()
+                            prefsDeferred?.cancel()
+                            earlySeasonExtras?.cancel()
+                            key?.let(seriesMemory::forget)
+                            if (currentSession) {
+                                _state.update { it.copy(series = DataLoadingState.Error(ex), verified = false) }
+                            }
+                            return@launchIO
+                        }
+                    requireSession()
+                    val restoredRows =
+                        remembered?.rows?.takeIf {
+                            seriesPageType == SeriesPageType.DETAILS &&
+                                it.series == series &&
+                                HomeFreshness.mark() == changes &&
+                                key == memoryKey
+                        }
+                    if (!fast || !kidPage) {
+                        viewModelScope.launchDefault {
+                            mediaManagementService.collectCanDelete(flowOf(series)) { canDelete ->
+                                _state.update { if (currentSession) it.copy(canDeleteSeries = canDelete) else it }
+                            }
+                        }
+                    }
+                    key?.let { seriesMemory.verified(it, series, MovieDetailsMemory.Stamp(changes, started)) }
+
+                    val remoteTrailers = if (!kidPage) trailerService.getRemoteTrailers(series) else emptyList()
+                    var optionalJob: Deferred<Boolean>? = null
+                    if (seriesPageType == SeriesPageType.DETAILS) {
+                        if (restoredRows != null) {
+                            if (restoredRows.seasons != null) early?.first?.cancel()
+                            _state.update {
+                                val shownItem = it.series.successValue?.takeIf { shown -> fast && shown == series }
+                                val display = shownItem ?: series
+                                it.copy(
+                                    series = DataLoadingState.Success(display),
+                                    seasons = restoredRows.seasons ?: it.seasons,
+                                    trailers = restoredRows.trailers,
+                                    people = restoredRows.people,
+                                    extras = restoredRows.extras,
+                                    similar = restoredRows.similar,
+                                    discovered = restoredRows.discovered,
+                                    verified = true,
+                                )
+                            }
+                            PerfTrace.stage("series_rows_restored", token)
+                        } else {
+                            if (!kidPage) {
+                                _state.update {
+                                    val shownItem = it.series.successValue?.takeIf { shown -> fast && shown == series }
+                                    val display = shownItem ?: series
+                                    it.copy(
+                                        series = DataLoadingState.Success(display),
+                                        trailers = remoteTrailers,
+                                        verified = true,
+                                    )
+                                }
+                            }
+                            // Run optional DETAILS rows in parallel right now instead of waiting for seasons!
+                            optionalJob = startDetailsOptionalRows(series, remoteTrailers)
+                        }
+                    } else if (!kidPage) {
+                        _state.update {
+                            val shownItem = it.series.successValue?.takeIf { shown -> fast && shown == series }
+                            val display = shownItem ?: series
+                            it.copy(series = DataLoadingState.Success(display), verified = true)
+                        }
+                    }
+
+                    if (plcDeferred != null) {
+                        cachedPlc = plcDeferred.await()
+                        plcLoaded = true
+                    }
+                    if (prefsDeferred != null) {
+                        cachedPrefs = prefsDeferred.await()
+                    }
+
+                    val seasons: List<BaseItem?>
+                    val episodes: EpisodeList
+                    if (restoredRows?.seasons != null && seriesPageType == SeriesPageType.DETAILS) {
+                        seasons = restoredRows.seasons
+                        episodes = EpisodeList.Loading
+                    } else {
+                        val (seasonsDeferred, episodeListDeferred) = early ?: startSeasonsAndEpisodes()
+                        val pair =
                             try {
-                                episodeListDeferred.await()
+                                val loadedSeasons = seasonsDeferred.await()
+                                val loadedEpisodes =
+                                    try {
+                                        episodeListDeferred.await()
+                                    } catch (ex: CancellationException) {
+                                        throw ex
+                                    } catch (ex: Exception) {
+                                        if (kidPage) throw ex
+                                        EpisodeList.Error(ex)
+                                    }
+                                loadedSeasons to loadedEpisodes
                             } catch (ex: CancellationException) {
                                 throw ex
                             } catch (ex: Exception) {
-                                if (kidPage) throw ex
-                                EpisodeList.Error(ex)
+                                Timber.e(ex, "Exception fetching seasons/episodes for series %s", seriesId)
+                                earlySeasonExtras?.cancel()
+                                if (currentSession) {
+                                    _state.update { it.copy(series = DataLoadingState.Error(ex), verified = false) }
+                                }
+                                return@launchIO
                             }
-                        seasons to episodes
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        Timber.e(ex, "Exception fetching seasons/episodes for series %s", seriesId)
-                        _state.update { it.copy(series = DataLoadingState.Error(ex)) }
-                        return@launchIO
+                        seasons = pair.first
+                        episodes = pair.second
                     }
-                Timber.v("Done")
+                    requireSession()
+                    Timber.v("Done")
 
-                if (seriesPageType == SeriesPageType.OVERVIEW && seasonEpisodeIds != null) {
+                    // Compute seasonTabIndex BEFORE emitting state so SeriesOverview binds the right season once (no 2nd rebind)
+                    val initialSeasonIndex =
+                        if (seriesPageType == SeriesPageType.OVERVIEW && seasonEpisodeIds != null) {
+                            (seasons as? ApiRequestPager<*>)
+                                ?.let {
+                                    findIndexByNumberOrIdFast(
+                                        targetNum = seasonEpisodeIds.seasonNumber,
+                                        targetId = seasonEpisodeIds.seasonId,
+                                        list = it,
+                                        parentId = null,
+                                        parentIndex = null,
+                                    )
+                                }?.coerceAtLeast(0) ?: 0
+                        } else {
+                            0
+                        }
+                    val initialEpisodeIndex = (episodes as? EpisodeList.Success)?.initialEpisodeIndex ?: 0
+                    if (seriesPageType == SeriesPageType.OVERVIEW) {
+                        position.value =
+                            SeriesOverviewPosition(
+                                seasonTabIndex = initialSeasonIndex,
+                                episodeRowIndex = initialEpisodeIndex,
+                            )
+                    }
+                    _state.update {
+                        val shownItem = it.series.successValue?.takeIf { shown -> fast && shown == series }
+                        val display = shownItem ?: series
+                        it.copy(
+                            series = DataLoadingState.Success(display),
+                            seasons = seasons,
+                            episodes = episodes,
+                            trailers = if (it.trailers.isEmpty()) remoteTrailers else it.trailers,
+                            verified = true,
+                        )
+                    }
+                    PerfTrace.stage("series_ready", token)
+                    // Defer heavy 1080p backdrop fetch + Palette decode until after series + seasons are ready
+                    // so it never contends with live verification HTTP/2 or first-frame layout.
                     viewModelScope.launchIO {
-                        val index =
-                            (seasons as? ApiRequestPager<*>)?.let {
-                                findIndexByNumberOrIdFast(
-                                    targetNum = seasonEpisodeIds.seasonNumber,
-                                    targetId = seasonEpisodeIds.seasonId,
-                                    list = it,
-                                    parentId = null,
-                                    parentIndex = null,
+                        requireSession()
+                        backdropService.submit(series, pauseFirst = false)
+                    }
+                    // The kid page's Play button follows the page (review round 2)
+                    kidSeriesPlay?.open()
+
+                    if (earlySeasonExtras != null) {
+                        viewModelScope.launchIO {
+                            val extras = earlySeasonExtras.await()
+                            if (currentSession) _state.update { it.copy(extras = extras) }
+                        }
+                    }
+
+                    if (optionalJob != null && fast && !kidPage && key != null) {
+                        viewModelScope.launchIO {
+                            if (!optionalJob.await() || !currentSession) return@launchIO
+                            val s = state.value
+                            val currentSeries = s.series.successValue ?: return@launchIO
+                            if (!s.verified || currentSeries != series) return@launchIO
+                            val cachedSeasons =
+                                if (seasons.size in 1..20) {
+                                    seasons.indices.mapNotNull { seasons.getOrNull(it) }.takeIf { it.size == seasons.size }
+                                } else {
+                                    null
+                                }
+                            seriesMemory.rowsLoaded(
+                                key,
+                                SeriesDetailsMemory.Rows(
+                                    series = currentSeries,
+                                    seasons = cachedSeasons,
+                                    trailers = s.trailers,
+                                    people = s.people,
+                                    extras = s.extras,
+                                    similar = s.similar,
+                                    discovered = s.discovered,
+                                    stamp = MovieDetailsMemory.Stamp(changes, started),
+                                ),
+                            )
+                        }
+                    }
+
+                    mediaManagementService.deletedItemFlow
+                        .onEach { deletedItem ->
+                            if (deletedItem.item.data.seriesId == seriesId && currentSession) {
+                                Timber.d(
+                                    "Item %s deleted from series %s",
+                                    deletedItem.item.id,
+                                    seriesId,
                                 )
-                            } ?: 0
-                        Timber.v("Got initial season index: $index")
-                        position.update {
-                            it.copy(seasonTabIndex = index.coerceAtLeast(0))
-                        }
-                    }
-                    viewModelScope.launchIO {
-                        val extras = extrasService.getExtras(seasonEpisodeIds.seasonId)
-                        _state.update { it.copy(extras = extras) }
-                    }
+                                val refreshedSeasons = getSeasons(seasonEpisodeIds?.seasonNumber).await()
+                                _state.update { it.copy(seasons = refreshedSeasons) }
+                            }
+                        }.catch { ex ->
+                            Timber.e(ex, "Error refreshing after deleted item")
+                        }.launchIn(viewModelScope)
                 }
-                val remoteTrailers = trailerService.getRemoteTrailers(series)
-                this@SeriesViewModel.position.update {
-                    it.copy(
-                        episodeRowIndex =
-                            (episodes as? EpisodeList.Success)?.initialEpisodeIndex ?: 0,
-                    )
-                }
-                _state.update {
-                    it.copy(
-                        series = DataLoadingState.Success(series),
-                        seasons = seasons,
-                        episodes = episodes,
-                        trailers = remoteTrailers,
-                    )
-                }
-                // The kid page's Play button follows the page (review round 2)
-                kidSeriesPlay?.open()
+        }
 
-                if (seriesPageType == SeriesPageType.DETAILS) {
-                    viewModelScope.launchIO {
-                        trailerService.getLocalTrailers(series).letNotEmpty { localTrailers ->
-                            _state.update { it.copy(trailers = localTrailers + remoteTrailers) }
+        private fun startDetailsOptionalRows(
+            series: BaseItem,
+            remoteTrailers: List<Trailer>,
+        ): Deferred<Boolean> =
+            viewModelScope.async {
+                supervisorScope {
+                    val jobs = mutableListOf<Job>()
+                    var ok = true
+                    if (!kidPage) {
+                        jobs +=
+                            launchIO {
+                                try {
+                                    requireSession()
+                                    trailerService.getLocalTrailers(series).letNotEmpty { localTrailers ->
+                                        _state.update { if (currentSession) it.copy(trailers = localTrailers + remoteTrailers) else it }
+                                    }
+                                } catch (ex: CancellationException) {
+                                    ok = false
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    ok = false
+                                    Timber.w(ex, "Error loading local trailers for series %s", seriesId)
+                                }
+                            }
+                        jobs +=
+                            launchIO {
+                                try {
+                                    requireSession()
+                                    val people = peopleFavorites.getPeopleFor(series)
+                                    _state.update { if (currentSession) it.copy(people = people) else it }
+                                } catch (ex: CancellationException) {
+                                    ok = false
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    ok = false
+                                    Timber.w(ex, "Error loading cast for series %s", seriesId)
+                                }
+                            }
+                        if ((series.data.specialFeatureCount ?: 1) > 0) {
+                            jobs +=
+                                launchIO {
+                                    try {
+                                        requireSession()
+                                        val extras = extrasService.getExtras(series.id)
+                                        _state.update { if (currentSession) it.copy(extras = extras) else it }
+                                    } catch (ex: CancellationException) {
+                                        ok = false
+                                        throw ex
+                                    } catch (ex: Exception) {
+                                        ok = false
+                                        Timber.w(ex, "Error loading extras for series %s", seriesId)
+                                    }
+                                }
                         }
-                    }
-                    viewModelScope.launchIO {
-                        val people = peopleFavorites.getPeopleFor(series)
-                        _state.update { it.copy(people = people) }
-                    }
-                    viewModelScope.launchIO {
-                        val extras = extrasService.getExtras(series.id)
-                        _state.update { it.copy(extras = extras) }
+                        // WeaselPlex has no Requests row on series pages
+                        if (BuildConfig.FLAVOR != "weaselfin") {
+                            jobs +=
+                                launchIO {
+                                    try {
+                                        requireSession()
+                                        val results = seerrService.similar(series).orEmpty()
+                                        _state.update { if (currentSession) it.copy(discovered = results) else it }
+                                    } catch (ex: CancellationException) {
+                                        ok = false
+                                        throw ex
+                                    } catch (ex: Exception) {
+                                        ok = false
+                                        Timber.w(ex, "Error loading Seerr similar for series %s", seriesId)
+                                    }
+                                }
+                        }
                     }
                     if (state.value.similar.isEmpty()) {
-                        viewModelScope.launchIO {
-                            val similar =
-                                api.libraryApi
-                                    .getSimilarItems(
-                                        GetSimilarItemsRequest(
-                                            userId = serverRepository.currentUser?.id,
-                                            itemId = seriesId,
-                                            fields = ItemRowFields,
-                                            limit = 25,
-                                        ),
-                                    ).content.items
-                                    .map { BaseItem(it, true) }
-                            _state.update { it.copy(similar = similar) }
-                        }
+                        jobs +=
+                            launchIO {
+                                try {
+                                    requireSession()
+                                    val similar =
+                                        api.libraryApi
+                                            .getSimilarItems(
+                                                GetSimilarItemsRequest(
+                                                    userId = owner?.id,
+                                                    itemId = seriesId,
+                                                    fields = ItemRowFields,
+                                                    limit = 25,
+                                                ),
+                                            ).content.items
+                                            .map { BaseItem(it, true) }
+                                    _state.update { if (currentSession) it.copy(similar = similar) else it }
+                                } catch (ex: CancellationException) {
+                                    ok = false
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    ok = false
+                                    Timber.w(ex, "Error loading similar series for %s", seriesId)
+                                }
+                            }
                     }
-                    // WeaselPlex has no Requests row on series pages
-                    if (BuildConfig.FLAVOR != "weaselfin") {
-                        viewModelScope.launchIO {
-                            val results = seerrService.similar(series).orEmpty()
-                            _state.update { it.copy(discovered = results) }
-                        }
-                    }
-                    // Speed plan step 8 (2026-11): this used to ask Seerr about the show on every open, for a value
-                    // (discoverSeries) that no page shows. The request is gone; the value stays null
+                    jobs.joinAll()
+                    ok && jobs.none { it.isCancelled }
                 }
-                mediaManagementService.deletedItemFlow
-                    .onEach { deletedItem ->
-                        if (deletedItem.item.data.seriesId == seriesId) {
-                            Timber.d(
-                                "Item %s deleted from series %s",
-                                deletedItem.item.id,
-                                seriesId,
-                            )
-                            val seasons = getSeasons(seasonEpisodeIds?.seasonNumber).await()
-                            _state.update { it.copy(seasons = seasons) }
-                        }
-                    }.catch { ex ->
-                        Timber.e(ex, "Error refreshing after deleted item")
-                    }.launchIn(viewModelScope)
             }
+
+        /** Wait for live series verification before running playback or edit actions from an adult preview. */
+        fun whenVerified(action: (BaseItem) -> Unit) {
+            if (!currentSession || !stillOnSeries()) return
+            pendingAction?.cancel()
+            pendingAction = null
+            val current = state.value
+            if (!fast || current.verified) {
+                current.series.successValue
+                    ?.takeIf { it.id == seriesId }
+                    ?.let(action)
+                return
+            }
+            pendingAction =
+                viewModelScope.launch {
+                    verifyJob?.join()
+                    if (!currentSession || !stillOnSeries()) return@launch
+                    val s = state.value
+                    val item = s.series.successValue?.takeIf { s.verified && it.id == seriesId } ?: return@launch
+                    pendingAction = null
+                    action(item)
+                }
+        }
+
+        fun cancelPendingActions() {
+            pendingAction?.cancel()
+            pendingAction = null
         }
 
         fun onResumePage() {
-            state.value.series.successValue?.let { item ->
-                // Back from watching, the next episode has moved on; not on the first display, which [open] covers
-                kidSeriesPlay?.resumed()
-                viewModelScope.launchDefault { backdropService.submit(item, pauseFirst = false) }
-                viewModelScope.launchDefault {
-                    themeSongPlayer.playThemeFor(seriesId)
-                }
+            val s = state.value
+            val item = s.series.successValue ?: return
+            if (!currentSession || !s.verified) return
+            // Back from watching, the next episode has moved on; not on the first display, which [open] covers
+            kidSeriesPlay?.resumed()
+            viewModelScope.launchDefault { backdropService.submit(item, pauseFirst = false) }
+            viewModelScope.launchDefault {
+                themeSongPlayer.playThemeFor(seriesId)
             }
         }
 
@@ -337,12 +726,13 @@ class SeriesViewModel
         /** The page is going behind another page (the player, a person, ...) */
         fun onLeavePage() {
             episodeWhenLeft = activePlaybackRegistry.lastEpisode.value
+            freshnessWhenLeft = HomeFreshness.mark()
         }
 
         /**
-         * Back on the page: the season's episodes are loaded again (watched marks, progress). If an episode of this series
-         * started playing meanwhile, as when the player's queue moves on, that episode is selected instead, in its own
-         * season. Episodes played before the page was left don't count.
+         * Back on the page: the season's episodes are loaded again (watched marks, progress) only when something
+         * changed or an episode played. If an episode of this series started playing meanwhile, as when the player's
+         * queue moves on, that episode is selected instead, in its own season.
          */
         fun onBackFromPage(seasonTabIndex: Int) {
             val seasons = state.value.seasons
@@ -350,6 +740,9 @@ class SeriesViewModel
                 activePlaybackRegistry.lastEpisode.value?.takeIf { it !== episodeWhenLeft && it.seriesId == seriesId }
             val playedSeasonId = played?.seasonId
             if (played == null || playedSeasonId == null) {
+                if (fast && !kidPage && freshnessWhenLeft == HomeFreshness.mark() && state.value.episodes is EpisodeList.Success) {
+                    return
+                }
                 seasons.getOrNull(seasonTabIndex)?.let { loadEpisodes(it.id, it.indexNumber) }
                 return
             }
@@ -394,7 +787,7 @@ class SeriesViewModel
                         }
                     }
                 }
-                if (newSeason) {
+                if (newSeason && !kidPage) {
                     val extras = extrasService.getExtras(playedSeasonId)
                     _state.update { it.copy(extras = extras) }
                 }
@@ -402,9 +795,20 @@ class SeriesViewModel
         }
 
         fun refresh() {
-            state.value.series.successValue?.let { item ->
+            if (!openedOnce) {
+                openedOnce = true
+                return
+            }
+            if (fast && !kidPage && freshnessWhenLeft == HomeFreshness.mark()) return
+            state.value.series.successValue?.let {
                 viewModelScope.launchIO {
-                    (state.value.seasons as? ApiRequestPager<*>)?.refresh()
+                    val currentSeasons = state.value.seasons
+                    if (currentSeasons is ApiRequestPager<*>) {
+                        currentSeasons.refresh()
+                    } else {
+                        val freshSeasons = getSeasons(null).await()
+                        _state.update { it.copy(seasons = freshSeasons) }
+                    }
                 }
             }
         }
@@ -462,10 +866,12 @@ class SeriesViewModel
                                 listOf(
                                     ItemFields.PRIMARY_IMAGE_ASPECT_RATIO,
                                     ItemFields.CAN_DELETE,
+                                    ItemFields.SPECIAL_FEATURE_COUNT,
                                 )
                             } else {
                                 listOf(
                                     ItemFields.CAN_DELETE,
+                                    ItemFields.SPECIAL_FEATURE_COUNT,
                                 )
                             },
                     )
@@ -507,8 +913,8 @@ class SeriesViewModel
                 episodeId,
                 episodeNumber,
             )
-            val pager = ApiRequestPager(api, request, GetEpisodesRequestHandler, viewModelScope)
-            pager.init(episodeNumber ?: 0)
+            val pager = ApiRequestPager(api, request, GetEpisodesRequestHandler, viewModelScope, pageSize = EPISODE_PAGE_SIZE)
+            pager.init(((episodeNumber ?: 1) - 1).coerceAtLeast(0))
             val initialIndex =
                 if (episodeId != null || episodeNumber != null) {
                     findIndexByNumberOrIdFast(
@@ -553,9 +959,16 @@ class SeriesViewModel
                     }
                 _state.update { it.copy(episodes = episodes) }
             }
-            viewModelScope.launchIO {
-                val extras = extrasService.getExtras(seasonId)
-                _state.update { it.copy(extras = extras) }
+            if (!kidPage) {
+                val season = state.value.seasons.firstOrNull { it?.id == seasonId }
+                if ((season?.data?.specialFeatureCount ?: 1) > 0) {
+                    viewModelScope.launchIO {
+                        val extras = extrasService.getExtras(seasonId)
+                        _state.update { it.copy(extras = extras) }
+                    }
+                } else if (state.value.extras.isNotEmpty()) {
+                    _state.update { it.copy(extras = emptyList()) }
+                }
             }
         }
 
@@ -599,11 +1012,27 @@ class SeriesViewModel
             favorite: Boolean,
             listIndex: Int?,
         ) = viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
-            favoriteWatchManager.setFavorite(itemId, favorite)
+            if (fast) verifyJob?.join()
+            if (!currentSession || (fast && !state.value.verified)) return@launch
+            val data = favoriteWatchManager.setFavorite(itemId, favorite)
             if (listIndex != null) {
                 refreshEpisode(itemId, listIndex)
+            } else if (itemId == seriesId) {
+                val current = state.value.series.successValue
+                if (fast && !kidPage && current != null && data.itemId == seriesId) {
+                    val updated = current.copy(data = current.data.copy(userData = data))
+                    _state.update { it.copy(series = DataLoadingState.Success(updated)) }
+                } else {
+                    updateSeries()
+                }
             } else {
-                updateSeries()
+                val current = state.value.series.successValue
+                if (fast && !kidPage && current != null) {
+                    val people = peopleFavorites.getPeopleFor(current)
+                    _state.update { it.copy(people = people) }
+                } else {
+                    updateSeries()
+                }
             }
         }
 
@@ -611,14 +1040,27 @@ class SeriesViewModel
             seasonId: UUID,
             played: Boolean,
         ) = viewModelScope.launch(WholphinDispatchers.IO + ExceptionHandler()) {
-            setWatched(seasonId, played, null)
-            updateSeries()
+            if (fast) verifyJob?.join()
+            if (!currentSession || (fast && !state.value.verified)) return@launch
+            setWatched(seasonId, played, null).join()
+            val seasons = getSeasons(null).await()
+            _state.update { it.copy(seasons = seasons) }
         }
 
         fun setWatchedSeries(played: Boolean) =
             viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
-                favoriteWatchManager.setWatched(seriesId, played)
-                updateSeries()
+                if (fast) verifyJob?.join()
+                if (!currentSession || (fast && !state.value.verified)) return@launch
+                val data = favoriteWatchManager.setWatched(seriesId, played)
+                val current = state.value.series.successValue
+                if (fast && !kidPage && current != null && data.itemId == seriesId) {
+                    val updated = current.copy(data = current.data.copy(userData = data))
+                    _state.update { it.copy(series = DataLoadingState.Success(updated)) }
+                    val seasons = getSeasons(null).await()
+                    _state.update { it.copy(seasons = seasons) }
+                } else {
+                    updateSeries()
+                }
             }
 
         fun refreshEpisode(
@@ -639,59 +1081,65 @@ class SeriesViewModel
          * Play whichever episode is next up for series or else the first episode
          */
         fun playNextUp() {
-            viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
-                val result by api.tvShowsApi.getNextUp(seriesId = seriesId)
-                val nextUp =
-                    result.items.firstOrNull() ?: api.tvShowsApi
-                        .getEpisodes(
-                            seriesId,
-                            limit = 1,
-                        ).content.items
-                        .firstOrNull()
-                if (nextUp != null) {
-                    withContext(WholphinDispatchers.Main) {
-                        navigateTo(Destination.Playback(BaseItem(nextUp)))
+            whenVerified {
+                viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
+                    val result by api.tvShowsApi.getNextUp(seriesId = seriesId)
+                    val nextUp =
+                        result.items.firstOrNull() ?: api.tvShowsApi
+                            .getEpisodes(
+                                seriesId,
+                                limit = 1,
+                            ).content.items
+                            .firstOrNull()
+                    if (nextUp != null) {
+                        withContext(WholphinDispatchers.Main) {
+                            navigateTo(Destination.Playback(BaseItem(nextUp)))
+                        }
+                    } else {
+                        showToast(
+                            context,
+                            "Could not find an episode to play",
+                            Toast.LENGTH_SHORT,
+                        )
                     }
-                } else {
-                    showToast(
-                        context,
-                        "Could not find an episode to play",
-                        Toast.LENGTH_SHORT,
-                    )
                 }
             }
         }
 
         /** Open a random episode of the series. */
         fun onClickRandomEpisode() {
-            viewModelScope.launchIO {
-                try {
-                    val episode =
-                        GetItemsRequestHandler
-                            .execute(
-                                api,
-                                GetItemsRequest(
-                                    userId = serverRepository.currentUser?.id,
-                                    parentId = seriesId,
-                                    recursive = true,
-                                    includeItemTypes = listOf(BaseItemKind.EPISODE),
-                                    sortBy = listOf(ItemSortBy.RANDOM),
-                                    limit = 1,
-                                    enableTotalRecordCount = false,
-                                ),
-                            ).content.items
-                            .firstOrNull()
-                            ?.let { BaseItem(it, false) }
-                    episode?.let { navigateTo(it.destination()) }
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Error getting a random episode of %s", seriesId)
+            whenVerified {
+                viewModelScope.launchIO {
+                    try {
+                        val episode =
+                            GetItemsRequestHandler
+                                .execute(
+                                    api,
+                                    GetItemsRequest(
+                                        userId = serverRepository.currentUser?.id,
+                                        parentId = seriesId,
+                                        recursive = true,
+                                        includeItemTypes = listOf(BaseItemKind.EPISODE),
+                                        sortBy = listOf(ItemSortBy.RANDOM),
+                                        limit = 1,
+                                        enableTotalRecordCount = false,
+                                    ),
+                                ).content.items
+                                .firstOrNull()
+                                ?.let { BaseItem(it, false) }
+                        episode?.let { navigateTo(it.destination()) }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error getting a random episode of %s", seriesId)
+                    }
                 }
             }
         }
 
         fun navigateTo(destination: Destination) {
+            cancelPendingActions()
+            if (!currentSession) return
             release()
             navigationManager.navigateTo(destination)
         }
@@ -705,12 +1153,18 @@ class SeriesViewModel
             chosenStreamsJob?.cancel()
             chosenStreamsJob =
                 viewModelScope.launchIO {
-                    val result =
-                        itemPlaybackRepository.getSelectedTracks(
-                            itemId,
-                            item,
-                            userPreferencesService.getCurrent(),
-                        )
+                    val prefs = cachedPrefs ?: userPreferencesService.getCurrent().also { cachedPrefs = it }
+                    val pb = itemPlaybackRepository.loadItemPlayback(itemId)
+                    val plc =
+                        if (plcLoaded) {
+                            cachedPlc
+                        } else {
+                            streamChoiceService.getPlaybackLanguageChoice(item.data).also {
+                                cachedPlc = it
+                                plcLoaded = true
+                            }
+                        }
+                    val result = itemPlaybackRepository.getChosenItemFromPlayback(item, pb, plc, prefs)
                     _state.update { it.copy(chosenStreams = result) }
                 }
         }
@@ -720,8 +1174,8 @@ class SeriesViewModel
             sourceId: UUID,
         ) {
             viewModelScope.launchIO {
-                val prefs = userPreferencesService.getCurrent()
-                val plc = streamChoiceService.getPlaybackLanguageChoice(item.data)
+                val prefs = cachedPrefs ?: userPreferencesService.getCurrent().also { cachedPrefs = it }
+                val plc = if (plcLoaded) cachedPlc else streamChoiceService.getPlaybackLanguageChoice(item.data)
                 val result = itemPlaybackRepository.savePlayVersion(item.id, sourceId)
                 val chosen =
                     result?.let {
@@ -738,8 +1192,7 @@ class SeriesViewModel
             type: MediaStreamType,
         ) {
             viewModelScope.launchIO {
-                val prefs = userPreferencesService.getCurrent()
-                val plc = streamChoiceService.getPlaybackLanguageChoice(item.data)
+                val prefs = cachedPrefs ?: userPreferencesService.getCurrent().also { cachedPrefs = it }
                 val result =
                     itemPlaybackRepository.saveTrackSelection(
                         item = item,
@@ -747,6 +1200,12 @@ class SeriesViewModel
                         trackIndex = trackIndex,
                         type = type,
                     )
+                plcLoaded = false
+                val plc =
+                    streamChoiceService.getPlaybackLanguageChoice(item.data).also {
+                        cachedPlc = it
+                        plcLoaded = true
+                    }
                 val chosen =
                     result?.let {
                         itemPlaybackRepository.getChosenItemFromPlayback(item, result, plc, prefs)
@@ -782,9 +1241,18 @@ class SeriesViewModel
                                     // In the page's scope, not this job's: moving on doesn't throw the answer away
                                     viewModelScope.async(WholphinDispatchers.IO) {
                                         val list =
-                                            api.userLibraryApi
-                                                .getItem(item.id)
-                                                .content.people
+                                            api.itemsApi
+                                                .getItems(
+                                                    GetItemsRequest(
+                                                        ids = listOf(item.id),
+                                                        fields = listOf(ItemFields.PEOPLE),
+                                                        enableImages = false,
+                                                        enableUserData = false,
+                                                        enableTotalRecordCount = false,
+                                                    ),
+                                                ).content.items
+                                                .firstOrNull()
+                                                ?.people
                                                 ?.map { Person.fromDto(context, it, api) }
                                                 .orEmpty()
                                                 .mergeRepeated()
@@ -804,6 +1272,8 @@ class SeriesViewModel
         ) {
             viewModelScope.launchIO {
                 itemPlaybackRepository.deleteChosenStreams(chosenStreams)
+                plcLoaded = false
+                cachedPlc = null
                 lookUpChosenTracks(item.id, item)
             }
         }
@@ -1078,4 +1548,6 @@ data class SeriesState(
     val chosenStreams: ChosenStreams? = null,
     /** The kid page's Play button (null: none, or not a kid page) */
     val kidPlay: KidPlay? = null,
+    /** Whether [series] has been confirmed by this page's live server read. */
+    val verified: Boolean = false,
 )

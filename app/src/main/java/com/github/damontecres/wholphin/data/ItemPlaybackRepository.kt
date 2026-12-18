@@ -15,6 +15,7 @@ import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import timber.log.Timber
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -31,6 +32,31 @@ class ItemPlaybackRepository
         private val playbackLanguageChoiceDao: PlaybackLanguageChoiceDao,
         private val streamChoiceService: StreamChoiceService,
     ) {
+        /**
+         * Read only the saved [ItemPlayback] row from Room for [itemId] without requiring the item DTO yet,
+         * allowing detail pages to overlap the Room read with the Jellyfin HTTP request.
+         */
+        suspend fun loadItemPlayback(itemId: UUID): ItemPlayback? =
+            serverRepository.currentUser?.let { user ->
+                withContext(WholphinDispatchers.IO) {
+                    itemPlaybackDao.getItem(user = user, itemId = itemId)
+                }
+            }
+
+        /**
+         * Resolve [ChosenStreams] from a preloaded [itemPlayback] row (pure CPU for movies; optional series PLC lookup for episodes).
+         */
+        suspend fun resolveSelectedTracks(
+            item: BaseItem,
+            itemPlayback: ItemPlayback?,
+            prefs: UserPreferences,
+        ): ChosenStreams? =
+            serverRepository.currentUser?.let {
+                val plc = streamChoiceService.getPlaybackLanguageChoice(item.data)
+                Timber.v("For ${item.id}:  itemPlayback=${itemPlayback != null}, plc=${plc != null}")
+                getChosenItemFromPlayback(item, itemPlayback, plc, prefs)
+            }
+
         /**
          * Get the chosen source & stream for the given item
          *
@@ -180,6 +206,7 @@ class ItemPlaybackRepository
                             }
                         }
                     }
+                    TrackChoiceFreshness.changed()
                 }
                 toSave
             }
@@ -200,6 +227,7 @@ class ItemPlaybackRepository
                     itemPlayback
                 }
             val id = itemPlaybackDao.saveItem(toSave)
+            TrackChoiceFreshness.changed()
             return toSave.copy(rowId = id)
         }
 
@@ -248,8 +276,23 @@ class ItemPlaybackRepository
                 Timber.d("Deleting %s", it)
                 itemPlaybackDao.deleteItem(it)
             }
+            TrackChoiceFreshness.changed()
         }
     }
+
+/**
+ * Monotonic counter bumped whenever any saved track/version choice is written or cleared on this device.
+ * Detail memory caches tag cached [ChosenStreams] with [mark] so stale track chips are never shown.
+ */
+object TrackChoiceFreshness {
+    private val changes = AtomicLong()
+
+    fun changed() {
+        changes.incrementAndGet()
+    }
+
+    fun mark(): Long = changes.get()
+}
 
 /**
  * Info about which media source and streams the user/app has chosen for playback

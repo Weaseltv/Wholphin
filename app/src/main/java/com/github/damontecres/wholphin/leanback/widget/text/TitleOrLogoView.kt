@@ -26,7 +26,11 @@ fun logoUrlFor(
     imageUrlService: ImageUrlService,
 ): String? =
     if (item?.type == BaseItemKind.EPISODE && item.data.seriesId != null && item.data.parentLogoImageTag != null) {
-        imageUrlService.getItemImageUrl(item.data.seriesId!!, ImageType.LOGO)
+        imageUrlService.getItemImageUrl(
+            itemId = item.data.seriesId!!,
+            imageType = ImageType.LOGO,
+            tag = item.data.parentLogoImageTag,
+        )
     } else if (item?.type != BaseItemKind.SEASON && ImageType.LOGO in item?.data?.imageTags.orEmpty()) {
         // A season's header reads "Show · Season 4" (owner 2026-12-09), which a logo would hide
         imageUrlService.getItemImageUrl(item, ImageType.LOGO)

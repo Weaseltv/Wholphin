@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.res.ResourcesCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -123,12 +124,68 @@ internal class AppShell(
     private val loadingLayer = loadingSpinner(context)
     private val appLayer = AppLayerLayout(context)
     private val backdrop = BackdropView(context)
-    private val menu = SideMenuView(context)
+    private var menuView: SideMenuView? = null
     private val pages = PageContainer(context)
-    private val christmas = if (BuildConfig.FLAVOR == "weaselfin") ChristmasOverlay(context) else null
-    private val clock = ClockView(context)
+    private var christmasView: ChristmasOverlay? = null
+    private var christmasMode: Int = CHRISTMAS_HIDDEN
+    private var christmasPage: Destination? = null
+    private var clockView: ClockView? = null
     private val chipLayer = FrameLayout(context)
-    private val coachOverlay = CoachMarkOverlayView(context, deps.coachMarkTour, deps.navigationManager)
+    private var coachOverlayView: CoachMarkOverlayView? = null
+
+    private fun ensureMenu(): SideMenuView =
+        menuView ?: SideMenuView(context).also { view ->
+            menuView = view
+            view.visibility = View.GONE
+            view.listener = menuListener
+            view.onOpenFractionChanged = { f -> slidePages(f) }
+            val pagesIndex = appLayer.indexOfChild(pages).coerceAtLeast(0)
+            appLayer.addView(
+                view,
+                pagesIndex,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.START,
+                ),
+            )
+        }
+
+    private fun ensureClock(): ClockView =
+        clockView ?: ClockView(context).also { view ->
+            clockView = view
+            view.setPadding(context.dp(24), context.dp(16), context.dp(24), context.dp(16))
+            view.visibility = View.GONE
+            val chipIndex = appLayer.indexOfChild(chipLayer).coerceAtLeast(0)
+            appLayer.addView(
+                view,
+                chipIndex,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END,
+                ),
+            )
+        }
+
+    private fun ensureCoachOverlay(): CoachMarkOverlayView =
+        coachOverlayView ?: CoachMarkOverlayView(context, deps.coachMarkTour, deps.navigationManager).also { view ->
+            coachOverlayView = view
+            view.scope = activity.lifecycleScope
+            appLayer.addView(view, matchParent())
+        }
+
+    private fun ensureChristmas(): ChristmasOverlay? {
+        if (BuildConfig.FLAVOR != "weaselfin" || !Christmas.active) return christmasView
+        return christmasView ?: ChristmasOverlay(context).also { overlay ->
+            christmasView = overlay
+            val signedIn = setupShown is SetupDestination.AppContent
+            val parent = if (signedIn) appLayer else content
+            val anchor = if (signedIn) pages else setupLayer
+            parent.addView(overlay, parent.indexOfChild(anchor) + 1, matchParent())
+            activity.lifecycle.addObserver(overlay)
+        }
+    }
 
     private val navHost =
         NavHost(
@@ -137,7 +194,7 @@ internal class AppShell(
             object : NavHost.Callbacks {
                 override val preferences: UserPreferences? get() = deps.userPreferences.value
 
-                override fun menuSession(destination: Destination): NavHost.MenuSession? {
+                private fun verifiedAdultSession(): NavHost.MenuSession? {
                     val repository = deps.serverRepository
                     val epoch = repository.sessionEpoch.value
                     val user = repository.currentUser ?: return null
@@ -149,13 +206,18 @@ internal class AppShell(
                     ) {
                         return null
                     }
-                    val drawer = deps.navDrawerService.state.value
-                    if (drawer.items.none { it is ServerNavDrawerItem && it.destination == destination } &&
-                        drawer.moreItems.none { it is ServerNavDrawerItem && it.destination == destination }
-                    ) {
-                        return null
-                    }
                     return NavHost.MenuSession(epoch, user.rowId, policy, preferences ?: return null)
+                }
+
+                override fun adultSession(destination: Destination): NavHost.MenuSession? = verifiedAdultSession()
+
+                override fun menuSession(destination: Destination): NavHost.MenuSession? {
+                    val session = verifiedAdultSession() ?: return null
+                    val drawer = deps.navDrawerService.state.value
+                    val onDrawer =
+                        drawer.items.any { matchesDrawerDestination(it, destination) } ||
+                            drawer.moreItems.any { matchesDrawerDestination(it, destination) }
+                    return if (onDrawer) session else null
                 }
 
                 override fun pageStyle(
@@ -178,7 +240,7 @@ internal class AppShell(
                     activity.lifecycleScope.launch(Dispatchers.Main.immediate) { deps.backdropService.restore(backdrop) }
                 }
 
-                override fun menuHasFocus(): Boolean = menu.hasFocus()
+                override fun menuHasFocus(): Boolean = menuView?.hasFocus() == true
 
                 override fun onTopChanged(
                     top: DestinationFragment,
@@ -230,25 +292,8 @@ internal class AppShell(
         appLayer.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
 
         appLayer.addView(backdrop, matchParent())
-        appLayer.addView(
-            menu,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START),
-        )
         appLayer.addView(pages, matchParent())
-        christmas?.let { appLayer.addView(it, matchParent()) }
-        clock.setPadding(context.dp(24), context.dp(16), context.dp(24), context.dp(16))
-        appLayer.addView(
-            clock,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END,
-            ),
-        )
         appLayer.addView(chipLayer, matchParent())
-        appLayer.addView(coachOverlay, matchParent())
-        menu.visibility = View.GONE
-        clock.visibility = View.GONE
 
         // Before the preferences are read: a black page with a spinner, shown only if it takes over 500 ms
         prefsLoading.setBackgroundColor(0xFF000000.toInt())
@@ -262,8 +307,6 @@ internal class AppShell(
         prefsLoading.visibility = View.GONE
         root.addView(prefsLoading, matchParent())
 
-        menu.onOpenFractionChanged = { f -> slidePages(f) }
-        coachOverlay.scope = activity.lifecycleScope
         root.viewTreeObserver.addOnGlobalFocusChangeListener { _, newFocus -> onGlobalFocus(newFocus) }
     }
 
@@ -271,15 +314,36 @@ internal class AppShell(
 
     /** Start following the preferences, setup destination, back stack and backdrop */
     fun start() {
-        menu.listener = menuListener
         activity.lifecycle.addObserver(lifecycleObserver)
-        christmas?.let {
+        if (BuildConfig.FLAVOR == "weaselfin") {
             activity.lifecycle.addObserver(Christmas.calendar(context))
-            activity.lifecycle.addObserver(it)
+            Christmas.observe(root) { active ->
+                if (active) {
+                    ensureChristmas()?.let { overlay ->
+                        when (christmasMode) {
+                            CHRISTMAS_SETUP -> overlay.showSetup()
+                            CHRISTMAS_PAGE -> overlay.showPage(christmasPage)
+                            else -> overlay.showPage(null)
+                        }
+                    }
+                }
+            }
+        }
+        val appCtx = context.applicationContext
+        activity.lifecycleScope.launchIO {
+            // Let Room, DataStore and the cold TLS handshake own the first 120ms of CPU/IO,
+            // then warm Android's thread-safe TypefaceCompat cache (critical Home UI fonts first)
+            // during the remaining network RTT before Home paints.
+            delay(FONT_PRELOAD_DELAY_MS)
+            if (AppTheme.useWeaselFonts) {
+                for (name in PRELOAD_FONTS) {
+                    val id = appCtx.resources.getIdentifier(name, "font", appCtx.packageName)
+                    if (id != 0) runCatching { ResourcesCompat.getFont(appCtx, id) }
+                }
+            }
+            runCatching { ResourcesCompat.getFont(appCtx, R.font.fa_solid_900) }
         }
         val scope = activity.lifecycleScope
-        // Collected on Main (not Main.immediate), so a page that navigates while it is being created never re-enters
-        // the fragment transaction that creates it
         scope.launch(Dispatchers.Main) {
             delay(500)
             if (preferences == null) {
@@ -294,11 +358,14 @@ internal class AppShell(
             deps.userPreferences.filterNotNull().first()
             deps.setupNavigationManager.backStackFlow.collect { stack -> stack.firstOrNull()?.let { onSetupDestination(it) } }
         }
-        scope.launch(Dispatchers.Main) {
+        // Collected on Main.immediate to avoid a Looper hop on every navigation; NavHost.apply guards re-entrancy
+        scope.launch(Dispatchers.Main.immediate) {
             deps.navigationManager.backStackFlow.collect { stack -> if (appActive) navHost.apply(stack) }
         }
         scope.launch(Dispatchers.Main) {
-            combine(deps.navDrawerService.state, deps.homeSettingsService.currentSettings) { _, _ -> }.collect {
+            combine(deps.navDrawerService.state, deps.homeSettingsService.currentSettings) { drawer, home ->
+                drawer to home
+            }.distinctUntilChanged().collect {
                 if (appActive) navHost.refreshStyles()
             }
         }
@@ -339,16 +406,21 @@ internal class AppShell(
             content.visibility = View.VISIBLE
             root.setBackgroundColor(AppTheme.palette.surface)
         }
-        clock.visibility = if (menu.visibility == View.VISIBLE && app.interfacePreferences.showClock) View.VISIBLE else View.GONE
+        if (menuView?.visibility == View.VISIBLE && app.interfacePreferences.showClock) {
+            ensureClock().visibility = View.VISIBLE
+        } else {
+            clockView?.visibility = View.GONE
+        }
     }
 
     private fun onThemeChanged() {
         // The old MainContent Surface: the theme's surface colour under everything
         if (preferences != null) root.setBackgroundColor(AppTheme.palette.surface)
-        menu.onThemeChanged()
-        clock.onThemeChanged()
+        menuView?.onThemeChanged()
+        clockView?.onThemeChanged()
         backdrop.onThemeChanged()
         if (appActive) {
+            navHost.discardLibrary()
             navHost.refreshStyles()
             navHost.pages.forEach { f -> f.view?.let { layoutPage(f, it) } }
         }
@@ -361,11 +433,11 @@ internal class AppShell(
         Timber.d("Setup layer: %s", destination)
         setupShown = destination
         // Keep a single snowfall layer. In the signed-in app the clock and prompts stay above it.
-        christmas?.let { overlay ->
+        ensureChristmas()?.let { overlay ->
             val signedIn = destination is SetupDestination.AppContent
             val parent = if (signedIn) appLayer else content
             if (overlay.parent !== parent) {
-                (overlay.parent as ViewGroup).removeView(overlay)
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
                 val anchor = if (signedIn) pages else setupLayer
                 parent.addView(overlay, parent.indexOfChild(anchor) + 1, matchParent())
             }
@@ -373,20 +445,28 @@ internal class AppShell(
         when (destination) {
             SetupDestination.Loading -> {
                 leaveAppContent()
-                christmas?.showPage(null)
+                christmasMode = CHRISTMAS_HIDDEN
+                christmasPage = null
+                christmasView?.showPage(null)
                 showSetupFragment(null)
                 fade(loadingLayer, true)
             }
 
             SetupDestination.ServerList, is SetupDestination.UserList -> {
                 leaveAppContent()
-                christmas?.showSetup()
+                christmasMode = CHRISTMAS_SETUP
+                christmasPage = null
+                ensureChristmas()?.showSetup()
                 fade(loadingLayer, false)
                 showSetupFragment(destination)
             }
 
             is SetupDestination.AppContent -> {
-                if (!appActive) christmas?.showPage(null)
+                if (!appActive) {
+                    christmasMode = CHRISTMAS_HIDDEN
+                    christmasPage = null
+                    christmasView?.showPage(null)
+                }
                 fade(loadingLayer, false)
                 showSetupFragment(null)
                 enterAppContent(destination.current)
@@ -458,6 +538,7 @@ internal class AppShell(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         appScope = scope
         clearBackdrop()
+        val menu = ensureMenu()
         CoachMarkTargets.tour = deps.coachMarkTour.takeIf { coachMarksEnabled }
         if (coachMarksEnabled) deps.coachMarkTour.rail = menu.coachMarkRail
         appLayer.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -500,7 +581,7 @@ internal class AppShell(
 
         navHost.activate(nav.backStack.toList())
 
-        if (coachMarksEnabled) coachOverlay.start(scope)
+        if (coachMarksEnabled) ensureCoachOverlay().start(scope)
         updatePrompt.start(scope)
         val tourActive = if (coachMarksEnabled) deps.coachMarkTour.activeFlow else flowOf(false)
         val kid = current.user.profileKind == ProfileKind.KID
@@ -523,15 +604,18 @@ internal class AppShell(
         if (!appActive) return
         Timber.i("Leaving the app content")
         appActive = false
-        christmas?.showPage(null)
+        christmasMode = CHRISTMAS_HIDDEN
+        christmasPage = null
+        christmasView?.showPage(null)
         appUser = null
         chips?.stop()
         chips = null
         updatePrompt.stop()
         whatsNew.stop()
         if (coachMarksEnabled) {
-            coachOverlay.stop()
-            if (deps.coachMarkTour.rail === menu.coachMarkRail) deps.coachMarkTour.rail = null
+            coachOverlayView?.stop()
+            val rail = menuView?.coachMarkRail
+            if (rail != null && deps.coachMarkTour.rail === rail) deps.coachMarkTour.rail = null
         }
         CoachMarkTargets.tour = null
         appScope?.cancel()
@@ -550,9 +634,9 @@ internal class AppShell(
     private fun finishLeaving() {
         navHost.deactivate()
         menuHideJob?.cancel()
-        menu.closeNow()
-        menu.visibility = View.GONE
-        clock.visibility = View.GONE
+        menuView?.closeNow()
+        menuView?.visibility = View.GONE
+        clockView?.visibility = View.GONE
     }
 
     private val lifecycleObserver =
@@ -619,32 +703,92 @@ internal class AppShell(
         fragment: DestinationFragment,
         view: View,
     ) {
+        val existing = view.layoutParams as? FrameLayout.LayoutParams
         val lp =
-            (view.layoutParams as? FrameLayout.LayoutParams)
+            existing
                 ?: FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        val marginStart: Int
+        val marginEnd: Int
+        val tx: Float
         if (fragment.showsNavDrawer) {
+            val menu = ensureMenu()
             val neon = AppTheme.isNeon
-            lp.marginStart = if (neon) menu.collapsedWidthPx + context.dp(24) else menu.collapsedWidthPx + context.dp(8)
-            lp.marginEnd =
+            marginStart = if (neon) menu.collapsedWidthPx + context.dp(24) else menu.collapsedWidthPx + context.dp(8)
+            marginEnd =
                 when {
                     !neon -> context.dp(16)
                     fragment.destinationOrNull is Destination.Home -> 0
                     else -> context.dp(8)
                 }
-            view.translationX = menu.openFraction * (menu.expandedWidthPx - menu.collapsedWidthPx)
+            tx = menu.openFraction * (menu.expandedWidthPx - menu.collapsedWidthPx)
         } else {
-            lp.marginStart = 0
-            lp.marginEnd = 0
-            view.translationX = 0f
+            marginStart = 0
+            marginEnd = 0
+            tx = 0f
         }
-        view.layoutParams = lp
+        if (view.translationX != tx) view.translationX = tx
+        if (existing == null || lp.marginStart != marginStart || lp.marginEnd != marginEnd) {
+            lp.marginStart = marginStart
+            lp.marginEnd = marginEnd
+            view.layoutParams = lp
+        }
     }
 
     /** The open menu pushes the pages right by the difference between its widths */
     private fun slidePages(fraction: Float) {
+        val menu = menuView ?: return
         val dx = fraction * (menu.expandedWidthPx - menu.collapsedWidthPx)
         navHost.pages.forEach { f -> if (f.showsNavDrawer) f.view?.translationX = dx }
     }
+
+    private fun matchesDrawerDestination(
+        item: NavDrawerItem,
+        destination: Destination,
+    ): Boolean =
+        when (item) {
+            is ServerNavDrawerItem -> item.destination == destination
+            NavDrawerItem.Favorites -> destination == Destination.Favorites
+            NavDrawerItem.Discover -> destination is Destination.Discover && destination.focusRequestId == null
+            NavDrawerItem.More -> false
+        }
+
+    private fun expectedSelectedIndex(): Int? {
+        val service = deps.navDrawerService.state.value
+        val items = service.items
+        val moreItems = service.moreItems
+        val backstack = nav.backStack
+        for (i in backstack.lastIndex downTo 0) {
+            val key = backstack[i]
+            when (key) {
+                is Destination.Home -> {
+                    return HOME_INDEX
+                }
+
+                is Destination.Search -> {
+                    return SEARCH_INDEX
+                }
+
+                else -> {
+                    val idx = items.indexOfFirst { matchesDrawerDestinationForHighlight(it, key) }
+                    if (idx >= 0) return idx
+                    val moreIdx = moreItems.indexOfFirst { matchesDrawerDestinationForHighlight(it, key) }
+                    if (moreIdx >= 0) return items.size + moreIdx
+                }
+            }
+        }
+        return null
+    }
+
+    private fun matchesDrawerDestinationForHighlight(
+        item: NavDrawerItem,
+        destination: Destination,
+    ): Boolean =
+        when (item) {
+            is ServerNavDrawerItem -> item.destination == destination
+            NavDrawerItem.Favorites -> destination == Destination.Favorites
+            NavDrawerItem.Discover -> destination is Destination.Discover
+            NavDrawerItem.More -> false
+        }
 
     /** Home was chosen in the menu: the Home page shown next takes focus ([onTopChanged]) */
     private var focusHomeFromMenu = false
@@ -654,7 +798,9 @@ internal class AppShell(
         pop: Boolean,
     ) {
         val destination = top.destinationOrNull ?: return
-        christmas?.showPage(destination)
+        christmasMode = CHRISTMAS_PAGE
+        christmasPage = destination
+        ensureChristmas()?.showPage(destination)
         if (!mayOpenPage(destination)) kidGuard.leave(destination)
         if (focusHomeFromMenu) {
             focusHomeFromMenu = false
@@ -663,12 +809,20 @@ internal class AppShell(
         val showClock = preferences?.appPreferences?.interfacePreferences?.showClock == true
         menuHideJob?.cancel()
         if (top.showsNavDrawer) {
+            val menu = ensureMenu()
             if (menu.visibility != View.VISIBLE) {
                 menu.visibility = View.VISIBLE
-                if (showClock) clock.visibility = View.VISIBLE
+                val clock = if (showClock) ensureClock().also { it.visibility = View.VISIBLE } else null
                 if (!pop) {
                     // The page fades in with its menu, as each Compose page carried its own
-                    listOf<View>(menu, clock).forEach {
+                    menu.alpha = 0f
+                    menu
+                        .animate()
+                        .alpha(1f)
+                        .setDuration(PAGE_MS)
+                        .setInterpolator(FAST_OUT_SLOW_IN)
+                        .start()
+                    clock?.let {
                         it.alpha = 0f
                         it
                             .animate()
@@ -679,36 +833,50 @@ internal class AppShell(
                     }
                 } else {
                     menu.alpha = 1f
-                    clock.alpha = 1f
+                    clock?.alpha = 1f
                 }
             } else {
-                clock.visibility = if (showClock) View.VISIBLE else View.GONE
+                if (showClock) ensureClock().visibility = View.VISIBLE else clockView?.visibility = View.GONE
             }
-            menuViewModel?.updateSelectedIndex()
-        } else if (menu.visibility == View.VISIBLE) {
-            // A full-screen page covers the menu as it fades in, then the menu goes; going back to one, the menu fades
-            // out with the page that carried it
-            val hide = {
-                menu.closeNow()
-                menu.visibility = View.GONE
-                clock.visibility = View.GONE
-                menu.alpha = 1f
-                clock.alpha = 1f
+            menuViewModel?.let { vm ->
+                val expected = expectedSelectedIndex()
+                if (expected != null) {
+                    if (vm.state.value.selectedIndex != expected) vm.setIndex(expected)
+                } else {
+                    vm.updateSelectedIndex()
+                }
             }
-            if (pop) {
-                listOf<View>(menu, clock).forEach {
-                    it
+        } else {
+            val menu = menuView
+            if (menu != null && menu.visibility == View.VISIBLE) {
+                val clock = clockView
+                // A full-screen page covers the menu as it fades in, then the menu goes; going back to one, the menu fades
+                // out with the page that carried it
+                val hide = {
+                    menu.closeNow()
+                    menu.visibility = View.GONE
+                    clock?.visibility = View.GONE
+                    menu.alpha = 1f
+                    clock?.alpha = 1f
+                }
+                if (pop) {
+                    menu
                         .animate()
                         .alpha(0f)
                         .setDuration(PAGE_MS)
                         .start()
+                    clock
+                        ?.animate()
+                        ?.alpha(0f)
+                        ?.setDuration(PAGE_MS)
+                        ?.start()
                 }
+                menuHideJob =
+                    activity.lifecycleScope.launch(Dispatchers.Main) {
+                        delay(PAGE_MS)
+                        hide()
+                    }
             }
-            menuHideJob =
-                activity.lifecycleScope.launch(Dispatchers.Main) {
-                    delay(PAGE_MS)
-                    hide()
-                }
         }
     }
 
@@ -716,9 +884,10 @@ internal class AppShell(
 
     private fun onGlobalFocus(newFocus: View?) {
         navHost.onFocusChanged(newFocus)
-        val inMenu = newFocus != null && menu.contains(newFocus)
-        if (menu.visibility == View.VISIBLE || !inMenu) {
-            menu.setOpen(inMenu)
+        val menu = menuView
+        val inMenu = newFocus != null && menu?.contains(newFocus) == true
+        if (menu?.visibility == View.VISIBLE || !inMenu) {
+            menu?.setOpen(inMenu)
             backdrop.setDrawerOpen(inMenu)
         }
         chips?.environment?.let { it.value = it.value + 1 }
@@ -734,6 +903,7 @@ internal class AppShell(
         result: View?,
     ): View? {
         if (focused == null) return result
+        val menu = menuView ?: return result
         if (menu.contains(focused)) {
             return when (direction) {
                 View.FOCUS_RIGHT -> {
@@ -762,6 +932,14 @@ internal class AppShell(
                 }
             }
         }
+        if (direction == View.FOCUS_LEFT && isInPages(focused)) {
+            // SideMenuView keeps its column at expandedWidthPx while clipped closed so opening never
+            // relayouts. Search inside pages first so the hidden wide column cannot steal LEFT from
+            // an inner control, and open the drawer whenever focus reaches the page's left edge.
+            val nextInPages = FocusFinder.getInstance().findNextFocus(pages, focused, View.FOCUS_LEFT)
+            if (nextInPages != null) return nextInPages
+            if (menu.visibility == View.VISIBLE) return menu.fallbackEntryTarget() ?: result
+        }
         if (result != null && menu.contains(result)) {
             if ((direction == View.FOCUS_UP || direction == View.FOCUS_DOWN) && isInPages(focused)) {
                 // UP/DOWN stay in the page; only LEFT opens the menu. The menu's rows span its open width under the
@@ -785,7 +963,10 @@ internal class AppShell(
     }
 
     /** Open the side menu on the current section, for screens (eg LEFT at a row's first card) */
-    fun focusNavDrawer(): Boolean = appActive && menu.visibility == View.VISIBLE && menu.focusEntry()
+    fun focusNavDrawer(): Boolean {
+        val menu = menuView ?: return false
+        return appActive && menu.visibility == View.VISIBLE && menu.focusEntry()
+    }
 
     // ---- Keys & BACK ----
 
@@ -806,12 +987,13 @@ internal class AppShell(
         val top = navHost.top
         if (top != null && top.onBackPressed()) return
         val vm = menuViewModel
-        if (menu.isOpen && vm != null && vm.state.value.moreExpanded) {
+        val menu = menuView
+        if (menu?.isOpen == true && vm != null && vm.state.value.moreExpanded) {
             vm.setShowMore(false)
             return
         }
         // If the user presses back while on the home page, open the nav drawer, another back press will quit the app
-        if (!menu.isOpen && top != null && top.showsNavDrawer && top.destinationOrNull is Destination.Home) {
+        if (menu != null && !menu.isOpen && top != null && top.showsNavDrawer && top.destinationOrNull is Destination.Home) {
             menu.focusEntry()
             return
         }
@@ -917,6 +1099,11 @@ internal class AppShell(
         private const val SETUP_TAG = "lb_setup:"
         private const val SETUP_FADE_MS = 150L
         private const val PAGE_MS = 150L
+        private const val CHRISTMAS_HIDDEN = 0
+        private const val CHRISTMAS_SETUP = 1
+        private const val CHRISTMAS_PAGE = 2
+        private const val FONT_PRELOAD_DELAY_MS = 120L
+        private val PRELOAD_FONTS = arrayOf("exo2_regular", "exo2_semibold", "audiowide_regular", "exo2_medium", "exo2_bold")
         private val FAST_OUT_SLOW_IN = android.view.animation.PathInterpolator(.4f, 0f, .2f, 1f)
 
         /** Setup fragments a recreated activity restored: the shell shows the current one again itself */

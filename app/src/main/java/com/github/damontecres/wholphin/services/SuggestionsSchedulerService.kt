@@ -46,11 +46,15 @@ class SuggestionsSchedulerService
 
         init {
             activity.lifecycleScope.launch(dispatcher + ExceptionHandler()) {
+                var hadSession = false
                 serverRepository.current.collect { user ->
                     Timber.v("New user %s", user?.user?.id)
                     if (user == null) {
-                        workManagerProvider.get().cancelUniqueWork(SuggestionsWorker.WORK_NAME)
+                        if (hadSession) {
+                            workManagerProvider.get().cancelUniqueWork(SuggestionsWorker.WORK_NAME)
+                        }
                     } else {
+                        hadSession = true
                         activity.lifecycleScope.launch(dispatcher + ExceptionHandler()) {
                             scheduleWork(user.user.id, user.server.id)
                         }

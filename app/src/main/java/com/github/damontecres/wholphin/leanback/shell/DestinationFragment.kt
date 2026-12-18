@@ -86,6 +86,24 @@ abstract class DestinationFragment : Fragment() {
     /** The view stays attached outside the stack. Stop its work until the next menu entry. */
     internal open fun onKeptFromMenu() {}
 
+    /**
+     * Opt in while this page is ready to stay attached after being popped (e.g. adult streaming
+     * collection or movie details) so reopening the exact same destination skips re-creation.
+     */
+    open fun canReuseOnPop(): Boolean = false
+
+    /** The view stays attached outside the stack after a pop. Stop active work until reopened. */
+    open fun onKeptOnPop() {}
+
+    /**
+     * Called right before a pop-retained page is brought back on screen for [destination].
+     * Return false to reject reuse and create a fresh fragment instead.
+     */
+    open fun preparePopReopen(destination: Destination): Boolean = preparePopReopen()
+
+    /** No-arg overload for pages that do not inspect the incoming destination hints. */
+    open fun preparePopReopen(): Boolean = true
+
     /** The view that had focus when this screen was hidden, restored by [onScreenFocus] */
     internal var lastFocused: View? = null
 

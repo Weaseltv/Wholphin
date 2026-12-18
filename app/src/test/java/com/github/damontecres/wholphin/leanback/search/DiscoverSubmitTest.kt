@@ -12,6 +12,7 @@ import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.RequestProgressState
 import com.github.damontecres.wholphin.services.RequestsState
 import com.github.damontecres.wholphin.ui.discover.DiscoverSearchViewModel
+import com.github.damontecres.wholphin.ui.discover.RequestsQueueUiState
 import com.github.damontecres.wholphin.ui.discover.SeerrRequestsViewModel
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.search.SearchResult
@@ -49,6 +50,8 @@ class DiscoverSubmitTest {
         every { requests.requests.state } returns MutableStateFlow(RequestsState())
         every { requests.requests.progress.state } returns MutableStateFlow(RequestProgressState())
         every { requests.actionError } returns MutableStateFlow(null)
+        every { requests.queueState } returns MutableStateFlow(RequestsQueueUiState())
+        every { requests.currentQueueSnapshot() } returns RequestsQueueUiState()
 
         val screen = spyk(DiscoverFragment())
         every { screen.requireContext() } returns activity

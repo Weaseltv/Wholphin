@@ -7,6 +7,7 @@ import com.github.damontecres.wholphin.data.model.SeerrItemType
 import com.github.damontecres.wholphin.data.model.TitleKey
 import com.github.damontecres.wholphin.data.model.monitoredTitle
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
+import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
@@ -43,6 +44,8 @@ internal class RequestResultRows(
     ) {
         // Opening the queue or a library-only search needs neither horizontal grid.
         val cards by lazy(LazyThreadSafetyMode.NONE) { CardRowView(context) }
+        private var setupDone = false
+        private var lastPageStyle: PageStyle? = null
         val adapter =
             CardRowAdapter(
                 cardPresenter<DiscoverItem, DiscoverItemCardView>(::DiscoverItemCardView) { card, item, _, _ ->
@@ -55,14 +58,18 @@ internal class RequestResultRows(
                 ),
             )
 
-        fun setup() {
-            cards.setup(context.getString(title), screen.pageStyle.sectionAccent, screen.pageStyle, style)
+        fun setup(force: Boolean = false) {
+            val currentStyle = screen.pageStyle
+            if (!force && setupDone && lastPageStyle == currentStyle) return
+            setupDone = true
+            lastPageStyle = currentStyle
+            cards.setup(context.getString(title), currentStyle.sectionAccent, currentStyle, style)
         }
 
         fun bind(items: List<DiscoverItem>) {
             // A previously populated row must still release its cards and poster bindings.
             if (items.isEmpty() && adapter.items.isEmpty()) return
-            setup()
+            if (items.isNotEmpty()) setup()
             cards.setCards(adapter, items)
             if (items.isNotEmpty()) cards.strip.selectedPosition = 0
         }
@@ -113,7 +120,7 @@ internal class RequestResultRows(
     fun restyle() {
         for (row in listOf(movies, series)) {
             if (row.adapter.items.isEmpty()) continue
-            row.setup()
+            row.setup(force = true)
             row.adapter.notifyDataSetChanged()
         }
     }

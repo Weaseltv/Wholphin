@@ -353,22 +353,14 @@ class ExpandablePlayButtonsView(
         DetailButtons.play(context, R.string.play, R.drawable.lb_widget_ctl_ic_play_arrow) {
             actions.playOnClick(state?.resumePosition ?: Duration.ZERO)
         }
-    private val restartButton: ExpandableButton =
-        DetailButtons.play(context, R.string.restart, R.drawable.lb_widget_ctl_ic_refresh, mirror = true) {
-            actions.playOnClick(Duration.ZERO)
-        }
-    private val versionButton: ExpandableButton =
-        DetailButtons.fa(context, R.string.version, R.string.fa_file_video) {
-            val s = state ?: return@fa
-            DetailButtons.showVersionChooser(this.versionAnchor(), s.mediaSources, s.chosenStreams, actions.onChooseVersion)
-        }
+    private var restartButton: ExpandableButton? = null
+    private var versionButton: ExpandableButton? = null
     private val favoriteButton: ExpandableButton =
         DetailButtons.fa(context, R.string.add_favorite, R.string.fa_heart) { actions.favoriteOnClick() }
     private val watchedButton: ExpandableButton =
         DetailButtons.fa(context, R.string.mark_watched, R.string.fa_eye_slash) { actions.watchOnClick() }
-    private val trailerHolder = DetailButtons.trailers(context, actions.trailerOnClick)
-    private val deleteButton: ExpandableButton =
-        DetailButtons.delete(context, title = { state?.title ?: "" }) { actions.onConfirmDelete() }
+    private var trailerHolder: TrailerButtonHolder? = null
+    private var deleteButton: ExpandableButton? = null
     private val moreButton: ExpandableButton =
         DetailButtons.play(
             context,
@@ -385,12 +377,8 @@ class ExpandablePlayButtonsView(
         setPaddingRelative(0, 0, 0, context.dp(bottomPaddingDp))
         listOf(
             playButton,
-            restartButton,
-            versionButton,
             favoriteButton,
             watchedButton,
-            trailerHolder.button,
-            deleteButton,
             moreButton,
         ).forEach { button ->
             addButton(button)
@@ -400,7 +388,49 @@ class ExpandablePlayButtonsView(
         reportDetailActionHeight()
     }
 
-    private fun versionAnchor(): View = versionButton
+    private fun insertButtonAt(
+        button: ExpandableButton,
+        index: Int,
+    ) {
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        if (index in 0..strip.childCount) strip.addView(button, index, lp) else strip.addView(button, lp)
+        button.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) actions.onButtonFocused() }
+    }
+
+    private fun ensureRestartButton(): ExpandableButton =
+        restartButton ?: DetailButtons
+            .play(context, R.string.restart, R.drawable.lb_widget_ctl_ic_refresh, mirror = true) {
+                actions.playOnClick(Duration.ZERO)
+            }.also { button ->
+                restartButton = button
+                insertButtonAt(button, strip.indexOfChild(playButton) + 1)
+            }
+
+    private fun ensureVersionButton(): ExpandableButton =
+        versionButton ?: DetailButtons
+            .fa(context, R.string.version, R.string.fa_file_video) {
+                val s = state ?: return@fa
+                DetailButtons.showVersionChooser(this.versionAnchor(), s.mediaSources, s.chosenStreams, actions.onChooseVersion)
+            }.also { button ->
+                versionButton = button
+                insertButtonAt(button, strip.indexOfChild(favoriteButton))
+            }
+
+    private fun ensureTrailerHolder(): TrailerButtonHolder =
+        trailerHolder ?: DetailButtons.trailers(context, actions.trailerOnClick).also { holder ->
+            trailerHolder = holder
+            insertButtonAt(holder.button, strip.indexOfChild(watchedButton) + 1)
+        }
+
+    private fun ensureDeleteButton(): ExpandableButton =
+        deleteButton ?: DetailButtons
+            .delete(context, title = { state?.title ?: "" }) { actions.onConfirmDelete() }
+            .also { button ->
+                deleteButton = button
+                insertButtonAt(button, strip.indexOfChild(moreButton))
+            }
+
+    private fun versionAnchor(): View = versionButton ?: playButton
 
     /** Lay the row out bled [BUTTON_GLOW_ROOM_DP] past the start edge of the space it is given */
     fun bledLayoutParams(): ViewGroup.MarginLayoutParams =
@@ -412,12 +442,22 @@ class ExpandablePlayButtonsView(
         state = new
         val resumed = new.resumePosition > Duration.ZERO
         playButton.setTitle(if (resumed) R.string.resume else R.string.play)
-        if (!resumed && restartButton.hasFocus()) {
-            // Reset focus if the restart button was focused and it is going to disappear
-            playButton.requestFocus()
+        if (resumed) {
+            ensureRestartButton().visibility = View.VISIBLE
+        } else {
+            restartButton?.let { button ->
+                if (button.hasFocus()) {
+                    // Reset focus if the restart button was focused and it is going to disappear
+                    playButton.requestFocus()
+                }
+                button.visibility = View.GONE
+            }
         }
-        restartButton.visibility = if (resumed) View.VISIBLE else View.GONE
-        versionButton.visibility = if (new.mediaSources.size > 1) View.VISIBLE else View.GONE
+        if (new.mediaSources.size > 1) {
+            ensureVersionButton().visibility = View.VISIBLE
+        } else {
+            versionButton?.visibility = View.GONE
+        }
         DetailButtons.updateFa(
             favoriteButton,
             context.getString(if (new.favorite) R.string.remove_favorite else R.string.add_favorite),
@@ -431,12 +471,19 @@ class ExpandablePlayButtonsView(
         )
         val trailers = new.trailers
         if (trailers != null) {
-            trailerHolder.bind(trailers)
-            trailerHolder.button.visibility = View.VISIBLE
+            val holder = ensureTrailerHolder()
+            holder.bind(trailers)
+            holder.button.visibility = View.VISIBLE
         } else {
-            trailerHolder.button.visibility = View.GONE
+            trailerHolder?.button?.visibility = View.GONE
         }
-        if (!new.canDelete && deleteButton.hasFocus()) playButton.requestFocus()
-        deleteButton.visibility = if (new.canDelete) View.VISIBLE else View.GONE
+        if (new.canDelete) {
+            ensureDeleteButton().visibility = View.VISIBLE
+        } else {
+            deleteButton?.let { button ->
+                if (button.hasFocus()) playButton.requestFocus()
+                button.visibility = View.GONE
+            }
+        }
     }
 }
