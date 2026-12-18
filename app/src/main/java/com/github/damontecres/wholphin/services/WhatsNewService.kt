@@ -50,8 +50,18 @@ private val notes1256 =
         "You can see request progress in search results and on title pages.",
     )
 
+private val notes1259 =
+    listOf(
+        "Libraries, Collections, and Watchlist open much faster.",
+        "Movie and TV show pages appear right away when you pick a title.",
+        "Streaming service pages open sooner and switch between movies, shows, and sort lists right away.",
+        "Search shows feedback right away and finds library matches faster while you type.",
+        "Requests and Home posters load sooner when you open WeaselPlex.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.59" to notes1259,
         "1.2.58" to notes1256,
         "1.2.57" to notes1256,
         "1.2.56" to notes1256,
