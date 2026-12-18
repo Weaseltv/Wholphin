@@ -120,7 +120,9 @@ class AppSettingsFragment : SettingsPageFragment() {
     private val dialogs = mutableListOf<Dialog>()
     private var refreshPosted = false
     private var initialSideEffectsPosted = false
+    private var wantExternalPlayersCollector = false
     private var collectingExternalPlayers = false
+    private var wantLocaleCollector = false
     private var collectingLocale = false
     private var wantProfileCollectors = false
     private var collectingProfile = false
@@ -840,10 +842,7 @@ class AppSettingsFragment : SettingsPageFragment() {
         pref: AppPreference<AppPreferences, *>,
     ): Preference {
         viewModel.loadExternalPlayersIfNeeded()
-        if (!collectingExternalPlayers && view != null) {
-            collectingExternalPlayers = true
-            viewModel.externalPlayers.collectWhileStarted { scheduleRefreshScreens() }
-        }
+        ensureExternalPlayersCollector()
         val ctx = fragment.preferenceManager.context
 
         @Suppress("UNCHECKED_CAST")
@@ -887,10 +886,7 @@ class AppSettingsFragment : SettingsPageFragment() {
     /** The interface language: the app's locales by their own name, with the English name below */
     private fun languageRow(fragment: SettingsListFragment): Preference {
         localeViewModel.loadAvailableLocalesIfNeeded()
-        if (!collectingLocale && view != null) {
-            collectingLocale = true
-            localeViewModel.state.collectWhileStarted { scheduleRefreshScreens() }
-        }
+        ensureLocaleCollector()
         val ctx = fragment.preferenceManager.context
         return SettingsListPreference(ctx).also { row ->
             row.title = getString(R.string.user_interface_language)
@@ -1113,6 +1109,20 @@ class AppSettingsFragment : SettingsPageFragment() {
         }
     }
 
+    private fun ensureExternalPlayersCollector() {
+        wantExternalPlayersCollector = true
+        if (collectingExternalPlayers || view == null) return
+        collectingExternalPlayers = true
+        viewModel.externalPlayers.collectWhileStarted { scheduleRefreshScreens() }
+    }
+
+    private fun ensureLocaleCollector() {
+        wantLocaleCollector = true
+        if (collectingLocale || view == null) return
+        collectingLocale = true
+        localeViewModel.state.collectWhileStarted { scheduleRefreshScreens() }
+    }
+
     private fun ensureProfileCollectors() {
         wantProfileCollectors = true
         if (collectingProfile || view == null) return
@@ -1234,6 +1244,8 @@ class AppSettingsFragment : SettingsPageFragment() {
         }
         requestStatus.state.drop(1).collectWhileStarted { scheduleRefreshScreens() }
 
+        if (wantExternalPlayersCollector) ensureExternalPlayersCollector()
+        if (wantLocaleCollector) ensureLocaleCollector()
         if (wantProfileCollectors) ensureProfileCollectors()
         if (wantReleaseNotesCollector) ensureReleaseNotesCollector()
         if (wantSeerrConnectionCollector) ensureSeerrConnectionCollector()

@@ -554,6 +554,12 @@ internal class SettingsMultiListPreference(
         initRow(accent)
     }
 
+    override fun onSetInitialValue(defaultValue: Any?) {
+        @Suppress("UNCHECKED_CAST")
+        val initial = (defaultValue as? Set<String>) ?: emptySet()
+        values = getPersistedStringSet(initial) ?: emptySet()
+    }
+
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.bindSettingsRow(this)

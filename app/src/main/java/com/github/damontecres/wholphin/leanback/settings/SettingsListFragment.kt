@@ -17,13 +17,13 @@ import androidx.core.os.bundleOf
 import androidx.leanback.preference.BaseLeanbackPreferenceFragmentCompat
 import androidx.leanback.widget.BaseGridView
 import androidx.leanback.widget.VerticalGridView
-import androidx.preference.PreferenceDataStore
 import androidx.preference.PreferenceGroupAdapter
 import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
 import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.theme.dp
+import org.xmlpull.v1.XmlPullParser
 
 /**
  * What a [SettingsListFragment] needs from the fragment that hosts it: a settings page ([SettingsPageFragment]) or a
@@ -140,12 +140,12 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
         rootKey: String?,
     ) {
         val manager = preferenceManager
-        // Settings rows are backed by AppPreferences DataStore, never default SharedPreferences.
-        // Assigning a no-op PreferenceDataStore avoids synchronous SharedPreferences XML disk reads on Main.
-        manager.preferenceDataStore = NoOpPreferenceDataStore
+        // Every settings row sets isPersistent = false so AndroidX never touches SharedPreferences.
+        // Leave manager.preferenceDataStore null: assigning a PreferenceDataStore makes Preference.dispatchSetInitialValue
+        // call onSetInitialValue(true, null) even on non-persistent rows, which crashes MultiSelectListPreference.setValues(null).
         // Inserted and removed rows keep the focused row (stable preference identities)
         manager.preferenceComparisonCallback = PreferenceManager.SimplePreferenceComparisonCallback()
-        val screen = manager.createPreferenceScreen(manager.context)
+        val screen = manager.createPreferenceScreen(manager.context).apply { isPersistent = false }
         page.buildScreen(this, screenKey, screen)
         title = page.screenTitle(screenKey)
         refresh()
@@ -426,8 +426,6 @@ class SettingsListFragment : BaseLeanbackPreferenceFragmentCompat() {
     }
 }
 
-private object NoOpPreferenceDataStore : PreferenceDataStore()
-
 /**
  * Preference theme wrapper shared across a settings page's columns that supplies [SettingsLayoutInflater] so hot
  * section-card row/category/switch layouts are constructed in code without XML pull-parsing or reflection.
@@ -456,7 +454,11 @@ private class SettingsLayoutInflater(
     original: LayoutInflater,
     newContext: Context,
 ) : LayoutInflater(original, newContext) {
-    override fun cloneInContext(newContext: Context): LayoutInflater = SettingsLayoutInflater(this, newContext)
+    // Delegate XML fallbacks to a cloned platform PhoneLayoutInflater so unqualified framework tags
+    // (<LinearLayout>, <FrameLayout>, <EditText>, etc.) resolve android.widget.* normally.
+    private val delegate: LayoutInflater = original.cloneInContext(newContext)
+
+    override fun cloneInContext(newContext: Context): LayoutInflater = SettingsLayoutInflater(delegate, newContext)
 
     override fun inflate(
         resource: Int,
@@ -501,9 +503,15 @@ private class SettingsLayoutInflater(
             }
 
             else -> {
-                super.inflate(resource, root, attachToRoot)
+                delegate.inflate(resource, root, attachToRoot)
             }
         }
+
+    override fun inflate(
+        parser: XmlPullParser,
+        root: ViewGroup?,
+        attachToRoot: Boolean,
+    ): View = delegate.inflate(parser, root, attachToRoot)
 
     private fun attachOrReturn(
         view: View,
