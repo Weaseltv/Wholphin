@@ -534,10 +534,11 @@ internal class RequestNotificationCardView(
         poster.scaleType = ImageView.ScaleType.CENTER_CROP
         posterBox.addView(poster, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         posterBox.clipChildren = false
-        val snow = ImageView(context).apply {
-            translationY = -context.dpF(9f)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
+        val snow =
+            ImageView(context).apply {
+                translationY = -context.dpF(9f)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
         posterBox.addView(snow, FrameLayout.LayoutParams(context.dp(48), context.dp(14)))
         Christmas.observe(snow) { active -> snow.setImageDrawable(if (active) Christmas.drawable(context, "snow") else null) }
         label(more)
