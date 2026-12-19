@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.ui.playback
 
 import android.content.Context
+import android.media.AudioManager
 import android.media.MediaCodecList
 import android.os.Build
 import android.widget.Toast
@@ -45,6 +46,7 @@ import com.github.damontecres.wholphin.preferences.ShowNextUpWhen
 import com.github.damontecres.wholphin.preferences.SkipSegmentBehavior
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.preferences.enabled
+import com.github.damontecres.wholphin.preferences.get
 import com.github.damontecres.wholphin.services.ActivePlaybackRegistry
 import com.github.damontecres.wholphin.services.DatePlayedService
 import com.github.damontecres.wholphin.services.DeviceProfileService
@@ -53,6 +55,7 @@ import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.services.KeepScreenOnService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.PlayRequestMapper
+import com.github.damontecres.wholphin.services.PlaybackDiagnosticsRecorder
 import com.github.damontecres.wholphin.services.PlayerFactory
 import com.github.damontecres.wholphin.services.PlaylistCreationResult
 import com.github.damontecres.wholphin.services.PlaylistCreator
@@ -164,6 +167,7 @@ class PlaybackViewModel
         private val activePlaybackRegistry: ActivePlaybackRegistry,
         private val volumeService: VolumeService,
         private val kidContentGuard: KidContentGuard,
+        private val diagnosticsRecorder: PlaybackDiagnosticsRecorder,
         @Assisted private val destination: Destination,
     ) : ViewModel(),
         Player.Listener,
@@ -320,6 +324,9 @@ class PlaybackViewModel
             activePlaybackRegistry.register(remoteHandler)
             subscribeToWebSocket()
             jobs.add(listenForTranscodeReason())
+            if (player is ExoPlayer) {
+                jobs.add(recordDiagnosticsSnapshots())
+            }
             val sessionPlayer =
                 MediaSessionPlayer(
                     player,
@@ -878,6 +885,56 @@ class PlaybackViewModel
                             subtitleIndex = subtitleIndex ?: TrackIndex.DISABLED,
                         )
 
+                    val diagVideo = source.mediaStreams?.firstOrNull { it.type == MediaStreamType.VIDEO }
+                    val diagAudio =
+                        source.mediaStreams?.firstOrNull { it.type == MediaStreamType.AUDIO && it.index == audioIndex }
+                            ?: source.mediaStreams?.firstOrNull { it.type == MediaStreamType.AUDIO }
+                    val appPrefs = preferences.appPreferences
+                    val pbPrefs = appPrefs.playbackPreferences
+                    val audioOutputsSummary =
+                        runCatching {
+                            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            am
+                                ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                                ?.filter { it.isSink }
+                                ?.joinToString("; ") { d ->
+                                    "type=${d.type} ch=${d.channelCounts.contentToString()} enc=${d.encodings.size}"
+                                }
+                        }.getOrNull()
+                    diagnosticsRecorder.startSession(
+                        PlaybackDiagnosticsRecorder.SessionHeader(
+                            backend = playback.backend.name,
+                            playMethod = transcodeType.serialName,
+                            container = source.container,
+                            videoCodec = diagVideo?.codec,
+                            videoProfile = diagVideo?.profile,
+                            videoLevel = diagVideo?.level?.toInt(),
+                            videoBitDepth = diagVideo?.bitDepth,
+                            videoResolution =
+                                if (diagVideo?.width != null && diagVideo.height != null) {
+                                    "${diagVideo.width}x${diagVideo.height}"
+                                } else {
+                                    null
+                                },
+                            videoFrameRate = diagVideo?.realFrameRate ?: diagVideo?.averageFrameRate,
+                            audioCodec = diagAudio?.codec,
+                            audioChannels = diagAudio?.channels,
+                            tunnelingEnabled = appPrefs.experimentalPreferences.get { videoTunnelingEnabled } ?: false,
+                            audioOffloadEnabled = !(appPrefs.experimentalPreferences.get { disableAudioOffload } ?: false),
+                            assPlaybackMode = pbPrefs.overrides.assPlaybackMode.name,
+                            preloadEnabled = AppPreference.PreloadVideo.getter(appPrefs),
+                            refreshRateSwitching = pbPrefs.refreshRateSwitching,
+                            resolutionSwitching = pbPrefs.resolutionSwitching,
+                            downmixStereo = pbPrefs.overrides.downmixStereo,
+                            mpvHardwareDecoding = pbPrefs.mpvOptions.enableHardwareDecoding,
+                            mpvUseGpuNext = pbPrefs.mpvOptions.useGpuNext,
+                            displayModeBefore = null,
+                            displayModeAfter = null,
+                            refreshSwitchResult = null,
+                            audioOutputs = audioOutputsSummary,
+                        ),
+                    )
+
                     preferences.appPreferences.playbackPreferences.let { prefs ->
                         source.mediaStreams
                             ?.firstOrNull { it.type == MediaStreamType.VIDEO }
@@ -1350,6 +1407,54 @@ class PlaybackViewModel
             }
         }
 
+        private fun recordDiagnosticsSnapshots(): Job =
+            viewModelScope.launchIO {
+                while (isActive) {
+                    delay(5.seconds)
+                    val exo = (if (this@PlaybackViewModel::player.isInitialized) player else null) as? ExoPlayer ?: continue
+                    val snapshot =
+                        withContext(WholphinDispatchers.Main) {
+                            if (exo.isReleased) return@withContext null
+                            val c = exo.videoDecoderCounters
+                            val avgProc =
+                                if (c != null && c.videoFrameProcessingOffsetCount > 0) {
+                                    c.totalVideoFrameProcessingOffsetUs / c.videoFrameProcessingOffsetCount
+                                } else {
+                                    null
+                                }
+                            val posSec = exo.currentPosition.coerceAtLeast(0L) / 1000L
+                            val bufSec = (exo.bufferedPosition - exo.currentPosition).coerceAtLeast(0L) / 1000L
+                            val state = exo.playbackState
+                            Triple(
+                                Triple(posSec, bufSec, state),
+                                c?.let {
+                                    intArrayOf(
+                                        it.renderedOutputBufferCount,
+                                        it.skippedOutputBufferCount,
+                                        it.droppedBufferCount,
+                                        it.droppedInputBufferCount,
+                                        it.maxConsecutiveDroppedBufferCount,
+                                    )
+                                },
+                                avgProc,
+                            )
+                        } ?: continue
+                    val (posBufState, counts, avgProc) = snapshot
+                    diagnosticsRecorder.recordSnapshot(
+                        positionSec = posBufState.first,
+                        bufferedSec = posBufState.second,
+                        preloadAheadSec = preloadManager.currentBufferedAheadSec(),
+                        playbackState = posBufState.third,
+                        renderedFrames = counts?.get(0) ?: 0,
+                        skippedFrames = counts?.get(1) ?: 0,
+                        droppedFrames = counts?.get(2) ?: 0,
+                        droppedInputFrames = counts?.get(3) ?: 0,
+                        maxConsecutiveDropped = counts?.get(4) ?: 0,
+                        avgProcessingOffsetUs = avgProc,
+                    )
+                }
+            }
+
         private fun listenForTranscodeReason(): Job =
             viewModelScope.launchIO {
                 state.map { it.currentPlayback }.collectLatest {
@@ -1523,6 +1628,9 @@ class PlaybackViewModel
 
         override fun onPlayerError(error: PlaybackException) {
             Timber.e(error, "Playback error")
+            diagnosticsRecorder.recordEvent(
+                "player_error code=${error.errorCodeName} cause=${error.cause?.javaClass?.simpleName}",
+            )
             viewModelScope.launch(WholphinDispatchers.Main + ExceptionHandler()) {
                 state.value.currentPlayback?.let {
                     when (it.playMethod) {
@@ -1682,6 +1790,7 @@ class PlaybackViewModel
                     } else {
                         decoderName
                     }
+                diagnosticsRecorder.recordEvent("decoder_${type.serialName.lowercase()}=$decoderString")
                 updateCurrentPlayback {
                     when (type) {
                         MediaType.VIDEO -> it?.copy(videoDecoder = decoderString)
@@ -1868,6 +1977,7 @@ class PlaybackViewModel
             droppedFrames: Int,
             elapsedMs: Long,
         ) {
+            diagnosticsRecorder.recordEvent("dropped_video_frames count=$droppedFrames elapsedMs=$elapsedMs")
             _state.update {
                 it.copy(
                     analyticsState =

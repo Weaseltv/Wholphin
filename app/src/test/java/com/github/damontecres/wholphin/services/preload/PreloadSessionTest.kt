@@ -751,4 +751,60 @@ class PreloadSessionTest {
         assertEquals(9, PreloadPolicy.directAhead(10_000_000, 100_000_000, 100.0, 0.0))
         assertEquals(3, PreloadPolicy.directAhead(10_000_000, 100_000_000, 100.0, 97.0))
     }
+
+    @Test(timeout = 30_000)
+    fun `HLS manifest above 2 MiB succeeds and manifest above 8 MiB falls back to normal streaming`() {
+        FakePacer().use { fake ->
+            // Build a valid ~2.5 MiB Jellyfin-style HLS playlist (previously threw "Playlist too large" at 2 MiB)
+            val longQuery = "a".repeat(800)
+            val largeManifest =
+                buildString {
+                    appendLine("#EXTM3U")
+                    appendLine("#EXT-X-VERSION:3")
+                    appendLine("#EXT-X-TARGETDURATION:3")
+                    appendLine("#EXT-X-MEDIA-SEQUENCE:0")
+                    for (i in 0 until 3000) {
+                        appendLine("#EXTINF:3.0,")
+                        appendLine("seg$i.ts?$longQuery")
+                    }
+                    appendLine("#EXT-X-ENDLIST")
+                }.toByteArray()
+            assertTrue(largeManifest.size > 2 * 1024 * 1024)
+            fake.serve = { exchange ->
+                when {
+                    exchange.requestURI.path == "/master.m3u8" -> respond(exchange, largeManifest)
+                    else -> respond(exchange, ByteArray(1024))
+                }
+            }
+            val store = PreloadStore(directory(), 100_000_000)
+            val session = session(fake, store, true)
+            session.start()
+            try {
+                val bytes = read(session.factory().createDataSource(), fake.base + "/master.m3u8")
+                assertEquals(largeManifest.size, bytes.size)
+                assertFalse(session.networkFallback)
+            } finally {
+                session.stop("test-finished")
+                session.join()
+            }
+        }
+
+        FakePacer().use { fake ->
+            val oversized = ("#EXTM3U\n" + "x".repeat(9 * 1024 * 1024)).toByteArray()
+            fake.serve = { exchange -> respond(exchange, oversized) }
+            val store = PreloadStore(directory(), 100_000_000)
+            val session = session(fake, store, true)
+            session.start()
+            try {
+                assertThrows(java.io.IOException::class.java) {
+                    read(session.factory().createDataSource(), fake.base + "/master.m3u8")
+                }
+                assertTrue("Oversized manifest should trigger network fallback", session.networkFallback)
+                assertEquals("Should not retry non-retryable oversized manifest", 1, fake.requests.size)
+            } finally {
+                session.stop("test-finished")
+                session.join()
+            }
+        }
+    }
 }
