@@ -134,6 +134,8 @@ class PreloadManager
 
         fun enabledFor(owner: Any): Boolean = session != null && playbackOwner === owner
 
+        fun currentBufferedAheadSec(): Long? = session?.bufferedAhead()
+
         val errorPolicy =
             object : DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(

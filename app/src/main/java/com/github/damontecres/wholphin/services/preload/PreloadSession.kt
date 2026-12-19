@@ -519,6 +519,11 @@ internal class PreloadSession(
                 try {
                     transferWithRetry(task)
                     if (task.playlist) synchronized(monitor) { if (urgent.isEmpty()) monitor.wait(500) }
+                } catch (ex: PlaylistUnsupported) {
+                    if (!closed && task.epoch == epoch) {
+                        Timber.tag("Preload").w("HLS playlist not pre-loadable (%s); falling back to normal streaming", ex.message)
+                        fallbackToNetwork("playlist-too-large")
+                    }
                 } catch (ex: IOException) {
                     if (!closed && task.epoch == epoch) {
                         if (media.hls) {
@@ -576,6 +581,8 @@ internal class PreloadSession(
                 return
             } catch (_: CapacityReached) {
                 return
+            } catch (ex: PlaylistUnsupported) {
+                throw ex
             } catch (ex: IOException) {
                 if (closed || task.epoch != epoch) return
                 // A canceled background direct read was preempted by a player cache miss.
@@ -702,12 +709,27 @@ internal class PreloadSession(
                 }
             }
             val memory = if (task.playlist) ByteArrayOutputStream() else null
+            if (memory != null) {
+                val contentType =
+                    response
+                        .header("Content-Type")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.lowercase()
+                if (contentType != null && (contentType.startsWith("video/") || contentType == "application/octet-stream")) {
+                    throw PlaylistUnsupported("unexpected content-type=$contentType")
+                }
+                if (expected > MAX_PLAYLIST_BYTES) {
+                    throw PlaylistUnsupported("content-length=$expected exceeds $MAX_PLAYLIST_BYTES")
+                }
+            }
             val input = response.body.byteStream()
             val buffer = ByteArray(PreloadPolicy.FRAGMENT)
             var offset = task.position
             var received = 0L
             var pending = 0
             var firstFragment = true
+            var playlistHeaderVerified = false
 
             fun publish() {
                 if (pending == 0) return
@@ -740,9 +762,20 @@ internal class PreloadSession(
                 receivedSinceLog += count
                 pending += count
                 if (memory != null) {
-                    if (received > 2 * 1024 * 1024) throw IOException("Playlist too large")
+                    if (received > MAX_PLAYLIST_BYTES) {
+                        throw PlaylistUnsupported("received>$MAX_PLAYLIST_BYTES bytes")
+                    }
                     memory.write(buffer, 0, pending)
                     pending = 0
+                    if (!playlistHeaderVerified && memory.size() >= 16) {
+                        val prefix = memory.toString(Charsets.UTF_8.name()).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                        if (prefix.length >= 7) {
+                            if (!prefix.startsWith("#EXTM3U")) {
+                                throw PlaylistUnsupported("missing #EXTM3U header")
+                            }
+                            playlistHeaderVerified = true
+                        }
+                    }
                 } else if (pending >= if (firstFragment) 64 * 1024 else buffer.size) {
                     publish()
                 }
@@ -751,6 +784,12 @@ internal class PreloadSession(
             if (memory == null) publish()
             if (expected >= 0 && received != expected) throw IOException("Truncated video response")
             if (task.length > 0 && received != task.length) throw IOException("Truncated byte range")
+            if (memory != null && !playlistHeaderVerified) {
+                val prefix = memory.toString(Charsets.UTF_8.name()).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                if (!prefix.startsWith("#EXTM3U")) {
+                    throw PlaylistUnsupported("missing #EXTM3U header")
+                }
+            }
             synchronized(monitor) {
                 if (memory != null) {
                     val bytes = memory.toByteArray()
@@ -869,9 +908,21 @@ internal class PreloadSession(
 
     private class CapacityReached : IOException("Pre-load capacity reached")
 
+    private class PlaylistUnsupported(
+        message: String,
+    ) : IOException(message)
+
     private companion object {
         val NETWORK_FALLBACK_REASONS =
-            setOf("android-low-storage", "low-storage-reserve", "worker-error", "preload-failed", "repeated-stalls")
+            setOf(
+                "android-low-storage",
+                "low-storage-reserve",
+                "worker-error",
+                "preload-failed",
+                "repeated-stalls",
+                "playlist-too-large",
+            )
+        const val MAX_PLAYLIST_BYTES = 8L * 1024 * 1024
         const val STALL_WINDOW_MS = 120_000L
         const val STALLS_BEFORE_FALLBACK = 3
         const val RESUME_CHECK_MS = 1000L

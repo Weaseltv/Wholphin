@@ -185,9 +185,49 @@ class DebugViewModel
         }
 
         companion object {
+            private val REPETITIVE_SPAM_SIGNATURES =
+                listOf(
+                    "VideoRenderQualityTracker",
+                    "CCodecBufferChannel: no present fence for frame",
+                    "PipelineWatcher: onInputBufferReleased: frameIndex not found",
+                )
+
+            internal fun collapseRepetitiveLines(lines: List<LogcatLine>): List<LogcatLine> {
+                if (lines.isEmpty()) return lines
+                val result = ArrayList<LogcatLine>(lines.size)
+                var activeSig: String? = null
+                var activeCount = 0
+                var activeLevel = Log.VERBOSE
+
+                fun flushSpam() {
+                    if (activeSig != null && activeCount > 1) {
+                        result.add(LogcatLine(activeLevel, "[... $activeSig repeated ${activeCount - 1} more times]"))
+                    }
+                    activeSig = null
+                    activeCount = 0
+                }
+
+                for (line in lines) {
+                    val sig = REPETITIVE_SPAM_SIGNATURES.firstOrNull { line.text.contains(it) }
+                    if (sig != null && sig == activeSig) {
+                        activeCount++
+                    } else {
+                        flushSpam()
+                        result.add(line)
+                        if (sig != null) {
+                            activeSig = sig
+                            activeCount = 1
+                            activeLevel = line.level
+                        }
+                    }
+                }
+                flushSpam()
+                return result
+            }
+
             suspend fun getLogCatLines(): List<LogcatLine> =
                 withContext(WholphinDispatchers.IO) {
-                    val lineCount = 500
+                    val lineCount = 2000
                     val args =
                         buildList {
                             add("logcat")
@@ -225,7 +265,7 @@ class DebugViewModel
                     } finally {
                         process.destroy()
                     }
-                    return@withContext logLines
+                    return@withContext collapseRepetitiveLines(logLines)
                 }
         }
     }

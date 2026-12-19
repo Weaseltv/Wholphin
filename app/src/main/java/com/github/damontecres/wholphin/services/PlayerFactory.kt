@@ -30,6 +30,7 @@ import com.github.damontecres.wholphin.preferences.AssPlaybackMode
 import com.github.damontecres.wholphin.preferences.MediaExtensionStatus
 import com.github.damontecres.wholphin.preferences.PlayerBackend
 import com.github.damontecres.wholphin.preferences.get
+import com.github.damontecres.wholphin.services.playback.TimestampReorderMediaCodecAdapterFactory
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.peerless2012.ass.media.AssHandler
@@ -52,6 +53,7 @@ class PlayerFactory
     constructor(
         @param:ApplicationContext private val context: Context,
         private val preloadManager: com.github.damontecres.wholphin.services.preload.PreloadManager,
+        private val playbackDiagnosticsRecorder: PlaybackDiagnosticsRecorder,
     ) {
         @Volatile
         var currentPlayer: Player? = null
@@ -101,7 +103,7 @@ class PlayerFactory
                         val dataSourceFactory = preloadManager.dataSources()
                         val extractorsFactory = createExtractorsFactory()
                         var renderersFactory: RenderersFactory =
-                            WholphinRenderersFactory(context, decodeAv1)
+                            WholphinRenderersFactory(context, decodeAv1, playbackDiagnosticsRecorder)
                                 .setEnableDecoderFallback(true)
                                 .setExtensionRendererMode(rendererMode)
 
@@ -238,6 +240,7 @@ data class PlayerCreation(
 class WholphinRenderersFactory(
     context: Context,
     private val av1Enabled: Boolean,
+    private val diagnosticsRecorder: PlaybackDiagnosticsRecorder? = null,
 ) : DefaultRenderersFactory(context) {
     @OptIn(ExperimentalApi::class)
     override fun buildVideoRenderers(
@@ -250,10 +253,15 @@ class WholphinRenderersFactory(
         allowedVideoJoiningTimeMs: Long,
         out: ArrayList<Renderer>,
     ) {
+        val videoCodecAdapterFactory =
+            TimestampReorderMediaCodecAdapterFactory(
+                delegate = codecAdapterFactory,
+                diagnostics = diagnosticsRecorder,
+            )
         var videoRendererBuilder =
             MediaCodecVideoRenderer
                 .Builder(context)
-                .setCodecAdapterFactory(codecAdapterFactory)
+                .setCodecAdapterFactory(videoCodecAdapterFactory)
                 .setMediaCodecSelector(mediaCodecSelector)
                 .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
                 .setEnableDecoderFallback(enableDecoderFallback)

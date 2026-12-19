@@ -38,6 +38,7 @@ class ServerReportService
         private val clientInfo: ClientInfo,
         private val deviceInfo: DeviceInfo,
         private val deviceProfileService: DeviceProfileService,
+        private val playbackDiagnosticsRecorder: PlaybackDiagnosticsRecorder,
         @param:IoCoroutineScope private val ioScope: CoroutineScope,
     ) {
         val json =
@@ -103,9 +104,21 @@ class ServerReportService
         suspend fun sendAppLogs() {
             val logcat = getLogCatLines().joinToString("\n") { it.text }
             val header = buildLogHeader("Send App Logs")
+            val playbackDiagnostics = playbackDiagnosticsRecorder.formatReport()
             Timber.w(header)
-            val response by api.clientLogApi.logFile(header + "\n\n" + logcat)
+            val fullBody = header + "\n\n" + playbackDiagnostics + "\n" + logcat
+            val boundedBody =
+                if (fullBody.length > MAX_LOG_UPLOAD_CHARS) {
+                    fullBody.take(MAX_LOG_UPLOAD_CHARS) + "\n... [truncated]"
+                } else {
+                    fullBody
+                }
+            val response by api.clientLogApi.logFile(boundedBody)
             showToast(context, "Sent! Filename=${response.fileName}")
+        }
+
+        private companion object {
+            const val MAX_LOG_UPLOAD_CHARS = 256 * 1024
         }
     }
 
