@@ -4,6 +4,7 @@ import com.android.build.api.variant.FilterConfiguration
 import com.google.protobuf.gradle.id
 import com.mikepenz.aboutlibraries.plugin.DuplicateMode
 import com.mikepenz.aboutlibraries.plugin.DuplicateRule
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Base64
 import java.util.Properties
@@ -449,6 +450,24 @@ configure<ApplicationExtension> {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "2048m"
+                it.forkEvery = 25L
+                it.jvmArgs("-XX:MaxMetaspaceSize=512m")
+                val unitTmp =
+                    layout.buildDirectory
+                        .dir("tmp/unit-tests")
+                        .get()
+                        .asFile
+                unitTmp.mkdirs()
+                it.systemProperty("java.io.tmpdir", unitTmp.absolutePath)
+                it.testLogging {
+                    exceptionFormat = TestExceptionFormat.FULL
+                    showCauses = true
+                    showStackTraces = true
+                    events("failed")
+                }
+            }
         }
     }
 

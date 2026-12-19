@@ -1,6 +1,8 @@
 package com.github.damontecres.wholphin.ui.playback
 
+import android.app.Application
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.github.damontecres.wholphin.data.ItemPlaybackDao
@@ -51,6 +53,7 @@ import io.mockk.verify
 import io.mockk.verifyOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -84,9 +87,10 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [30])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [30])
 class PlaybackViewModelTests {
     private val testDispatcher = StandardTestDispatcher()
+    private val createdViewModels = mutableListOf<PlaybackViewModel>()
 
     private val mockContext = mockk<Context>(relaxed = true)
     private val mockApi = mockk<ApiClient>(relaxed = true)
@@ -142,7 +146,7 @@ class PlaybackViewModelTests {
                     every { isCurrent(any()) } returns true
                 },
             destination = destination,
-        )
+        ).also { createdViewModels.add(it) }
 
     private fun setupPreferences(block: PlaybackPreferences.Builder.() -> Unit) {
         val appPrefs = AppPreferences.getDefaultInstance().updatePlaybackPreferences(block)
@@ -249,6 +253,11 @@ class PlaybackViewModelTests {
     @OptIn(ExperimentalCoroutinesApi::class)
     @After
     fun tearDown() {
+        createdViewModels.forEach { vm ->
+            vm.release()
+            vm.viewModelScope.cancel()
+        }
+        createdViewModels.clear()
         WholphinDispatchers.reset()
     }
 

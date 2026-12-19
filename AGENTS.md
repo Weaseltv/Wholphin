@@ -187,7 +187,9 @@ adb -s 192.168.0.24:5555 install -r "$apk"
 
 ### Stable releases
 
-Official publish = merge to `weaselfin` -> tag that merge commit -> signed APK from the tag. No pre-merge device check required.
+Official publish = deterministic pre-release check -> merge to `weaselfin` -> tag that merge commit -> signed APK from the tag. No pre-merge device check required.
+
+- **Pre-release deterministic test gate (owner, 2026-12-18):** Before tagging or publishing any stable release, run `./scripts/pre-release-check.sh --version X.Y.Z` (runs the full offline JVM/Robolectric unit + screen-smoke suite covering every Settings screen, XML layout, destination route, update flow, Home, Library, Search, Requests, and Kids, and checks the `WhatsNewNotes` entry). Do not tag or publish if it fails; skip only if the owner explicitly instructs to bypass tests for an emergency hotfix. This gate applies to stable releases only and does not slow down **Fast Alpha iteration**.
 
 Ship branch is **`weaselfin`** (not upstream `main`). All WeaselPlex release tags (`v1.1.x`, etc.) are on `weaselfin`. Do not publish from `main` unless the owner explicitly changes that policy.
 

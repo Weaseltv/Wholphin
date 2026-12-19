@@ -20,10 +20,13 @@ import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.services.UpdateChecker.Companion.ASSET_NAME
 import com.github.damontecres.wholphin.services.hilt.StandardOkHttpClient
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
-import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.util.Version
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -40,8 +43,10 @@ import okhttp3.Request
 import okhttp3.Response
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -83,6 +88,65 @@ class UpdateChecker
 
             /** How long after being sent to "Install unknown apps" the update still carries on. */
             private val PENDING_INSTALL_TIME = 30.minutes
+
+            /** How long a fetched release stays reusable (e.g. between the update popup and opening UpdateFragment). */
+            internal val RELEASE_CACHE_TTL_MS = 10.minutes.inWholeMilliseconds
+
+            private const val CHECK_CONNECT_TIMEOUT_SECONDS = 20L
+            private const val CHECK_READ_TIMEOUT_SECONDS = 20L
+            private const val DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 30L
+            private const val DOWNLOAD_READ_TIMEOUT_SECONDS = 60L
+            private const val DOWNLOAD_WRITE_TIMEOUT_SECONDS = 30L
+            private const val DOWNLOAD_RETRY_DELAY_MS = 1_000L
+        }
+
+        private data class CachedRelease(
+            val updateUrl: String,
+            val release: Release,
+            val fetchedAtMs: Long,
+        )
+
+        @Volatile
+        private var lastFetchedRelease: CachedRelease? = null
+
+        /** Derived client with generous timeouts for GitHub release metadata checks (shares connection pool). */
+        private val checkClient: OkHttpClient by lazy {
+            okHttpClient
+                .newBuilder()
+                .connectTimeout(CHECK_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(CHECK_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        /** Derived client with longer read timeout and no total call timeout for downloading large APKs. */
+        private val downloadClient: OkHttpClient by lazy {
+            okHttpClient
+                .newBuilder()
+                .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(DOWNLOAD_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(DOWNLOAD_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .callTimeout(0, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        /**
+         * Returns a recently fetched release for [updateUrl] (e.g. from [maybePromptForUpdate]),
+         * avoiding a redundant GitHub API round-trip when the user accepts the update popup.
+         */
+        fun cachedLatestRelease(
+            updateUrl: String,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): Release? =
+            lastFetchedRelease
+                ?.takeIf {
+                    it.updateUrl == updateUrl &&
+                        nowMillis - it.fetchedAtMs in 0 until RELEASE_CACHE_TTL_MS
+                }?.release
+
+        internal fun clearCachedRelease() {
+            lastFetchedRelease = null
         }
 
         private val _prompt = MutableStateFlow<Release?>(null)
@@ -215,7 +279,10 @@ class UpdateChecker
         /**
          * Get the latest released version
          */
-        suspend fun getLatestRelease(updateUrl: String): Release? =
+        suspend fun getLatestRelease(
+            updateUrl: String,
+            allowFallbackInDebug: Boolean = false,
+        ): Release? =
             withContext(WholphinDispatchers.IO) {
                 val request =
                     Request
@@ -223,7 +290,22 @@ class UpdateChecker
                         .url(updateUrl)
                         .get()
                         .build()
-                getRelease(request) ?: getLatestReleaseWithoutApi()
+                var apiError: IOException? = null
+                val fromApi =
+                    try {
+                        getRelease(request)
+                    } catch (ex: IOException) {
+                        Timber.w(ex, "Update API check failed for %s; trying release page fallback", updateUrl)
+                        apiError = ex
+                        null
+                    }
+                val release = fromApi ?: getLatestReleaseWithoutApi(allowInDebug = allowFallbackInDebug)
+                if (release != null) {
+                    lastFetchedRelease = CachedRelease(updateUrl, release, System.currentTimeMillis())
+                    return@withContext release
+                }
+                if (apiError != null) throw apiError
+                null
             }
 
         /**
@@ -232,13 +314,13 @@ class UpdateChecker
          * "No update available" while v1.2.11 was the Latest release. The release pages are not
          * rate limited: `releases/latest` redirects to `releases/tag/vX.Y.Z`, and
          * `releases/download/vX.Y.Z/<asset>` serves the APK. This offers the update from those,
-         * without release notes, whenever the API call fails.
+         * without release notes, whenever the API call fails or times out.
          */
-        internal fun getLatestReleaseWithoutApi(): Release? {
-            if (BuildConfig.DEBUG) return null
+        internal fun getLatestReleaseWithoutApi(allowInDebug: Boolean = false): Release? {
+            if (BuildConfig.DEBUG && !allowInDebug) return null
             val repo = BuildConfig.UPDATE_REPO
             val client =
-                okHttpClient
+                checkClient
                     .newBuilder()
                     .followRedirects(false)
                     .followSslRedirects(false)
@@ -271,7 +353,7 @@ class UpdateChecker
         }
 
         private fun getRelease(request: Request): Release? {
-            return okHttpClient.newCall(request).execute().use {
+            return checkClient.newCall(request).execute().use {
                 if (it.isSuccessful) {
                     val result = Json.parseToJsonElement(it.body.string())
                     val name = result.jsonObject["name"]?.jsonPrimitive?.contentOrNull
@@ -334,91 +416,118 @@ class UpdateChecker
         }
 
         /**
-         * Download and install an update
+         * Download and install an update (retrying once on transient network/timeout errors).
          */
         @SuppressLint("RequestInstallPackagesPolicy")
         suspend fun installRelease(
             release: Release,
             callback: DownloadCallback,
         ) {
+            val downloadUrl = release.downloadUrl ?: throw IOException("No download URL available for ${release.version}")
             withContext(WholphinDispatchers.IO) {
-                cleanup()
-                val request =
-                    Request
-                        .Builder()
-                        .url(release.downloadUrl!!)
-                        .get()
-                        .build()
-                okHttpClient.newCall(request).execute().use {
-                    if (it.isSuccessful) {
-                        Timber.v("Request successful for ${release.downloadUrl}")
-                        withContext(WholphinDispatchers.Main) {
-                            callback.contentLength(it.body.contentLength())
+                var lastError: IOException? = null
+                for (attempt in 1..2) {
+                    try {
+                        downloadAndLaunchInstaller(downloadUrl, callback)
+                        return@withContext
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: IOException) {
+                        lastError = ex
+                        if (attempt == 1) {
+                            Timber.w(ex, "Update download attempt 1 failed for %s; retrying once", downloadUrl)
+                            callback.bytesDownloaded(0L)
+                            delay(DOWNLOAD_RETRY_DELAY_MS)
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val contentValues =
-                                ContentValues().apply {
-                                    put(MediaStore.MediaColumns.DISPLAY_NAME, APK_NAME)
-                                    put(MediaStore.MediaColumns.MIME_TYPE, APK_MIME_TYPE)
-                                    put(
-                                        MediaStore.MediaColumns.RELATIVE_PATH,
-                                        Environment.DIRECTORY_DOWNLOADS,
-                                    )
-                                }
-                            val resolver = context.contentResolver
-                            val uri =
-                                resolver.insert(
-                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                                    contentValues,
+                    }
+                }
+                throw lastError ?: IOException("Update download failed")
+            }
+        }
+
+        @SuppressLint("RequestInstallPackagesPolicy")
+        private suspend fun downloadAndLaunchInstaller(
+            downloadUrl: String,
+            callback: DownloadCallback,
+        ) {
+            cleanup()
+            val request =
+                Request
+                    .Builder()
+                    .url(downloadUrl)
+                    .get()
+                    .build()
+            downloadClient.newCall(request).execute().use {
+                if (it.isSuccessful) {
+                    Timber.v("Request successful for %s", downloadUrl)
+                    callback.contentLength(it.body.contentLength())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val contentValues =
+                            ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, APK_NAME)
+                                put(MediaStore.MediaColumns.MIME_TYPE, APK_MIME_TYPE)
+                                put(
+                                    MediaStore.MediaColumns.RELATIVE_PATH,
+                                    Environment.DIRECTORY_DOWNLOADS,
                                 )
-                            if (uri != null) {
+                            }
+                        val resolver = context.contentResolver
+                        val uri =
+                            resolver.insert(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                contentValues,
+                            )
+                        if (uri != null) {
+                            try {
                                 it.body.byteStream().use { input ->
                                     resolver.openOutputStream(uri).use { output ->
                                         copyTo(input, output!!, callback = callback)
                                     }
                                 }
+                            } catch (ex: Throwable) {
+                                runCatching { resolver.delete(uri, null, null) }
+                                throw ex
+                            }
 
-                                val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
-                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                intent.data = uri
-                                context.startActivity(intent)
-                            } else {
-                                Timber.e("Resolver URI is null, trying fallback")
-//                                showToast(context, "Unable to download the apk")
-                                val targetFile = fallbackDownload(it, callback)
-                                val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
-                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                intent.data =
-                                    FileProvider.getUriForFile(
-                                        context,
-                                        context.packageName + ".provider",
-                                        targetFile,
-                                    )
-                                context.startActivity(intent)
-                            }
+                            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            intent.data = uri
+                            context.startActivity(intent)
                         } else {
+                            Timber.e("Resolver URI is null, trying fallback")
                             val targetFile = fallbackDownload(it, callback)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
-                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                intent.data =
-                                    FileProvider.getUriForFile(
-                                        context,
-                                        context.packageName + ".provider",
-                                        targetFile,
-                                    )
-                                context.startActivity(intent)
-                            } else {
-                                val intent = Intent(Intent.ACTION_VIEW)
-                                intent.setDataAndType(Uri.fromFile(targetFile), APK_MIME_TYPE)
-                                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
-                            }
+                            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            intent.data =
+                                FileProvider.getUriForFile(
+                                    context,
+                                    context.packageName + ".provider",
+                                    targetFile,
+                                )
+                            context.startActivity(intent)
                         }
                     } else {
-                        Timber.v("Request failed for ${release.downloadUrl}: ${it.code}")
-                        showToast(context, "The update couldn't download. (Error ${it.code})")
+                        val targetFile = fallbackDownload(it, callback)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            intent.data =
+                                FileProvider.getUriForFile(
+                                    context,
+                                    context.packageName + ".provider",
+                                    targetFile,
+                                )
+                            context.startActivity(intent)
+                        } else {
+                            val intent = Intent(Intent.ACTION_VIEW)
+                            intent.setDataAndType(Uri.fromFile(targetFile), APK_MIME_TYPE)
+                            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
                     }
+                } else {
+                    Timber.w("Request failed for %s: HTTP %d", downloadUrl, it.code)
+                    throw IOException("The update couldn't download (HTTP ${it.code})")
                 }
             }
         }
@@ -554,11 +663,10 @@ suspend fun copyTo(
         val buffer = ByteArray(bufferSize)
         var bytes = input.read(buffer)
         while (bytes >= 0) {
+            currentCoroutineContext().ensureActive()
             out.write(buffer, 0, bytes)
             bytesCopied += bytes
-            withContext(WholphinDispatchers.Main) {
-                callback.bytesDownloaded(bytesCopied)
-            }
+            callback.bytesDownloaded(bytesCopied)
             bytes = input.read(buffer)
         }
         return@withContext bytesCopied

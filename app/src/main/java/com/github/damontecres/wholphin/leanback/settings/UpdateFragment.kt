@@ -28,6 +28,7 @@ import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.setup.UpdateViewModel
 import com.github.damontecres.wholphin.util.LoadingState
 import dagger.hilt.android.AndroidEntryPoint
+import java.net.SocketTimeoutException
 
 /**
  * The app update page (`Destination.UpdateApp`, the old `InstallUpdatePage`), a View page: the release notes on the
@@ -146,15 +147,13 @@ class UpdateFragment : DestinationFragment() {
         firstFocus = null
         when (loading) {
             is LoadingState.Error -> {
+                val errorView = errorContent(loading, release)
+                content = errorView
                 root.addView(
-                    AppCompatTextView(ctx).apply {
-                        applyTextRole(TextRole.TITLE_MEDIUM)
-                        setTextColor(AppTheme.palette.error)
-                        text = loading.localizedMessage
-                        gravity = Gravity.CENTER
-                    },
+                    errorView,
                     FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
                 )
+                if (isResumed && view?.hasFocus() != true) firstFocus?.requestFocus()
             }
 
             LoadingState.Loading, LoadingState.Pending -> {
@@ -190,6 +189,30 @@ class UpdateFragment : DestinationFragment() {
                 }
             }
         }
+    }
+
+    /** Friendly error card with focused Retry and Cancel actions so a timeout is never a dead end. */
+    private fun errorContent(
+        error: LoadingState.Error,
+        release: Release?,
+    ): View {
+        val views =
+            buildUpdateErrorView(
+                ctx = requireContext(),
+                accent = pageStyle.sectionAccent,
+                error = error,
+                release = release,
+                onRetry = {
+                    if (release != null) {
+                        onInstallRelease(release)
+                    } else {
+                        viewModel.init(forceRefresh = true)
+                    }
+                },
+                onCancel = { viewModel.navigationManager.goBack() },
+            )
+        firstFocus = views.retryButton
+        return views.root
     }
 
     /** The notes column and the action card (the old `InstallUpdatePageContent`) */
@@ -393,4 +416,101 @@ class UpdateFragment : DestinationFragment() {
         const val SCROLL_PX = 100
         const val DIMMED = .4f
     }
+}
+
+internal data class UpdateErrorViews(
+    val root: View,
+    val retryButton: View,
+    val cancelButton: View,
+)
+
+internal fun buildUpdateErrorView(
+    ctx: android.content.Context,
+    accent: Int,
+    error: LoadingState.Error,
+    release: Release?,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+): UpdateErrorViews {
+    val neon = SettingsLook.neon
+    val timedOut = error.exception is SocketTimeoutException
+    val heading =
+        when {
+            timedOut -> "Update timed out"
+            release != null -> "Couldn't download update"
+            else -> "Couldn't check for updates"
+        }
+    val detail =
+        when {
+            timedOut && release != null -> {
+                "The connection timed out while downloading ${release.version}. Check your internet connection and try again."
+            }
+
+            timedOut -> {
+                "The connection timed out while checking for updates. Check your internet connection and try again."
+            }
+
+            else -> {
+                error.localizedMessage.ifBlank { "An unexpected error occurred." }
+            }
+        }
+
+    fun gap() =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = ctx.dp(16)
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+    val card =
+        LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val pad = ctx.dp(24)
+            setPadding(pad, pad, pad, pad)
+            background = SettingsLook.surface(ctx, SettingsLook.tonalSurface(1f, accent), if (neon) 0f else 16f)
+        }
+    card.addView(
+        AppCompatTextView(ctx).apply {
+            if (neon) styleDialogTitle(heading) else applyTextRole(TextRole.DISPLAY_SMALL)
+            if (!neon) text = heading
+            setTextColor(AppTheme.palette.onSurface)
+            gravity = Gravity.CENTER
+        },
+    )
+    card.addView(
+        AppCompatTextView(ctx).apply {
+            applyTextRole(TextRole.BODY_LARGE)
+            setTextColor(AppTheme.palette.onSurfaceVariant)
+            text = detail
+            gravity = Gravity.CENTER
+        },
+        gap(),
+    )
+    val rawMessage = error.localizedMessage.trim()
+    if (timedOut && rawMessage.isNotEmpty()) {
+        card.addView(
+            AppCompatTextView(ctx).apply {
+                applyTextRole(TextRole.BODY_SMALL)
+                setTextColor(AppTheme.palette.error)
+                text = rawMessage
+                gravity = Gravity.CENTER
+            },
+            gap(),
+        )
+    }
+    val retryButton = settingsButton(ctx, ctx.getString(R.string.retry), accent, onRetry)
+    val cancelButton = settingsButton(ctx, ctx.getString(R.string.cancel), accent, onCancel)
+    card.addView(retryButton, gap())
+    card.addView(cancelButton, gap())
+    val root =
+        FrameLayout(ctx).apply {
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ctx.dp(560),
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ),
+            )
+        }
+    return UpdateErrorViews(root = root, retryButton = retryButton, cancelButton = cancelButton)
 }

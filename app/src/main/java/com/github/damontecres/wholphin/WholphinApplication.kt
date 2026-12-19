@@ -140,10 +140,13 @@ class WholphinApplication :
             )
         }
         // Defer playback preload cleanup so it does not contend with cold startup. PreloadManager.prepare()
-        // still calls initialize() synchronously if playback begins earlier.
-        applicationIO.launch {
-            delay(PRELOAD_INIT_DELAY_MS)
-            preloadManager.get().initialize()
+        // still calls initialize() synchronously if playback begins earlier. Skip under Robolectric and the
+        // ACRA sender process so a delayed background coroutine cannot outlive a unit test.
+        if (shouldWarm) {
+            applicationIO.launch {
+                delay(PRELOAD_INIT_DELAY_MS)
+                preloadManager.get().initialize()
+            }
         }
         PerfTrace.preloadScheduled()
         // Product name for the user-visible crash dialog, read from app_name so EVERY
