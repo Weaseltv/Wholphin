@@ -710,7 +710,12 @@ internal class PreloadSession(
             }
             val memory = if (task.playlist) ByteArrayOutputStream() else null
             if (memory != null) {
-                val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                val contentType =
+                    response
+                        .header("Content-Type")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.lowercase()
                 if (contentType != null && (contentType.startsWith("video/") || contentType == "application/octet-stream")) {
                     throw PlaylistUnsupported("unexpected content-type=$contentType")
                 }

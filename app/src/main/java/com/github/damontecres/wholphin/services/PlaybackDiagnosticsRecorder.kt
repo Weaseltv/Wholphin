@@ -179,8 +179,8 @@ class PlaybackDiagnosticsRecorder
                     } else {
                         appendLine(
                             "session backend=${h.backend} playMethod=${h.playMethod} container=${h.container} " +
-                                "video=${h.videoCodec}/${h.videoProfile}/L${h.videoLevel}/${h.videoBitDepth}bit ${h.videoResolution}@${h.videoFrameRate} " +
-                                "audio=${h.audioCodec}/${h.audioChannels}ch",
+                                "video=${h.videoCodec}/${h.videoProfile}/L${h.videoLevel}/${h.videoBitDepth}bit " +
+                                "${h.videoResolution}@${h.videoFrameRate} audio=${h.audioCodec}/${h.audioChannels}ch",
                         )
                         appendLine(
                             "config tunneling=${h.tunnelingEnabled} audioOffload=${h.audioOffloadEnabled} " +

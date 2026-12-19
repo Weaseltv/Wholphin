@@ -133,7 +133,13 @@ class RefreshRateService
         }
 
         private fun formatDisplayMode(mode: Display.Mode?): String? =
-            mode?.let { "${it.physicalWidth}x${it.physicalHeight}@${String.format(java.util.Locale.US, "%.3f", it.refreshRate)}Hz(id=${it.modeId})" }
+            mode?.let {
+                "${it.physicalWidth}x${it.physicalHeight}@${String.format(
+                    java.util.Locale.US,
+                    "%.3f",
+                    it.refreshRate,
+                )}Hz(id=${it.modeId})"
+            }
 
         /**
          * Reset the display mode to the original

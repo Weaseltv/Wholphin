@@ -1,7 +1,7 @@
 # WeaselPlex Android TV — Deep Technical Root-Cause Investigation: Severe HEVC Video Choppiness & `Playlist too large` Defect
 
-**Date:** 2026-12-18  
-**Branch / Commit Investigated:** `origin/weaselfin` (`0a220196`, tag `v1.2.60`) compared against `v1.2.55` (`fd26406d`)  
+**Date:** 2026-12-18
+**Branch / Commit Investigated:** `origin/weaselfin` (`0a220196`, tag `v1.2.60`) compared against `v1.2.55` (`fd26406d`)
 **Scope:** Research and root-cause analysis only (no application code modified, no APKs built, no production systems accessed or modified)
 
 ---
@@ -14,7 +14,7 @@ Kayla M's severe movie choppiness — picture repeatedly freezing and jumping fo
 - At 23.976 FPS, one frame lasts **41.71 ms**. `41 ms`, `83 ms`, and `125 ms` are literally **1, 2, and 3 frame durations** (truncated to integer milliseconds in AOSP).
 - In AOSP Android 14 source code (`VideoRenderQualityTracker.cpp:391-396`), that warning **cannot** be caused by an HDMI cable, a Samsung TV, Wi-Fi, or display VSync. It fires **only** when the presentation timestamps (`BufferInfo.presentationTimeUs`) emerging from the hardware decoder (`c2.amlogic.hevc.decoder`) move **backwards in media timeline order**.
 
-**Primary Root-Cause Finding (CONFIRMED via read-only `ffprobe` on Unraid, 2026-12-18):**  
+**Primary Root-Cause Finding (CONFIRMED via read-only `ffprobe` on Unraid, 2026-12-18):**
 This exact signature — **1080p HEVC Main 10 (`10-bit`, `yuv420p10le`), ~2,000 kbps, 23.976 FPS, 6-channel AAC in an MP4 container (`hev1` / `hvc1.2.4.L120.90`)**, dropping ~30–37% of frames in ExoPlayer/Media3 with 1–3 frame backward timestamp jumps while **playing completely smoothly in VLC on the exact same device** — is **now 100% confirmed** on the actual source file (`/media/movies/The Blind Side (2009) {tmdb-22881}/The Blind Side (2009).mp4`), matching **`androidx/media#3347`**, **`androidx/media#3352`**, and **`damontecres/Wholphin#1327`**:
 
 - Read-only `ffprobe` confirmed: `has_b_frames=2`, `r_frame_rate=24000/1001`, `bit_rate=1997272`, `creation_time=2020-05-02T07:18:11Z` (classic 2020-era RARBG x265 MP4), **no `ctts` box anywhere in `stbl`** (`stbl` contains only `stts` + `stss`), `ctts: 0` on all 184,928 samples, and **`PTS == DTS` on 100% of video packets** (`-100099/-100099`, `-50050/-50050`, `0/0`, `50050/50050`, `100099/100099`, ...).
@@ -89,7 +89,7 @@ This exact signature — **1080p HEVC Main 10 (`10-bit`, `yuv420p10le`), ~2,000 
 
 ### Hypothesis 2 (Secondary — Moderate Probability: ~15–20%): Amlogic `c2.amlogic.hevc.decoder` Firmware/Codec2 Frame-Delivery or Reordering Bug on Android TV 14 (Independent of `ctts`)
 
-**Mechanism:**  
+**Mechanism:**
 Even if *The Blind Side* **does** have a valid `ctts` box, certain Codec2 HEVC hardware decoders on Android TV 14 (see `seanvandermolen`'s Nov 2026 comment on `androidx/media#3347` reproducing sustained frame drops on valid MKV remuxes on `c2.mtk.hevc.decoder`, plus Amlogic S905X5M / `MiTV-AFMU0` HEVC low-latency / reference-frame / buffer-accounting bugs) can emit frames out of order or with 30–130 ms delivery spikes under Media3's asynchronous `MediaCodec` pipeline.
 
 **Supporting Evidence:**
@@ -105,7 +105,7 @@ Even if *The Blind Side* **does** have a valid `ctts` box, certain Codec2 HEVC h
 
 ### Hypothesis 3 (Low-to-Moderate Probability: ~5–10%): Environmental Samsung TV HDMI / EDID / Audio-Clock / Refresh-Rate Interaction
 
-**Mechanism:**  
+**Mechanism:**
 If — and only if — *The Blind Side* plays **smoothly** on the owner's onn. 4K box at the owner's house AND **stutters** on the exact same onn. 4K box on Kayla's Samsung TV (and plays smoothly on Kayla's second TV), then the trigger must be negotiated over HDMI by Kayla's Samsung TV. Plausible HDMI-driven mechanisms:
 1. **HDMI EDID Display Mode / `Surface.setFrameRate` / VSync mismatch:** Media3 `1.11.1`'s `VideoFrameReleaseHelper` calls `Surface.setFrameRate(23.976f, FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)` by default, interacting with Android TV 14's "Match content frame rate" and Samsung TV EDID modes (`23.976` vs `24.000` vs `59.940` Hz or QMS). Also, `RefreshRateService.kt:212-218` uses exact integer modulus (`refreshRateRounded % streamRate == 0`), which rejects slightly rounded TV rates like `23.98 Hz` (`23980`) for `23.976` (`23976`) while matching `59.940 Hz` (`23976 * 2.5 = 59940`).
 2. **HDMI Audio Sink Clock / `AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED` (`PlayerFactory.kt:198-213`):** WeaselPlex enables Android audio offload by default. Combined with a Samsung TV's HDMI EDID audio capabilities (built-in 2ch speakers receiving decoded 6ch AAC PCM via `AudioTrack`), a buggy HAL audio clock / `AudioTimestamp` position jump can make ExoPlayer's `DefaultMediaClock` jump forward, causing `MediaCodecVideoRenderer` to drop video frames to catch up.
@@ -137,25 +137,25 @@ If — and only if — *The Blind Side* plays **smoothly** on the owner's onn. 4
 
 All four log messages from Kayla's Xiaomi MiTV-AFMU0 (`API 34`) were audited directly in **AOSP `android14-release`**:
 
-1. **`VideoRenderQualityTracker: Video playback content time jumped 41 / 83 / 125 ms backwards`**  
-   - **Source:** [`frameworks/av/media/libstagefright/VideoRenderQualityTracker.cpp` (lines 385–397)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libstagefright/VideoRenderQualityTracker.cpp#385)  
-   - **Called from:** [`frameworks/av/media/libstagefright/MediaCodec.cpp` (lines 6054–6059)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libstagefright/MediaCodec.cpp#6054) on every `releaseOutputBuffer` rendered to a display surface, passing `mediaTimeUs` (`buffer->meta()->findInt64("timeUs")`), and also on `onFrameSkipped` (`MediaCodec.cpp:6092`).  
-   - **What it measures:** Strictly checks `if (contentTimeUs < mLastContentTimeUs)` and logs `int((mLastContentTimeUs - contentTimeUs) / 1000)` ms backwards, then calls `resetForDiscontinuity()` which **clears `mNextExpectedRenderedFrameQueue`**.  
+1. **`VideoRenderQualityTracker: Video playback content time jumped 41 / 83 / 125 ms backwards`**
+   - **Source:** [`frameworks/av/media/libstagefright/VideoRenderQualityTracker.cpp` (lines 385–397)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libstagefright/VideoRenderQualityTracker.cpp#385)
+   - **Called from:** [`frameworks/av/media/libstagefright/MediaCodec.cpp` (lines 6054–6059)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libstagefright/MediaCodec.cpp#6054) on every `releaseOutputBuffer` rendered to a display surface, passing `mediaTimeUs` (`buffer->meta()->findInt64("timeUs")`), and also on `onFrameSkipped` (`MediaCodec.cpp:6092`).
+   - **What it measures:** Strictly checks `if (contentTimeUs < mLastContentTimeUs)` and logs `int((mLastContentTimeUs - contentTimeUs) / 1000)` ms backwards, then calls `resetForDiscontinuity()` which **clears `mNextExpectedRenderedFrameQueue`**.
    - **Can it occur during healthy playback?** Only once during a legitimate backward seek or playlist item transition. **Never** 132–140 times in 15 seconds of continuous forward playback. That repetition is **direct proof** that MediaCodec output buffers are carrying non-monotonic (backward-jumping) `presentationTimeUs` values by 1, 2, and 3 frame intervals.
 
-2. **`VideoRenderQualityTracker: Rendered frame is earlier than the next expected frame`**  
-   - **Source:** [`VideoRenderQualityTracker.cpp` (lines 285–298)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libstagefright/VideoRenderQualityTracker.cpp#285)  
-   - **What it measures:** When `CCodecBufferChannel::processRenderedFrames` reports a frame actually presented by SurfaceFlinger (`onFrameRendered(mediaTimeUs, renderTimeNs)`), the tracker pops `mNextExpectedRenderedFrameQueue`. If `contentTimeUs < nextExpectedFrame.contentTimeUs`, it logs this `ALOGW`.  
+2. **`VideoRenderQualityTracker: Rendered frame is earlier than the next expected frame`**
+   - **Source:** [`VideoRenderQualityTracker.cpp` (lines 285–298)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libstagefright/VideoRenderQualityTracker.cpp#285)
+   - **What it measures:** When `CCodecBufferChannel::processRenderedFrames` reports a frame actually presented by SurfaceFlinger (`onFrameRendered(mediaTimeUs, renderTimeNs)`), the tracker pops `mNextExpectedRenderedFrameQueue`. If `contentTimeUs < nextExpectedFrame.contentTimeUs`, it logs this `ALOGW`.
    - **Why it spams alongside the backward jumps:** Every backward jump calls `resetForDiscontinuity()`, wiping `mNextExpectedRenderedFrameQueue` while previously released frames are still in flight to SurfaceFlinger (~100 ms poll window). When those frames finish presenting, or when out-of-order PTS frames arrive, `contentTimeUs < nextExpectedFrame.contentTimeUs` fires continuously (~200 times in 15s).
 
-3. **`CCodecBufferChannel: no present fence for frame X`**  
-   - **Source:** [`frameworks/av/media/codec2/sfplugin/CCodecBufferChannel.cpp` (lines 1056–1100)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/codec2/sfplugin/CCodecBufferChannel.cpp#1056)  
-   - **What it measures:** 100 ms after a frame's `desiredRenderTimeNs`, `CCodecBufferChannel` checks the `FrameEventHistoryDelta` from SurfaceFlinger. If `mHasPresentFenceTimes` is true and `frame.presentFence == nullptr`, it logs `ALOGW("no present fence for frame %d")` and treats the frame as dropped (never calling `onOutputFramesRendered`).  
+3. **`CCodecBufferChannel: no present fence for frame X`**
+   - **Source:** [`frameworks/av/media/codec2/sfplugin/CCodecBufferChannel.cpp` (lines 1056–1100)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/codec2/sfplugin/CCodecBufferChannel.cpp#1056)
+   - **What it measures:** 100 ms after a frame's `desiredRenderTimeNs`, `CCodecBufferChannel` checks the `FrameEventHistoryDelta` from SurfaceFlinger. If `mHasPresentFenceTimes` is true and `frame.presentFence == nullptr`, it logs `ALOGW("no present fence for frame %d")` and treats the frame as dropped (never calling `onOutputFramesRendered`).
    - **Can it occur during healthy playback?** Occasionally on seek/startup or on devices whose HWC omits fences for certain frames; however, **50–57 occurrences in 15 seconds (~3.5/sec)** occurs when frames released with stale/out-of-order timestamps are superseded in SurfaceFlinger's BufferQueue before being latched to a VSync (or when HWC drops buffers under malformed render timestamps).
 
-4. **`PipelineWatcher: onInputBufferReleased: frameIndex not found; ignored`**  
-   - **Source:** [`frameworks/av/media/codec2/sfplugin/PipelineWatcher.cpp` (lines 65–74)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/codec2/sfplugin/PipelineWatcher.cpp#65)  
-   - **What it measures:** `ALOGD` (debug-level) when Codec2's HAL signals an input buffer release whose `frameIndex` was already removed from `mFramesInPipeline` (e.g., already completed via `onWorkDone` or cleared on flush).  
+4. **`PipelineWatcher: onInputBufferReleased: frameIndex not found; ignored`**
+   - **Source:** [`frameworks/av/media/codec2/sfplugin/PipelineWatcher.cpp` (lines 65–74)](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/codec2/sfplugin/PipelineWatcher.cpp#65)
+   - **What it measures:** `ALOGD` (debug-level) when Codec2's HAL signals an input buffer release whose `frameIndex` was already removed from `mFramesInPipeline` (e.g., already completed via `onWorkDone` or cleared on flush).
    - **Can it occur during healthy playback?** **Yes — very commonly on Amlogic/MediaTek Codec2 HALs** when the vendor HAL sends duplicate/late input-release notifications. It is **not** causal by itself.
 
 ### 4.2 Relevant Upstream Issues, PRs & Commits
@@ -340,11 +340,11 @@ Create a lightweight singleton attached to `PlaybackViewModel` (`Player.Listener
 ## 9. Short-Term DirectPlay Workaround
 
 Until the permanent internal fix is validated and shipped:
-- **Zero-transcode immediate workaround (customer-facing, zero server impact):**  
+- **Zero-transcode immediate workaround (customer-facing, zero server impact):**
   Install **VLC for Android** from the Google Play Store on the affected Android TV box. On any affected movie, long-press the poster → **Play with → External Player → VLC** (or set Settings → Advanced → Playback → Default External Player = VLC only if desired, though per-movie long-press keeps WeaselPlex's native UI for the unaffected ~50% of movies).
   - **Preserves 100% DirectPlay** (`PlayExternalViewModel.kt:198` passes `static = true`, zero server transcoding).
   - **Trade-offs:** Leaves WeaselPlex UI during playback; loses in-app Skip Intro, Next Up overlay, and preloader; resume position is returned via VLC's `org.videolan.vlc.player.result` (`extra_position` — already wired in `PlayExternalViewModel.kt:304-309`).
-- **Companion zero-transcode media check (owner-controlled, if Test A2 confirms missing `ctts`):**  
+- **Companion zero-transcode media check (owner-controlled, if Test A2 confirms missing `ctts`):**
   For *The Blind Side* specifically, lossless remuxing (`mkvmerge -o out.mkv in.mp4` or `MP4Box -add raw.hevc`) takes ~10–15 seconds per file with **zero re-encoding and zero quality loss**, immediately making the file play smoothly on every Media3/ExoPlayer client.
 
 ---

@@ -145,7 +145,9 @@ class PlaybackViewModelTests {
                     coEvery { playbackPermit(any(), any()) } answers { KidContentGuard.PlaybackPermit(secondArg(), 0) }
                     every { isCurrent(any()) } returns true
                 },
-            diagnosticsRecorder = com.github.damontecres.wholphin.services.PlaybackDiagnosticsRecorder(),
+            diagnosticsRecorder =
+                com.github.damontecres.wholphin.services
+                    .PlaybackDiagnosticsRecorder(),
             destination = destination,
         ).also { createdViewModels.add(it) }
 

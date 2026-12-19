@@ -59,8 +59,17 @@ private val notes1259 =
         "Requests and Home posters load sooner when you open WeaselPlex.",
     )
 
+private val notes1261 =
+    listOf(
+        "Fixed severe video choppiness and freezing on some movies and TV episodes while keeping original DirectPlay quality.",
+        "Fixed a \"Playlist too large\" error when playing with transcoding and video preloading turned on.",
+        "Improved automatic refresh rate matching for 24p movies on TVs that report 23.98 Hz.",
+        "Accepting an app update is faster and more reliable, with a Retry button if a download gets interrupted.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.61" to notes1261,
         // v1.2.60 (Advanced Settings crash fix) shipped the same day as v1.2.59, so most viewers
         // jump straight to v1.2.60; both show v1.2.59's notes, like v1.2.54 did for v1.2.53.
         "1.2.60" to notes1259,
