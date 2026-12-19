@@ -41,10 +41,23 @@ class UpdateViewModel
 
         val currentVersion = updater.getInstalledVersion()
 
-        fun init() {
-            _state.update { it.copy(loading = LoadingState.Loading) }
+        fun init(forceRefresh: Boolean = false) {
             viewModelScope.launchIO {
                 val updateUrl = userPreferencesService.getCurrent().appPreferences.updateUrl
+                if (!forceRefresh) {
+                    val cached = updater.cachedLatestRelease(updateUrl)
+                    if (cached != null) {
+                        _state.update {
+                            it.copy(
+                                loading = LoadingState.Success,
+                                release = cached,
+                                contentLength = -1L,
+                            )
+                        }
+                        return@launchIO
+                    }
+                }
+                _state.update { it.copy(loading = LoadingState.Loading) }
                 try {
                     val release = updater.getLatestRelease(updateUrl)
                     _state.update {
@@ -78,7 +91,13 @@ class UpdateViewModel
                 return
             }
             updater.clearPendingInstall()
-            _state.update { it.copy(needsInstallPermission = false) }
+            _state.update {
+                it.copy(
+                    loading = LoadingState.Success,
+                    release = release,
+                    needsInstallPermission = false,
+                )
+            }
             downloadJob =
                 viewModelScope.launchIO {
                     try {
@@ -89,7 +108,7 @@ class UpdateViewModel
                         throw ex
                     } catch (ex: Exception) {
                         Timber.e(ex, "Error downloading")
-                        _state.update { it.copy(loading = LoadingState.Error(ex)) }
+                        _state.update { it.copy(loading = LoadingState.Error(ex), release = release) }
                     } finally {
                         _state.update { it.copy(downloading = false) }
                     }

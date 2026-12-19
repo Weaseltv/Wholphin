@@ -449,6 +449,18 @@ configure<ApplicationExtension> {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "2048m"
+                it.forkEvery = 25L
+                it.jvmArgs("-XX:MaxMetaspaceSize=512m")
+                val unitTmp =
+                    layout.buildDirectory
+                        .dir("tmp/unit-tests")
+                        .get()
+                        .asFile
+                unitTmp.mkdirs()
+                it.systemProperty("java.io.tmpdir", unitTmp.absolutePath)
+            }
         }
     }
 

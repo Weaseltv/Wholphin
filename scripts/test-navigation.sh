@@ -105,6 +105,11 @@ allprojects {
             'SeerrQuickConnectLoginTest',
             'DiscoverSearchViewModelTest',
             'DiscoverSubmitTest',
+            'SettingsAllScreensSmokeTest',
+            'LayoutAndDestinationSmokeTest',
+            'UpdateFlowTest',
+            'TestUpdateChecker',
+            'TestUpdatePrompt',
         ]
         suites.each { include "**/${it}.class" }
         systemProperty 'java.io.tmpdir', rootProject.property('navigationTestDirectory')

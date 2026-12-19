@@ -555,7 +555,7 @@ class AppSettingsFragment : SettingsPageFragment() {
                         } else {
                             cachedUpdateCheck = null
                             ensureUpdateCollector()
-                            updateViewModel.init()
+                            updateViewModel.init(forceRefresh = true)
                         }
                     }
                     row.onLongClick = { navigationManager.navigateTo(Destination.UpdateApp()) }
