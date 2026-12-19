@@ -209,7 +209,10 @@ class SettingsAllScreensSmokeTest {
                 .add(R.id.lb_settings_panel, dialog)
                 .commitNow()
             assertNotNull("Dialog view missing for ${pref.key}", dialog.view)
-            host.childFragmentManager.beginTransaction().remove(dialog).commitNow()
+            host.childFragmentManager
+                .beginTransaction()
+                .remove(dialog)
+                .commitNow()
         }
 
         val editDialog = SettingsEditTextFragment.newInstance(edit!!.key)

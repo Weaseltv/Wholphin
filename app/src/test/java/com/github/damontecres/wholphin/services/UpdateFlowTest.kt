@@ -195,7 +195,11 @@ class UpdateFlowTest {
             }
 
             assertEquals(LoadingState.Success, vm.state.value.loading)
-            assertEquals(Version(1, 2, 60), vm.state.value.release?.version)
+            assertEquals(
+                Version(1, 2, 60),
+                vm.state.value.release
+                    ?.version,
+            )
             assertEquals("Accepting update prompt must reuse cached release with 0 extra HTTP calls", 1, calls.get())
 
             // Explicit forceRefresh bypasses cache

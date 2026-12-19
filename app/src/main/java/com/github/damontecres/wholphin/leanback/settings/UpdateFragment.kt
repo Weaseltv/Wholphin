@@ -454,6 +454,7 @@ internal fun buildUpdateErrorView(
                 error.localizedMessage.ifBlank { "An unexpected error occurred." }
             }
         }
+
     fun gap() =
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = ctx.dp(16)
