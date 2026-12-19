@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.services
 
+import android.app.Application
 import android.content.Context
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.CurrentUser
@@ -46,7 +47,7 @@ import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [30])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [30])
 class RemotePlaybackServiceTest {
     private val testDispatcher = StandardTestDispatcher()
 

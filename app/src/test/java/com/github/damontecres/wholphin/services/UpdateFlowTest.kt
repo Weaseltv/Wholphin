@@ -3,22 +3,24 @@ package com.github.damontecres.wholphin.services
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.ui.setup.UpdateViewModel
 import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.Version
+import com.github.damontecres.wholphin.util.WholphinDispatchers
+import com.github.damontecres.wholphin.util.configure
+import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -49,13 +51,13 @@ class UpdateFlowTest {
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(testDispatcher)
+        WholphinDispatchers.configure(testDispatcher)
         context = RuntimeEnvironment.getApplication()
     }
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
+        WholphinDispatchers.reset()
     }
 
     private fun fakeClient(handler: (okhttp3.Request) -> Response): OkHttpClient =
@@ -93,7 +95,7 @@ class UpdateFlowTest {
 
     @Test
     fun getLatestReleaseFallsBackToReleasePageWhenApiTimesOut() =
-        runTest {
+        runTest(testDispatcher) {
             val apiUrl = "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest"
             val checker =
                 UpdateChecker(
@@ -125,7 +127,7 @@ class UpdateFlowTest {
 
     @Test
     fun getLatestReleaseRethrowsTimeoutWhenApiAndFallbackBothFail() =
-        runTest {
+        runTest(testDispatcher) {
             val apiUrl = "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest"
             val checker =
                 UpdateChecker(
@@ -144,7 +146,7 @@ class UpdateFlowTest {
 
     @Test
     fun updateViewModelReusesCachedReleaseFromPromptWithoutSecondApiCall() =
-        runTest {
+        runTest(testDispatcher) {
             val apiUrl = "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest"
             val calls = AtomicInteger(0)
             val asset = "${UpdateChecker.ASSET_NAME}-release.apk"
@@ -186,34 +188,30 @@ class UpdateFlowTest {
             val nav = mockk<NavigationManager>(relaxed = true)
 
             val vm = UpdateViewModel(prefsService, checker, nav)
-            vm.init(forceRefresh = false)
-            advanceUntilIdle()
-            // Wait briefly for Dispatchers.IO inside viewModelScope.launchIO
-            val deadline = System.currentTimeMillis() + 3_000L
-            while (vm.state.value.loading != LoadingState.Success && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10)
-            }
+            try {
+                vm.init(forceRefresh = false)
+                advanceUntilIdle()
 
-            assertEquals(LoadingState.Success, vm.state.value.loading)
-            assertEquals(
-                Version(1, 2, 60),
-                vm.state.value.release
-                    ?.version,
-            )
-            assertEquals("Accepting update prompt must reuse cached release with 0 extra HTTP calls", 1, calls.get())
+                assertEquals(LoadingState.Success, vm.state.value.loading)
+                assertEquals(
+                    Version(1, 2, 60),
+                    vm.state.value.release
+                        ?.version,
+                )
+                assertEquals("Accepting update prompt must reuse cached release with 0 extra HTTP calls", 1, calls.get())
 
-            // Explicit forceRefresh bypasses cache
-            vm.init(forceRefresh = true)
-            val deadline2 = System.currentTimeMillis() + 3_000L
-            while (calls.get() < 2 && System.currentTimeMillis() < deadline2) {
-                Thread.sleep(10)
+                // Explicit forceRefresh bypasses cache
+                vm.init(forceRefresh = true)
+                advanceUntilIdle()
+                assertEquals("forceRefresh=true should hit network", 2, calls.get())
+            } finally {
+                vm.viewModelScope.cancel()
             }
-            assertEquals("forceRefresh=true should hit network", 2, calls.get())
         }
 
     @Test
     fun installReleaseRetriesOnceAfterTransientTimeoutAndLaunchesInstaller() =
-        runTest {
+        runTest(testDispatcher) {
             val downloadUrl = "https://github.com/${BuildConfig.UPDATE_REPO}/releases/download/v1.2.60/WeaselFin-release.apk"
             val attempts = AtomicInteger(0)
             val payload = ByteArray(1024) { 0x5A }
@@ -258,7 +256,7 @@ class UpdateFlowTest {
 
     @Test
     fun updateViewModelPreservesReleaseOnDownloadTimeoutSoRetryCanReDownload() =
-        runTest {
+        runTest(testDispatcher) {
             val checker = mockk<UpdateChecker>(relaxed = true)
             every { checker.getInstalledVersion() } returns Version(1, 2, 58)
             every { checker.canInstallPackages() } returns true
@@ -269,18 +267,19 @@ class UpdateFlowTest {
             val vm = UpdateViewModel(prefsService, checker, nav)
             val release = Release(Version(1, 2, 60), "https://example.invalid/app.apk", null, "Notes", emptyList())
 
-            vm.installRelease(release)
-            val deadline = System.currentTimeMillis() + 3_000L
-            while (vm.state.value.loading !is LoadingState.Error && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10)
-            }
+            try {
+                vm.installRelease(release)
+                advanceUntilIdle()
 
-            assertTrue(vm.state.value.loading is LoadingState.Error)
-            assertEquals(
-                "Release must be preserved on download failure so Retry re-downloads directly",
-                release,
-                vm.state.value.release,
-            )
-            assertEquals(false, vm.state.value.downloading)
+                assertTrue(vm.state.value.loading is LoadingState.Error)
+                assertEquals(
+                    "Release must be preserved on download failure so Retry re-downloads directly",
+                    release,
+                    vm.state.value.release,
+                )
+                assertEquals(false, vm.state.value.downloading)
+            } finally {
+                vm.viewModelScope.cancel()
+            }
         }
 }

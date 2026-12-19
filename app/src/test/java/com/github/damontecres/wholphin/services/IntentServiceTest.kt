@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.services
 
+import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import com.github.damontecres.wholphin.BuildConfig
@@ -44,7 +45,7 @@ import org.robolectric.annotation.Config
 import kotlin.time.Duration.Companion.seconds
 
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [30])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [30])
 class IntentServiceTest {
     private val api: ApiClient = mockk()
     private val serverRepository: ServerRepository = mockk()

@@ -4,6 +4,7 @@ import com.android.build.api.variant.FilterConfiguration
 import com.google.protobuf.gradle.id
 import com.mikepenz.aboutlibraries.plugin.DuplicateMode
 import com.mikepenz.aboutlibraries.plugin.DuplicateRule
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Base64
 import java.util.Properties
@@ -460,6 +461,12 @@ configure<ApplicationExtension> {
                         .asFile
                 unitTmp.mkdirs()
                 it.systemProperty("java.io.tmpdir", unitTmp.absolutePath)
+                it.testLogging {
+                    exceptionFormat = TestExceptionFormat.FULL
+                    showCauses = true
+                    showStackTraces = true
+                    events("failed")
+                }
             }
         }
     }
