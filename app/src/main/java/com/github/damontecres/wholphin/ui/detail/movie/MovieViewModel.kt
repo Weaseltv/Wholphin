@@ -777,15 +777,15 @@ class MovieViewModel
         fun maybePlayThemeSong(itemId: UUID) {
             viewModelScope.launchIO {
                 requireSession()
-                themeSongPlayer.playThemeFor(itemId)
+                themeSongPlayer.playThemeFor(itemId, owner = this@MovieViewModel)
                 addCloseable {
-                    themeSongPlayer.stop()
+                    themeSongPlayer.stop(owner = this@MovieViewModel)
                 }
             }
         }
 
         fun release() {
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         fun navigateTo(destination: Destination) {

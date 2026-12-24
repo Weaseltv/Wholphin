@@ -286,7 +286,7 @@ class SeriesViewModel
             }
 
         init {
-            addCloseable { themeSongPlayer.stop() }
+            addCloseable { themeSongPlayer.stop(owner = this) }
             if (fast) seriesMemory.retainEpoch(epoch)
             viewModelScope.launch {
                 serverRepository.sessionEpoch.first { it != epoch }
@@ -716,7 +716,7 @@ class SeriesViewModel
             kidSeriesPlay?.resumed()
             viewModelScope.launchDefault { backdropService.submit(item, pauseFirst = false) }
             viewModelScope.launchDefault {
-                themeSongPlayer.playThemeFor(seriesId)
+                themeSongPlayer.playThemeFor(seriesId, owner = this@SeriesViewModel)
             }
         }
 
@@ -814,7 +814,7 @@ class SeriesViewModel
         }
 
         fun release() {
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         /**
