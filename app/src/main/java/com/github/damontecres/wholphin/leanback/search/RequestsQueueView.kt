@@ -785,7 +785,8 @@ internal class RequestsQueueView(
             addView(status)
 
             detail.activityStyle(10f, RequestActivityPalette.MUTED, lineHeightSp = 12.5f)
-            detail.maxLines = 2
+            // The longest explanations ("No release date yet…" with "Last known status") need more than two lines; the row grows
+            detail.maxLines = 4
             detail.ellipsize = TextUtils.TruncateAt.END
             addView(detail)
 

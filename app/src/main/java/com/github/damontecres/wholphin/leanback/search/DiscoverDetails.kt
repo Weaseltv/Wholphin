@@ -53,14 +53,20 @@ import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.appendIcon
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailActionHeight
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailRowHeight
+import com.github.damontecres.wholphin.services.RequestProgressState
 import com.github.damontecres.wholphin.services.RequestsState
 import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
 import com.github.damontecres.wholphin.ui.discover.SeerrRequestsViewModel
 import com.github.damontecres.wholphin.ui.discover.TitleStatus
+import com.github.damontecres.wholphin.ui.discover.liveProgress
+import com.github.damontecres.wholphin.ui.discover.releaseStatus
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.DataLoadingState
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
@@ -296,6 +302,7 @@ internal class DiscoverButtonsRow(
     private val trailer = expandableFaButton(context, R.string.no_trailers, R.string.fa_film)
     private var state: DiscoverButtonsState? = null
     private var requests: RequestsState = RequestsState()
+    private var progress: RequestProgressState? = null
     private var titleStatus: TitleStatus? = null
 
     fun setTitleStatus(value: TitleStatus?) {
@@ -333,8 +340,13 @@ internal class DiscoverButtonsRow(
         render()
     }
 
-    fun setRequests(requests: RequestsState) {
+    /** The user's requests and their live [progress], so an own request says the same here as in the queue */
+    fun setRequests(
+        requests: RequestsState,
+        progress: RequestProgressState?,
+    ) {
         this.requests = requests
+        this.progress = progress
         render()
     }
 
@@ -355,7 +367,10 @@ internal class DiscoverButtonsRow(
                 SeerrAvailability.BLOCKLISTED -> R.string.unavailable to R.string.fa_xmark
             }
         val blocked = titleStatus?.blockedButton(s.availability)
-        val label = blocked ?: ownRequest?.stage?.label ?: context.getString(text)
+        val label =
+            blocked
+                ?: ownRequest?.let { it.releaseStatus(it.liveProgress(progress), Instant.now())?.label ?: it.stage.label }
+                ?: context.getString(text)
         first.setLabel(label, allCaps = neon)
         first.contentDescription = label
         first.setGlyph(glyph, sizeSp = 16f, boxDp = 32f)
@@ -529,9 +544,12 @@ abstract class DiscoverDetailsFragment : DestinationFragment() {
             detailStatus = statuses[detailTitle.value.firstOrNull()]
             if (page != null) showTitleStatus()
         }
-        requestsViewModel.requests.state.collectWhileStarted { state ->
-            if (page != null) buttons.setRequests(state)
-        }
+        val requests = requestsViewModel.requests
+        combine(requests.state, requests.progress.state) { state, live -> state to live.records }
+            .distinctUntilChanged()
+            .collectWhileStarted {
+                if (page != null) showRequests()
+            }
     }
 
     internal fun bindButtons(state: DiscoverButtonsState) {
@@ -542,6 +560,15 @@ abstract class DiscoverDetailsFragment : DestinationFragment() {
         detailAvailability = state.availability
         buttons.bind(state)
         showTitleStatus()
+    }
+
+    private fun showRequests() {
+        val requests = requestsViewModel.requests
+        val state = requests.state.value
+        val progress =
+            requests.progress.state.value
+                .takeIf { state.connected && requests.acceptsProgress(it) }
+        buttons.setRequests(state, progress)
     }
 
     private fun showTitleStatus() {
@@ -624,7 +651,7 @@ abstract class DiscoverDetailsFragment : DestinationFragment() {
             }
         root.addView(layout, matchParams())
         page = layout
-        buttons.setRequests(requestsViewModel.requests.state.value)
+        showRequests()
     }
 
     private fun rowStyle(): CardRowStyle {

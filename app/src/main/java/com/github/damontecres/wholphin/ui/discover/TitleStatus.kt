@@ -2,6 +2,8 @@ package com.github.damontecres.wholphin.ui.discover
 
 import com.github.damontecres.wholphin.data.model.SeerrAvailability
 import com.github.damontecres.wholphin.data.model.TitleKey
+import com.github.damontecres.wholphin.services.NOT_RELEASED_YET
+import com.github.damontecres.wholphin.services.NO_RELEASE_FOUND_YET
 import com.github.damontecres.wholphin.services.RequestProgressRecord
 import com.github.damontecres.wholphin.services.TitleProgress
 import com.github.damontecres.wholphin.services.progressStageLabel
@@ -23,19 +25,34 @@ internal data class TitleStatus(
 
 internal fun TitleProgress.status(today: LocalDate = LocalDate.now()): TitleStatus? {
     if (!tracked || stage == null || stage == "pending_approval" || stage == "approved") return null
-    val noRelease = stage == "waiting" && detail == "no_release_found_yet"
-    val notOut = stage == "waiting" && detail == "not_released_yet"
-    val label =
+    val aired = episodes?.total ?: 0
+    val release =
         when {
-            noRelease -> "No release yet"
-            notOut -> "Not out yet"
-            else -> progressStageLabel(stage, detail) ?: return null
+            stage != "waiting" -> {
+                null
+            }
+
+            detail == NO_RELEASE_FOUND_YET -> {
+                NO_RELEASE_YET
+            }
+
+            detail != NOT_RELEASED_YET -> {
+                null
+            }
+
+            type == "tv" -> {
+                // Episodes already in the library mean the show isn't new, even when none count as out
+                val inLibrary = (episodes?.imported ?: 0) > 0
+                showRelease(releaseDay(releaseDate), today, premiere = aired == 0 && !inLibrary, inLibrary = inLibrary)
+            }
+
+            else -> {
+                movieRelease(releaseDay(releaseDate), today)
+            }
         }
-    val date = if (notOut) releaseDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } else null
+    val label = release?.label ?: progressStageLabel(stage, detail) ?: return null
     val suffix =
         buildString {
-            if (date != null) append(" · Coming ${shortDate(date, today)}")
-            val aired = episodes?.total ?: 0
             val imported = episodes?.imported
             if (type == "tv" && aired > 0 && imported != null && imported in 0..aired) {
                 append(" · $imported of $aired episodes")
@@ -44,9 +61,19 @@ internal fun TitleProgress.status(today: LocalDate = LocalDate.now()): TitleStat
         }
     val explanation =
         when {
-            noRelease -> "No release found yet. It will be added automatically when one appears."
+            release == NO_RELEASE_YET -> release.detail
             detail == "download_failed_retrying" -> "$label · The previous download had a problem. Waiting for its replacement."
             else -> label
         }
-    return TitleStatus(label + suffix, explanation + suffix, label)
+    // A gray "Not out until …" alone looks broken: say why this title can't be requested (owner, 2026-12-24)
+    val button =
+        when (release) {
+            null -> label
+
+            // " yet" would squeeze the buttons beside it
+            NEXT_EPISODE_NOT_DATED -> "Already requested · Next episode not dated"
+
+            else -> "Already requested · $label"
+        }
+    return TitleStatus(label + suffix, explanation + suffix, button)
 }

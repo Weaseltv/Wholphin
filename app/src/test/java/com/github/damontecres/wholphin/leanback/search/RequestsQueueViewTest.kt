@@ -110,10 +110,10 @@ class RequestsQueueViewTest {
 
     @Test
     fun aRecycledRowNeverKeepsAnotherRequestsExplanation() {
-        val why = "No release found yet. Starts when one appears."
+        val why = "No release found yet. It will be added automatically when one appears."
         val queue =
             queue(
-                row(1, ActivitySection.WAITING, "Waiting for release", why),
+                row(1, ActivitySection.WAITING, "No release yet", why),
                 row(2, ActivitySection.READY, "Ready to watch", null),
             )
         val list = queue.descendants.filterIsInstance<RecyclerView>().single()
@@ -137,7 +137,7 @@ class RequestsQueueViewTest {
     fun columnsLineUpWithTheirHeadingsInBothReadingDirections() {
         val lefts = mutableListOf<Int>()
         for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
-            val queue = queue(row(1, ActivitySection.WAITING, "Waiting for release", "Not released yet."))
+            val queue = queue(row(1, ActivitySection.WAITING, "Not out yet", "No release date yet."))
             queue.layoutDirection = direction
             activity.setContentView(queue)
             settle()
@@ -151,7 +151,7 @@ class RequestsQueueViewTest {
             }
 
             fun start(rect: Rect) = if (direction == View.LAYOUT_DIRECTION_RTL) rect.right else rect.left
-            for ((heading, value) in listOf("TYPE" to "Movie", "STATUS" to "Waiting for release", "PROGRESS" to "Note 1")) {
+            for ((heading, value) in listOf("TYPE" to "Movie", "STATUS" to "Not out yet", "PROGRESS" to "Note 1")) {
                 assertEquals(heading, start(bounds(heading)).toFloat(), start(bounds(value)).toFloat(), 3f)
             }
             lefts += bounds("Movie").left

@@ -22,42 +22,92 @@ class TitleStatusTest {
     fun noReleaseExplainsBlockedRequest() {
         val status = movie.status()!!
         assertEquals("No release yet", status.badge)
-        assertEquals("No release yet", status.blockedButton(SeerrAvailability.PROCESSING))
+        assertEquals("Already requested · No release yet", status.blockedButton(SeerrAvailability.PROCESSING))
         assertEquals("No release found yet. It will be added automatically when one appears.", status.detail)
         assertEquals("Already on the way. ${status.detail}", status.explanation(true))
     }
 
-    @Test
-    fun releaseDateUsesCalendarDayAndIsOptional() {
-        val upcoming = movie.copy(detail = "not_released_yet")
-        val date = LocalDate.of(2027, 1, 5)
-        val today = LocalDate.of(2026, 12, 14)
-        val status = upcoming.copy(releaseDate = date.toString()).status(today)!!
-        assertEquals("Not out yet · Coming ${shortDate(date, today)}", status.badge)
-        assertEquals(status.badge, status.detail)
-        assertEquals("Not out yet", upcoming.status()!!.detail)
-        assertEquals("Not out yet", upcoming.copy(releaseDate = "invalid").status()!!.detail)
+    private val today = LocalDate.of(2026, 12, 24)
+    private val upcoming = movie.copy(detail = "not_released_yet")
+    private val series =
+        TitleProgress(
+            type = "tv",
+            tmdbId = 290825,
+            tracked = true,
+            stage = "waiting",
+            detail = "not_released_yet",
+            releaseDate = "2027-01-06",
+            episodes = ProgressEpisodes(total = 0, imported = 0),
+        )
+
+    /** The badge, the details page and the blocked button say the same; the button also says why it is blocked */
+    private fun assertSays(
+        text: String,
+        title: TitleProgress,
+    ) {
+        val status = title.status(today)!!
+        assertEquals(TitleStatus(text, text, "Already requested · $text"), status)
+        assertEquals("Already requested · $text", status.blockedButton(SeerrAvailability.PROCESSING))
+        assertEquals("Already on the way. $text", status.explanation(true))
+        assertEquals(text, status.explanation(false))
     }
 
     @Test
-    fun seriesCountsStartWhenTheFirstEpisodeAirs() {
-        val today = LocalDate.of(2026, 12, 14)
-        val date = LocalDate.of(2027, 1, 6)
-        val series =
-            TitleProgress(
-                type = "tv",
-                tmdbId = 290825,
-                tracked = true,
-                stage = "waiting",
-                detail = "not_released_yet",
-                releaseDate = date.toString(),
-                episodes = ProgressEpisodes(total = 0, imported = 0),
-            )
-        val status = series.status(today)!!
-        assertEquals("Not out yet · Coming ${shortDate(date, today)}", status.badge)
+    fun aMovieSaysWhenItComesOut() {
+        assertSays("Not out until Dec 15, 2027", upcoming.copy(releaseDate = "2027-12-15"))
+        assertSays("Not out until Dec 25", upcoming.copy(releaseDate = "2026-12-25"))
+        assertSays("Not out yet", upcoming)
+        assertSays("Not out yet", upcoming.copy(releaseDate = "invalid"))
+    }
+
+    @Test
+    fun aMovieWhoseDateHasComeHasNoReleaseYet() {
+        for (date in listOf("2020-06-15", "2026-12-24")) {
+            assertEquals(movie.status(today), upcoming.copy(releaseDate = date).status(today))
+        }
+    }
+
+    @Test
+    fun aShowPremieresUntilItsFirstEpisodeIsOut() {
+        assertSays("Premieres Jan 6, 2027", series)
+        assertSays("Premieres Jan 6, 2027", series.copy(episodes = null))
+        assertSays("Premieres Dec 24", series.copy(releaseDate = "2026-12-24"))
+        assertSays("Not out yet", series.copy(releaseDate = null))
+        assertSays("Not out yet", series.copy(releaseDate = "2026-12-23"))
+        val searching = series.copy(stage = "searching", detail = null, episodes = ProgressEpisodes(total = 1, imported = 0))
+        assertEquals("Searching for a release · 0 of 1 episodes", searching.status(today)!!.detail)
+    }
+
+    @Test
+    fun aShowWithEpisodesOutSaysWhenTheNextOneComes() {
+        val status = series.copy(episodes = ProgressEpisodes(total = 2, imported = 2)).status(today)!!
+        assertEquals("Next episode Jan 6, 2027 · 2 of 2 episodes", status.badge)
         assertEquals(status.badge, status.detail)
-        val aired = series.copy(stage = "searching", detail = null, episodes = ProgressEpisodes(total = 1, imported = 0))
-        assertEquals("Searching for a release · 0 of 1 episodes", aired.status(today)!!.detail)
+        assertEquals("Already requested · Next episode Jan 6, 2027", status.button)
+    }
+
+    @Test
+    fun aLongRunningShowIsNotAPremiere() {
+        // The service has reported 813 of 88 for The Simpsons: a count that can't be shown, but the show isn't new
+        assertSays("Next episode Jan 6, 2027", series.copy(episodes = ProgressEpisodes(total = 88, imported = 813)))
+        assertSays("Next episode Jan 6, 2027", series.copy(episodes = ProgressEpisodes(total = 0, imported = 5)))
+    }
+
+    @Test
+    fun aShowInTheLibraryWithoutANextDateIsNotCalledUnreleased() {
+        val airing = series.copy(releaseDate = null, episodes = ProgressEpisodes(total = 10, imported = 10))
+        val status = airing.status(today)!!
+        assertEquals("Next episode not dated yet · 10 of 10 episodes", status.badge)
+        assertEquals("Already requested · Next episode not dated", status.button)
+        assertEquals("Not out yet", airing.copy(episodes = ProgressEpisodes(total = 0, imported = 0)).status(today)!!.badge)
+    }
+
+    @Test
+    fun aStaleDateSaysSo() {
+        val status = upcoming.copy(releaseDate = "2027-12-15", stale = true).status(today)!!
+        assertEquals("Not out until Dec 15, 2027 · Last known status", status.badge)
+        assertEquals("Already on the way. ${status.badge}", status.explanation(true))
+        assertEquals("Already requested · Not out until Dec 15, 2027", status.button)
     }
 
     @Test
