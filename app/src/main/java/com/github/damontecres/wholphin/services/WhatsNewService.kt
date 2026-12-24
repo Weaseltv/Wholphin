@@ -67,8 +67,18 @@ private val notes1261 =
         "Accepting an app update is faster and more reliable, with a Retry button if a download gets interrupted.",
     )
 
+private val notes1262 =
+    listOf(
+        "Libraries, collections, seasons and Watchlist open right away, then check for anything new.",
+        "Requests that aren't out yet show when they're coming, like \"Not out until Dec 15, 2027\".",
+        "Streaming service lists keep loading as you scroll and try again if something fails.",
+        "On a TV with kid profiles, adults can now choose to go without a PIN. A warning explains what that means first.",
+        "Fixes for playback, Search, and the Requests list.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.62" to notes1262,
         "1.2.61" to notes1261,
         // v1.2.60 (Advanced Settings crash fix) shipped the same day as v1.2.59, so most viewers
         // jump straight to v1.2.60; both show v1.2.59's notes, like v1.2.54 did for v1.2.53.
