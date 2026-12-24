@@ -304,6 +304,10 @@ class CollectionFolderViewModel
         private var verifiedLoad: Job? = null
         private var menuRefresh: Job? = null
 
+        /** The picked group while the page's filter leaves it empty and ALL shows instead: it comes back with its titles */
+        @Volatile
+        private var emptiedGroup: String? = null
+
         /** Every collection the grouped list was last shown from, so a group can be picked without a reload. */
         @Volatile
         private var collections: CollectionIndex? = null
@@ -804,6 +808,7 @@ class CollectionFolderViewModel
         override fun onCollectionGroupChange(group: String?) {
             if (state.value.openingGroup) return
             displayChanged = true
+            emptiedGroup = null
             position = 0
             savedStateHandle.remove<UUID>("collectionId")
             // The grouped list has every collection, so a group is picked from it without a reload. Kid content rules
@@ -2431,13 +2436,16 @@ class CollectionFolderViewModel
 
         private fun showCollections(
             all: CollectionIndex,
-            selection: (CollectionFolderState) -> String? = { it.collectionGroup },
+            selection: (CollectionFolderState) -> String? = { it.collectionGroup ?: emptiedGroup },
         ) {
             if (!sameSession()) return
             openingIndex = null
             collections = all
+            var emptied: String? = null
             _state.update {
-                val group = selection(it)?.takeIf { group -> group in all.titles }
+                val picked = selection(it)
+                val group = picked?.takeIf { group -> group in all.titles }
+                emptied = picked.takeIf { _ -> group == null && it.filter != GetItemsFilter() }
                 it.copy(
                     items = DataLoadingState.Success(all.shown(group)),
                     openingGroup = false,
@@ -2446,6 +2454,7 @@ class CollectionFolderViewModel
                     collectionGroup = group,
                 )
             }
+            emptiedGroup = emptied
         }
 
         private suspend fun refreshItem(
