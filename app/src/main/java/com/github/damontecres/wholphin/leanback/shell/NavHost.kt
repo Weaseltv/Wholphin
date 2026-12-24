@@ -1,7 +1,6 @@
 package com.github.damontecres.wholphin.leanback.shell
 
 import android.annotation.SuppressLint
-import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
@@ -20,6 +19,7 @@ import com.github.damontecres.wholphin.services.BackdropResult
 import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.ui.nav.Destination
+import com.github.damontecres.wholphin.util.DeviceMemory
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.UserPolicy
 import timber.log.Timber
@@ -110,6 +110,7 @@ internal class NavHost(
     private val fm: FragmentManager,
     private val container: PageContainer,
     private val callbacks: Callbacks,
+    memoryTier: DeviceMemory? = null,
     private val createScreen: (Destination, UserPreferences) -> DestinationFragment? = ScreenFactory::create,
 ) {
     data class MenuSession(
@@ -178,10 +179,9 @@ internal class NavHost(
     }
 
     private val entries = ArrayList<Entry>()
-    private val keepLibrary by lazy {
-        PerfFeatures.navigation && container.context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == false
-    }
-    private val drawerPool = LinkedHashMap<Destination, Entry>(MAX_DRAWER_SLOTS + 1, 0.75f, true)
+    private val memory by lazy { memoryTier ?: DeviceMemory.of(container.context) }
+    private val keepLibrary by lazy { PerfFeatures.navigation && memory != DeviceMemory.LOW }
+    private val drawerPool = LinkedHashMap<Destination, Entry>(8, 0.75f, true)
     private var retainedCollection: Entry? = null
     private var retainedMovie: Entry? = null
     private val expireRetained = Runnable { purgeExpired() }
@@ -191,7 +191,7 @@ internal class NavHost(
 
     private fun ttlFor(kind: RetentionKind): Long =
         when (kind) {
-            RetentionKind.DRAWER -> KEEP_DRAWER_MS
+            RetentionKind.DRAWER -> memory.drawerKeepMs
             RetentionKind.COLLECTION_DETAIL -> KEEP_COLLECTION_MS
             RetentionKind.MOVIE_DETAIL -> KEEP_MOVIE_MS
             RetentionKind.NONE -> 0L
@@ -252,7 +252,7 @@ internal class NavHost(
         val now = SystemClock.elapsedRealtime()
         var minDelay = Long.MAX_VALUE
         for (entry in drawerPool.values) {
-            val remaining = entry.hiddenAt + KEEP_DRAWER_MS - now
+            val remaining = entry.hiddenAt + memory.drawerKeepMs - now
             if (remaining < minDelay) minDelay = remaining
         }
         retainedCollection?.let { entry ->
@@ -503,8 +503,8 @@ internal class NavHost(
         pendingFocus = null
         removed.forEach { it.fragment.isTopScreen = false }
 
-        // Keep up to MAX_DRAWER_SLOTS verified adult drawer shells and 1 adult streaming collection +
-        // 1 adult movie detail shell off-stack (INVISIBLE, focus-blocked). Any session/policy/style
+        // Keep the verified adult drawer shells this box has memory for, and 1 adult streaming collection +
+        // 1 adult movie detail shell (only one of them on a 2 GB box) off-stack (INVISIBLE, focus-blocked). Any session/policy/style
         // mismatch, Home reload, or full-screen navigation evicts immediately.
         val sameHome = common == 1 && stack.first() is Destination.Home
         val now = SystemClock.elapsedRealtime()
@@ -553,6 +553,9 @@ internal class NavHost(
             }
         }
 
+        val outgoingDetail =
+            outgoing?.retentionKind?.takeIf { it == RetentionKind.COLLECTION_DETAIL || it == RetentionKind.MOVIE_DETAIL }
+        val oneDetailOnly = outgoingDetail != null && memory.detailPages < 2
         val evicted = mutableListOf<Entry>()
         if (evictAll) {
             evicted.addAll(takeAllRetained())
@@ -577,7 +580,8 @@ internal class NavHost(
                     entry.session != callbacks.adultSession(entry.destination) ||
                     !callbacks.mayOpen(entry.destination) ||
                     entry.destination == targetLast ||
-                    outgoing?.retentionKind == RetentionKind.COLLECTION_DETAIL
+                    outgoingDetail == RetentionKind.COLLECTION_DETAIL ||
+                    oneDetailOnly
                 ) {
                     retainedCollection = null
                     evicted += entry
@@ -589,7 +593,8 @@ internal class NavHost(
                     entry.session != callbacks.adultSession(entry.destination) ||
                     !callbacks.mayOpen(entry.destination) ||
                     entry.destination == targetLast ||
-                    outgoing?.retentionKind == RetentionKind.MOVIE_DETAIL
+                    outgoingDetail == RetentionKind.MOVIE_DETAIL ||
+                    oneDetailOnly
                 ) {
                     retainedMovie = null
                     evicted += entry
@@ -597,7 +602,7 @@ internal class NavHost(
             }
             if (outgoing != null && outgoing.retentionKind == RetentionKind.DRAWER) {
                 drawerPool.remove(outgoing.destination)?.let { evicted += it }
-                while (drawerPool.size >= MAX_DRAWER_SLOTS) {
+                while (drawerPool.size >= memory.drawerPages && drawerPool.isNotEmpty()) {
                     val eldest = drawerPool.entries.iterator().next()
                     evicted += eldest.value
                     drawerPool.remove(eldest.key)
@@ -852,8 +857,6 @@ internal class NavHost(
 
     companion object {
         const val TAG_PREFIX = "lb_page:"
-        private const val MAX_DRAWER_SLOTS = 6
-        private const val KEEP_DRAWER_MS = 300_000L
         private const val KEEP_COLLECTION_MS = 60_000L
         private const val KEEP_MOVIE_MS = 30_000L
 

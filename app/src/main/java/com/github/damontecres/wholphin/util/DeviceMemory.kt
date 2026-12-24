@@ -10,17 +10,21 @@ import android.content.Context
  * them reports [ActivityManager.isLowRamDevice], so that flag alone never protects the 2 GB ones.
  */
 enum class DeviceMemory(
+    /** Menu pages kept for the next menu switch, and for how long */
     val drawerPages: Int,
+    val drawerKeepMs: Long,
+    /** Collection and movie pages kept after Back */
+    val detailPages: Int,
     val streamingLists: Int,
 ) {
     /** The system asked apps to stay small. Keep nothing extra. */
-    LOW(drawerPages = 0, streamingLists = 1),
+    LOW(drawerPages = 0, drawerKeepMs = 0L, detailPages = 0, streamingLists = 1),
 
     /** 2 GB boxes. */
-    COMPACT(drawerPages = 2, streamingLists = 3),
+    COMPACT(drawerPages = 2, drawerKeepMs = 60_000L, detailPages = 1, streamingLists = 3),
 
     /** 3 GB and up. */
-    ROOMY(drawerPages = 6, streamingLists = 8),
+    ROOMY(drawerPages = 6, drawerKeepMs = 300_000L, detailPages = 2, streamingLists = 8),
     ;
 
     companion object {
