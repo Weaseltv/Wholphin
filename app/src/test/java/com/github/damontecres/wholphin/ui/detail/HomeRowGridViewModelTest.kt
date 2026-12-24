@@ -263,7 +263,9 @@ class HomeRowGridViewModelTest {
             viewModel.onClickRandom()
             advanceTimeBy(3_000)
             verify(exactly = 0) { navigation.navigateTo(any()) }
+            assertTrue(viewModel.randomWaiting.value)
             advanceUntilIdle()
+            assertFalse(viewModel.randomWaiting.value)
             verify(exactly = 1) { navigation.navigateTo(any()) }
         }
 

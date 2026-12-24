@@ -277,6 +277,44 @@ class MovieNavigationTest {
         }
 
     @Test
+    fun `a waiting Play says so and survives the page loading again`() =
+        runTest(dispatcher) {
+            val model = open()
+            advanceUntilIdle()
+            val wait = CompletableDeferred<Unit>()
+            beforeFetch = { wait.await() }
+            model.onResume()
+            model.play(0L)
+            runCurrent()
+            assertTrue(model.playWaiting.value)
+            movie = resumeAt(810_000_000L)
+            model.onResume()
+            runCurrent()
+            assertTrue(model.playWaiting.value)
+            verify(exactly = 0) { navigation.navigateTo(any()) }
+            wait.complete(Unit)
+            advanceUntilIdle()
+            // Restart was pressed, so it starts over even though the new read has a resume point
+            verify(exactly = 1) { navigation.navigateTo(any()) }
+            verify(exactly = 1) { navigation.navigateTo(Destination.Playback(id, 0L)) }
+            assertFalse(model.playWaiting.value)
+
+            val again = CompletableDeferred<Unit>()
+            beforeFetch = { again.await() }
+            model.onResume()
+            model.play()
+            runCurrent()
+            assertTrue(model.playWaiting.value)
+            model.cancelPlay()
+            model.onResume()
+            runCurrent()
+            assertFalse(model.playWaiting.value)
+            again.complete(Unit)
+            advanceUntilIdle()
+            verify(exactly = 1) { navigation.navigateTo(any()) }
+        }
+
+    @Test
     fun `Play waits for a version save and Back cancels a waiting click`() =
         runTest(dispatcher) {
             val model = open()

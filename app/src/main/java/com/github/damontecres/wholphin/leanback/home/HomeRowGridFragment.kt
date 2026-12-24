@@ -25,6 +25,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.GenreCardView
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.StudioCardView
 import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
+import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
 import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
@@ -67,6 +68,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private lateinit var title: GridTitleView
     private lateinit var content: FrameLayout
     private var grid: CardGridView? = null
+    private var random: AppButton? = null
     private var contentKind = 0
     private var showingOpeningRow = false
     private var moved = false
@@ -114,6 +116,7 @@ class HomeRowGridFragment : DestinationFragment() {
         super.onViewCreated(view, savedInstanceState)
         applyStyle()
         viewModel.navigationLibraries.collectWhileStarted { applyStyle() }
+        viewModel.randomWaiting.collectWhileStarted { random?.isBusy = it }
         viewModel.state.renderWhileVisible {
             val extend = showingOpeningRow && !it.opening && !moved && grid?.grid?.hasFocus() == true
             showingOpeningRow = it.opening
@@ -130,6 +133,7 @@ class HomeRowGridFragment : DestinationFragment() {
 
     override fun onDestroyView() {
         grid = null
+        random = null
         contentKind = 0
         shownItems = null
         changesJob?.cancel()
@@ -242,6 +246,7 @@ class HomeRowGridFragment : DestinationFragment() {
                 buttons.addView(
                     faButton(context, R.string.sort_by_random, R.string.fa_dice) { viewModel.onClickRandom() }.also {
                         it.isActionEnabled = state.items.isNotEmpty()
+                        random = it
                     },
                 )
                 column.addView(

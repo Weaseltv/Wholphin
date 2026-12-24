@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
 import com.github.damontecres.wholphin.R
@@ -120,6 +121,9 @@ class KidTitleButtonsView(
         }
     }
 
+    /** A pressed Play hasn't started the player yet: a spinner on it */
+    fun showWaiting(waiting: Boolean) = playButton.showWaiting(waiting)
+
     /** The view that takes the first focus (Play, else the first round button) */
     val firstFocusView: View? get() = firstFocus
 }
@@ -157,6 +161,7 @@ private class KidPlayButton(
             setImageResource(R.drawable.lb_widget_ctl_ic_play_arrow)
             imageTintList = ColorStateList.valueOf(NeonColors.ON_ACCENT)
         }
+    private var spinner: ProgressBar? = null
     private val label =
         AppCompatTextView(context).apply {
             applyTextStyle(ControlTextStyle.of(TextRole.TITLE_LARGE, sizeSp = 21f, weight = 800))
@@ -225,6 +230,21 @@ private class KidPlayButton(
     fun setRing(focused: Boolean) {
         ringDrawable.setStroke(context.dp(3), if (focused) NeonColors.TEXT else 0)
         surface.refresh()
+    }
+
+    /** A spinner in the icon's place */
+    fun showWaiting(waiting: Boolean) {
+        if (waiting && spinner == null) {
+            spinner =
+                ProgressBar(context).also {
+                    it.isIndeterminate = true
+                    it.isFocusable = false
+                    it.indeterminateTintList = ColorStateList.valueOf(NeonColors.ON_ACCENT)
+                    pill.addView(it, 0, LayoutParams(context.dp(34), context.dp(34)))
+                }
+        }
+        spinner?.visibility = if (waiting) View.VISIBLE else View.GONE
+        icon.visibility = if (waiting) View.GONE else View.VISIBLE
     }
 
     fun bind(play: KidPlay) {

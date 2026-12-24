@@ -169,6 +169,10 @@ class HomeRowGridViewModel
         @Volatile
         private var loadJob: Job? = null
         private var randomJob: Job? = null
+        private val _randomWaiting = MutableStateFlow(false)
+
+        /** Random was pressed and waits for the whole list */
+        val randomWaiting: StateFlow<Boolean> = _randomWaiting
 
         fun onPosition(index: Int) {
             position = index
@@ -373,8 +377,10 @@ class HomeRowGridViewModel
                 viewModelScope.launchIO {
                     try {
                         if (_state.value.incomplete) {
+                            _randomWaiting.value = true
                             retry()
                             withTimeoutOrNull(RANDOM_WAIT) { loadJob?.join() }
+                            _randomWaiting.value = false
                             // Another page or profile since the press
                             if (navigationManager.backStack.lastOrNull() !== page || epoch != serverRepository.sessionEpoch.value) {
                                 return@launchIO

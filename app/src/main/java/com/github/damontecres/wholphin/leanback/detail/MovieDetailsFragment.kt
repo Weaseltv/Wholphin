@@ -174,6 +174,7 @@ class MovieDetailsFragment : DetailPageFragment() {
             page = MoviePage(requireContext(), kid = false, kidAccent = pageStyle.accentFor(null))
         }
         viewModel.state.renderWhileVisible { render(it) }
+        viewModel.playWaiting.collectWhileStarted { page?.showPlayWaiting(it) }
     }
 
     override fun onDestroyView() {
@@ -394,6 +395,11 @@ class MovieDetailsFragment : DetailPageFragment() {
         }
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
+
+        fun showPlayWaiting(waiting: Boolean) {
+            buttons?.showWaiting(waiting)
+            kidButtons?.showWaiting(waiting)
+        }
 
         fun prepareForReopen() {
             measuredPlay = false
