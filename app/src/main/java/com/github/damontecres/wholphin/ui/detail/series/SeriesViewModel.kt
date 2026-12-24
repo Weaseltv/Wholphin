@@ -1084,6 +1084,39 @@ class SeriesViewModel
             if (!kidPage) loadSeasonExtras(seasonId)
         }
 
+        /**
+         * The episodes of the season shown didn't load: ask for them again, on the episode the page was opened for if this
+         * is its season.
+         */
+        fun retryEpisodes() {
+            if (!currentSession || state.value.episodes !is EpisodeList.Error) return
+            val seasonTabIndex = position.value.seasonTabIndex
+            val season = state.value.seasons.getOrNull(seasonTabIndex) ?: return
+            val opened = seasonEpisodeIds?.takeIf { it.seasonId == season.id }
+            _state.update { it.copy(episodes = EpisodeList.Loading) }
+            viewModelScope.launchIO(ExceptionHandler(true)) {
+                val episodes =
+                    try {
+                        loadEpisodesInternal(season.id, season.indexNumber, opened?.episodeId, opened?.episodeNumber)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error loading episodes for $seriesId for season ${season.id}")
+                        EpisodeList.Error(ex)
+                    }
+                // Together on the main thread, as in [onBackFromPage]
+                withContext(WholphinDispatchers.Main) {
+                    // Another season was chosen meanwhile
+                    if (!currentSession || position.value.seasonTabIndex != seasonTabIndex) return@withContext
+                    if (episodes is EpisodeList.Success) {
+                        position.value = SeriesOverviewPosition(seasonTabIndex, episodes.initialEpisodeIndex)
+                    }
+                    _state.update { it.copy(episodes = episodes) }
+                }
+            }
+            if (!kidPage) loadSeasonExtras(season.id)
+        }
+
         private fun loadSeasonExtras(seasonId: UUID) {
             val season = state.value.seasons.firstOrNull { it?.id == seasonId }
             if ((season?.data?.specialFeatureCount ?: 1) > 0) {

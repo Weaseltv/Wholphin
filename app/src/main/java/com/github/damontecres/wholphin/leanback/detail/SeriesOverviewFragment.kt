@@ -379,6 +379,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
             }.apply { clipChildren = false }
         private val loadingView = LoadingPageView(context, focusEnabled = false)
         private var errorView: View? = null
+        private var shownError: EpisodeList.Error? = null
         val strip =
             CardStripView(context).apply {
                 scrollMode = RowScrollMode.forDetailPage()
@@ -567,7 +568,20 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
         fun firstFocus(): View? {
             if (strip.visibility == View.VISIBLE && strip.adapter?.itemCount ?: 0 > 0) return strip
+            // Without episodes their buttons are hidden
+            errorView?.let { return tabs.tabAt(selectedTab.coerceAtLeast(0)) ?: it }
             return footer?.restoreTarget ?: kidFooter?.firstFocusView ?: tabs.tabAt(selectedTab.coerceAtLeast(0))
+        }
+
+        /** The episodes failed after focus had gone to their card or a button of theirs, which don't show: take it from there */
+        private fun focusAfterError() {
+            if (page !== this || errorView == null || !isTopScreen || activity?.currentFocus?.isShown == true) return
+            firstFocus()?.requestFocus()
+        }
+
+        private fun retryEpisodes() {
+            requestFocusAfterSeason = true
+            viewModel.retryEpisodes()
         }
 
         private fun onTab(index: Int) {
@@ -584,7 +598,8 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 // The season shown: focus its episode at once
                 strip.requestFocus()
             } else {
-                requestFocusAfterSeason = true
+                // Still loading, or asked for again after an error
+                retryEpisodes()
             }
         }
 
@@ -753,11 +768,21 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 is EpisodeList.Error -> {
                     loadingView.visibility = View.GONE
                     strip.visibility = View.GONE
-                    errorView?.let { episodeSlot.removeView(it) }
-                    errorView =
-                        ErrorView(requireContext(), eps.message, eps.exception, onSendLogs = errorViewModel::sendLogs).also {
-                            episodeSlot.addView(it, FrameLayout.LayoutParams(MATCH, WRAP))
-                        }
+                    if (errorView == null || shownError !== eps) {
+                        errorView?.let { episodeSlot.removeView(it) }
+                        shownError = eps
+                        errorView =
+                            ErrorView(
+                                requireContext(),
+                                eps.message,
+                                eps.exception,
+                                onSendLogs = errorViewModel::sendLogs,
+                                onRetry = if (state.seasons.isEmpty()) null else ::retryEpisodes,
+                            ).also {
+                                episodeSlot.addView(it, FrameLayout.LayoutParams(MATCH, WRAP))
+                            }
+                        content.afterLayout { focusAfterError() }
+                    }
                 }
 
                 is EpisodeList.Success -> {

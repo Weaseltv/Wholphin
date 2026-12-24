@@ -307,6 +307,37 @@ class SeriesViewModelTest {
         }
 
     @Test
+    fun `episodes that did not load are asked for again on the page's episode`() =
+        runTest(dispatcher) {
+            episodes = season(20)
+            var offline = true
+            coEvery { showsApi.getEpisodes(any<GetEpisodesRequest>()) } coAnswers {
+                if (offline) throw IllegalStateException("offline")
+                val request = firstArg<GetEpisodesRequest>()
+                successQueryResult(episodes.drop(request.startIndex ?: 0).take(request.limit ?: episodes.size), episodes.size)
+            }
+            val model = openSeason(episodes[7].id, 8)
+            advanceUntilIdle()
+            assertTrue(model.state.value.episodes is EpisodeList.Error)
+            assertTrue(model.state.value.verified)
+
+            model.retryEpisodes()
+            assertTrue(model.state.value.episodes is EpisodeList.Loading)
+            advanceUntilIdle()
+            assertTrue(model.state.value.episodes is EpisodeList.Error)
+
+            offline = false
+            model.retryEpisodes()
+            advanceUntilIdle()
+            assertEquals(7, model.shown().initialEpisodeIndex)
+            assertEquals(SeriesOverviewPosition(0, 7), model.position.value)
+            val shown = model.shown()
+            model.retryEpisodes()
+            advanceUntilIdle()
+            assertSame(shown, model.shown())
+        }
+
+    @Test
     fun `season badges follow a change here and one made on another device`() =
         runTest(dispatcher) {
             val model = open(SeriesPageType.DETAILS)
