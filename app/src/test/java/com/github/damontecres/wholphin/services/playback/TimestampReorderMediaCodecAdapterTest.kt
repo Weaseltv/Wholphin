@@ -8,11 +8,13 @@ import android.media.MediaFormat
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.ThrowingRunnable
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import com.github.damontecres.wholphin.services.PlaybackDiagnosticsRecorder
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -21,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.lang.reflect.Modifier
 import kotlin.math.roundToLong
 
 @RunWith(RobolectricTestRunner::class)
@@ -194,6 +197,69 @@ class TimestampReorderMediaCodecAdapterTest {
             assertTrue("Monotonic after seek at $i: ${out[i - 1]} -> ${out[i]}", out[i] > out[i - 1])
         }
         assertEquals(queued[12], out.last())
+    }
+
+    @Test
+    fun `relabeling stops when the input turns out to be reordered after all`() {
+        val fake = FakeAdapter()
+        val adapter =
+            TimestampReorderMediaCodecAdapter(
+                delegate = fake,
+                codecName = "c2.amlogic.hevc.decoder",
+                maxNumReorderSamples = 2,
+                clockMs = { 0L },
+            )
+        val step = 41_708L
+        val info = MediaCodec.BufferInfo()
+        for (g in 0 until 2) {
+            val base = g * 3 * step
+            for (k in 0 until 3) adapter.queueInputBuffer(k, 0, 1000, base + k * step, 0)
+            listOf(base + step, base + 2 * step, base).forEach { fake.outputQueue.addLast(it to 0) }
+            repeat(3) { adapter.dequeueOutputBufferIndex(info) }
+        }
+        assertTrue(adapter.isRelabelingActive)
+
+        // I, P, B, B with correct display times: arrival order would now be wrong
+        val input = listOf(6 * step, 9 * step, 7 * step, 8 * step)
+        input.forEachIndexed { index, pts -> adapter.queueInputBuffer(index, 0, 1000, pts, 0) }
+        assertFalse(adapter.isRelabelingActive)
+        input.sorted().forEach { fake.outputQueue.addLast(it to 0) }
+        val observed =
+            input.map {
+                adapter.dequeueOutputBufferIndex(info)
+                info.presentationTimeUs
+            }
+        assertEquals(input.sorted(), observed)
+        assertFalse(adapter.isRelabelingActive)
+    }
+
+    @Test
+    fun `no MediaCodecAdapter method is left at its interface default`() {
+        // A wrapper that misses a default method still compiles; it just stops reaching the real codec adapter
+        val missed =
+            MediaCodecAdapter::class.java.methods
+                .filterNot { Modifier.isStatic(it.modifiers) }
+                .filter { method ->
+                    TimestampReorderMediaCodecAdapter::class.java
+                        .getMethod(method.name, *method.parameterTypes)
+                        .declaringClass == MediaCodecAdapter::class.java
+                }.map { it.name }
+        assertEquals(emptyList<String>(), missed)
+    }
+
+    @Test
+    fun `default methods reach the real codec adapter`() {
+        val delegate = mockk<MediaCodecAdapter>(relaxed = true)
+        every { delegate.registerOnBufferAvailableListener(any()) } returns true
+        val adapter = TimestampReorderMediaCodecAdapter(delegate, "c2.amlogic.hevc.decoder", maxNumReorderSamples = 2)
+        val write = ThrowingRunnable<Exception> { }
+        val listener = object : MediaCodecAdapter.OnBufferAvailableListener {}
+
+        adapter.useBuffer(write)
+        assertTrue(adapter.registerOnBufferAvailableListener(listener))
+
+        verify(exactly = 1) { delegate.useBuffer(write) }
+        verify(exactly = 1) { delegate.registerOnBufferAvailableListener(listener) }
     }
 
     @Test
