@@ -489,6 +489,16 @@ class CardGridView(
         updateFooterAndLetter()
     }
 
+    /** New results in a reused grid: back to the first card and its "1 / total", without taking focus */
+    fun startOver() {
+        pendingTarget = -1
+        focusedIndex = 0
+        previouslyFocusedIndex = 0
+        grid.selectedPosition = 0
+        grid.scrollToPosition(0)
+        updateFooterAndLetter()
+    }
+
     private fun onCardFocused(index: Int) {
         focusOn(index)
         onPosition?.invoke(config.columns, index)

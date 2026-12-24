@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Looper
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.view.descendants
 import androidx.core.widget.doAfterTextChanged
@@ -220,6 +221,23 @@ class SearchInteractionTest {
         assertClickable(updated, 0)
         show(movie, updated, first)
         assertClickable(updated, 1)
+    }
+
+    @Test
+    fun aNewCombinedSearchCountsFromTheFirstCardAgain() {
+        assumeTrue(PerfFeatures.search)
+        submit(combined = true)
+        state.value = state.value.copy(edit = 1, combinedResults = SearchResult.Success(listOf(first, second)))
+        settle()
+        focus(second)
+        val grid = root.descendants.filterIsInstance<CardGridView>().single()
+        assertEquals(1, grid.selectedIndex)
+        assertTrue(field.editText.requestFocus())
+        state.value = state.value.copy(edit = 2, combinedResults = SearchResult.Success(listOf(movie, first, second)))
+        settle()
+        assertTrue(field.editText.isFocused)
+        assertEquals(0, grid.selectedIndex)
+        assertTrue(grid.descendants.filterIsInstance<TextView>().any { it.isShown && it.text.toString() == "1 / 3" })
     }
 
     @Test
