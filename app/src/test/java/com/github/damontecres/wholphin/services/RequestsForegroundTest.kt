@@ -13,6 +13,7 @@ import com.github.damontecres.wholphin.api.seerr.model.SeasonRequest
 import com.github.damontecres.wholphin.api.seerr.model.User
 import com.github.damontecres.wholphin.api.seerr.model.UserUserIdRequestsGet200Response
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
@@ -23,6 +24,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -36,9 +38,219 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RequestsForegroundTest {
+    private val pages = MutableStateFlow<List<Destination>>(listOf(Destination.Home()))
+    private val navigation = mockk<NavigationManager> { every { backStackFlow } returns pages }
+
+    /** Every request the fake Seerr holds, and each call made to it */
+    private var history = emptyList<MediaRequest>()
+    private val calls = mutableListOf<String>()
+
+    private fun movie(
+        id: Int,
+        mediaStatus: Int,
+        updatedAt: String = "2026-12-10T10:05:00Z",
+    ) = MediaRequest(
+        id = id,
+        status = 2,
+        type = "movie",
+        createdAt = "2026-12-10T10:00:00Z",
+        updatedAt = updatedAt,
+        requestedBy = User(id = 6),
+        media = MediaInfo(tmdbId = 1000 + id, status = mediaStatus, updatedAt = updatedAt),
+    )
+
+    private fun partialShow(id: Int) =
+        movie(id, 4).copy(
+            type = "tv",
+            seasons = listOf(SeasonRequest(seasonNumber = 1), SeasonRequest(seasonNumber = 2)),
+            media =
+                MediaInfo(
+                    tmdbId = 1000 + id,
+                    status = 4,
+                    updatedAt = "2026-12-10T10:05:00Z",
+                    seasons = listOf(Season(seasonNumber = 1, status = 5), Season(seasonNumber = 2, status = 3)),
+                ),
+        )
+
+    /** A repository over [history]: lists filter, sort and page as Seerr does and leave the seasons out */
+    private fun fakeRepository(scope: CoroutineScope): RequestStatusRepository {
+        val current = mockk<CurrentSeerr>()
+        every { current.user.jellyfinUserRowId } returns 4
+        every { current.server.url } returns "https://fixture.invalid"
+        every { current.config.id } returns 6
+        val connections = mockk<SeerrServerRepository>()
+        every { connections.connection } returns MutableStateFlow(SeerrConnectionStatus.Success(current))
+        val servers = mockk<ServerRepository>()
+        every { servers.currentUser!!.rowId } returns 4
+        val client = mockk<SeerrApiClient>()
+        val requests = mockk<RequestApi>()
+        every { client.requestApi } returns requests
+        val service = mockk<SeerrService>()
+        every { service.api } returns client
+        val progress = mockk<RequestProgressRepository>()
+        every { progress.setHasInProgressRequests(any()) } just runs
+        every { progress.setVisible(any()) } just runs
+        coEvery { progress.runForeground(any(), any(), any()) } coAnswers { awaitCancellation() }
+        val store = mockk<DataStore<Preferences>>()
+        every { store.data } returns flowOf(emptyPreferences())
+        coEvery { store.updateData(any()) } returns emptyPreferences()
+        coEvery {
+            requests.requestGet(take = any(), skip = any(), filter = any(), sort = any(), requestedBy = 6)
+        } answers {
+            val (take, skip) = args.filterIsInstance<Int>()
+            val filter = args.filterIsInstance<RequestApi.FilterRequestGet>().single()
+            val sort = args.filterIsInstance<RequestApi.SortRequestGet>().single()
+            calls += "${filter.name} ${sort.name} $skip"
+            val matching =
+                history
+                    .filter {
+                        filter == RequestApi.FilterRequestGet.ALL || (it.status in 1..2 && (it.media?.status ?: 0) in 1..4)
+                    }.sortedByDescending { it.id }
+                    .let { rows ->
+                        if (sort == RequestApi.SortRequestGet.MODIFIED) rows.sortedByDescending { it.updatedAt } else rows
+                    }
+            UserUserIdRequestsGet200Response(
+                pageInfo = PageInfo(page = skip / take + 1, pages = (matching.size + take - 1) / take, results = matching.size),
+                results = matching.drop(skip).take(take).map { it.copy(media = it.media?.copy(seasons = null)) },
+            )
+        }
+        coEvery { requests.requestRequestIdGet(any()) } answers {
+            val id = firstArg<String>()
+            calls += "id $id"
+            history.first { it.id.toString() == id }
+        }
+        return RequestStatusRepository(
+            mockk(relaxed = true),
+            progress,
+            service,
+            connections,
+            servers,
+            KeyValueService(store),
+            navigation,
+            scope,
+        )
+    }
+
+    private fun RequestStatusRepository.kind(id: Int) =
+        state.value.items
+            .first { it.request.id == id }
+            .stage.kind
+
+    @Test
+    fun minuteCheckStaysSmallWithManyWaitingRequestsAndStillNoticesOneFinishing() =
+        runTest {
+            WholphinDispatchers.configure(StandardTestDispatcher(testScheduler))
+            try {
+                val shows = (201..208).map(::partialShow)
+                history = (1..130).map { movie(it, 3) } + shows
+                val repository = fakeRepository(backgroundScope)
+                repository.nowMillis = { testScheduler.currentTime + 1_000L }
+                val job = backgroundScope.launch { repository.runForeground() }
+                runCurrent()
+                assertEquals(138, repository.state.value.items.size)
+                assertTrue(repository.state.value.syncComplete)
+                assertEquals(RequestStageKind.PARTIAL, repository.kind(201))
+
+                fun minute(): List<String> {
+                    calls.clear()
+                    advanceTimeBy(60_000)
+                    runCurrent()
+                    assertTrue(repository.state.value.syncComplete)
+                    return calls.toList()
+                }
+                val lists = listOf("ALL MODIFIED 0", "UNAVAILABLE ADDED 0")
+                val first = minute()
+                assertEquals((lists + "UNAVAILABLE ADDED 50").toSet(), first.filterNot { it.startsWith("id ") }.toSet())
+                assertEquals(7, first.size)
+                val second = minute()
+                assertEquals((lists + "UNAVAILABLE ADDED 100").toSet(), second.filterNot { it.startsWith("id ") }.toSet())
+                assertEquals(7, second.size)
+                // The shows' seasons are read in turn, the movies never one by one
+                assertEquals(shows.map { "id ${it.id}" }.toSet(), (first + second).filter { it.startsWith("id ") }.toSet())
+
+                // One finishes without its request being modified, on a page this check does not read
+                history = history.map { if (it.id == 5) movie(5, 5) else it }
+                assertTrue("ALL ADDED 0" in minute())
+                assertEquals(RequestStageKind.READY, repository.kind(5))
+                assertEquals(7, minute().size)
+                assertEquals(RequestStageKind.READY, repository.kind(5))
+                job.cancelAndJoin()
+            } finally {
+                WholphinDispatchers.reset()
+            }
+        }
+
+    @Test
+    fun openingThePageReadsFinishedRowsAgainAtMostOnceAMinute() =
+        runTest {
+            WholphinDispatchers.configure(StandardTestDispatcher(testScheduler))
+            try {
+                history = (1..12).map { movie(it, 5, "2026-12-10T10:%02d:00Z".format(it)) }
+                val repository = fakeRepository(backgroundScope)
+                repository.nowMillis = { testScheduler.currentTime + 1_000L }
+                val job = backgroundScope.launch { repository.runForeground() }
+                runCurrent()
+                // Removed from the library, which does not modify the request
+                history = history.map { if (it.id == 1) it.copy(media = it.media?.copy(status = 7)) else it }
+                calls.clear()
+                advanceTimeBy(60_000)
+                runCurrent()
+                assertEquals(listOf("ALL MODIFIED 0"), calls)
+                assertEquals(RequestStageKind.READY, repository.kind(1))
+
+                calls.clear()
+                repository.setVisible(true)
+                runCurrent()
+                assertEquals(listOf("ALL ADDED 0"), calls)
+                assertEquals(RequestStageKind.FAILED, repository.kind(1))
+                calls.clear()
+                repository.setVisible(false)
+                repository.setVisible(true)
+                runCurrent()
+                assertEquals(listOf("ALL MODIFIED 0"), calls)
+                job.cancelAndJoin()
+            } finally {
+                WholphinDispatchers.reset()
+            }
+        }
+
+    @Test
+    fun fullScreenPlaybackChecksEveryFiveMinutesAndLeavingItChecksAtOnce() =
+        runTest {
+            WholphinDispatchers.configure(StandardTestDispatcher(testScheduler))
+            try {
+                val repository = fakeRepository(backgroundScope)
+                val job = backgroundScope.launch { repository.runForeground() }
+                runCurrent()
+                assertEquals(1, calls.size)
+                pages.value = listOf(Destination.Home(), Destination.Playback(UUID.randomUUID(), 0L))
+                advanceTimeBy(299_999)
+                runCurrent()
+                assertEquals(1, calls.size)
+                advanceTimeBy(1)
+                runCurrent()
+                assertEquals(2, calls.size)
+                // A direct refresh, such as a cancelled request, never waits
+                advanceTimeBy(90_000)
+                repository.refresh()
+                runCurrent()
+                assertEquals(3, calls.size)
+                advanceTimeBy(90_000)
+                runCurrent()
+                assertEquals(3, calls.size)
+                pages.value = listOf(Destination.Home())
+                runCurrent()
+                assertEquals(4, calls.size)
+                job.cancelAndJoin()
+            } finally {
+                WholphinDispatchers.reset()
+            }
+        }
+
     @Test
     fun previousSignalsUseTheInitialReadAndSignalsDuringItStillRefresh() =
         runTest {
@@ -86,6 +298,7 @@ class RequestsForegroundTest {
                         connections,
                         servers,
                         KeyValueService(store),
+                        navigation,
                         backgroundScope,
                     )
                 runCurrent()
@@ -192,6 +405,7 @@ class RequestsForegroundTest {
                         connections,
                         servers,
                         KeyValueService(store),
+                        navigation,
                         backgroundScope,
                     )
                 repository.nowMillis = { testScheduler.currentTime + 1_000L }
@@ -356,6 +570,7 @@ class RequestsForegroundTest {
                         connections,
                         servers,
                         KeyValueService(store),
+                        navigation,
                         backgroundScope,
                     )
                 repository.nowMillis = { testScheduler.currentTime + 1_000L }
@@ -482,6 +697,7 @@ class RequestsForegroundTest {
                         connections,
                         servers,
                         KeyValueService(store),
+                        navigation,
                         backgroundScope,
                     )
                 val job = backgroundScope.launch { repository.runForeground() }
