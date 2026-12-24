@@ -19,13 +19,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -105,17 +109,29 @@ class KidSessionGateImpl
          */
         override suspend fun evaluate(target: JellyfinUser): GateDecision {
             serverRepository.withdrawUnentered()
+            val evaluation = evaluation(target)
+            if (!evaluation.byOpenGrownUp) return evaluation.decision
+            // A PIN they set meanwhile (website, another TV) counts, as when a parent's PIN is asked for
+            refreshOpenGrownUps(target.serverId)
             return evaluation(target).decision
+        }
+
+        /** Pulls the account PINs of the grown-ups of [serverId] who go without one; one found ends their choice */
+        suspend fun refreshOpenGrownUps(serverId: UUID) {
+            val open = openGrownUps(serverId)
+            coroutineScope { open.map { async { accountPins.refresh(it) } }.awaitAll() }
         }
 
         /**
          * A gate decision, the unlock for this switch it saw ([seen]) and the unlock the decision depends on
-         * ([grant]: an escalation allowed only by a parent's unlock)
+         * ([grant]: an escalation allowed only by a parent's unlock); [byOpenGrownUp]: allowed only because a grown-up
+         * here goes without a PIN
          */
         private class Evaluation(
             val decision: GateDecision,
             val seen: ParentUnlock? = null,
             val grant: ParentUnlock? = null,
+            val byOpenGrownUp: Boolean = false,
         )
 
         private suspend fun evaluation(target: JellyfinUser): Evaluation {
@@ -126,6 +142,8 @@ class KidSessionGateImpl
             // Only an unlock granted for switching to this very profile counts
             val unlock = validUnlock()?.takeIf { it.purpose == UnlockPurpose.Switch(target.rowId) }
             if (target.profileKind == ProfileKind.ADULT && !target.hasPin) {
+                // Owner 2026-12-24: unless its grown-up chose to go without a PIN on this TV
+                if (goesWithoutPin(target)) return Evaluation(GateDecision.Allow, unlock)
                 // A pinless adult is locked on a protected device, whatever the ceilings say. Its own
                 // (impossible) unlock doesn't count; another adult's does.
                 return if (unlock != null && unlock.userRowId != target.rowId) {
@@ -137,11 +155,59 @@ class KidSessionGateImpl
             if (target.profileCeiling.isAtMost(store.sessionCeiling())) {
                 return Evaluation(GateDecision.Allow, unlock)
             }
-            return if (unlock != null) {
-                Evaluation(GateDecision.Allow, unlock, grant = unlock)
-            } else {
-                Evaluation(GateDecision.NeedsParentUnlock)
+            return when {
+                unlock != null -> {
+                    Evaluation(GateDecision.Allow, unlock, grant = unlock)
+                }
+
+                // Anyone can open a grown-up without a PIN and switch from there, so asking for a PIN here (maybe one
+                // nobody has) would keep nobody out. A grown-up's own PIN is still asked for.
+                !(target.profileKind == ProfileKind.ADULT && target.hasPin) && hasOpenGrownUp(target.serverId) -> {
+                    Evaluation(GateDecision.Allow, byOpenGrownUp = true)
+                }
+
+                else -> {
+                    Evaluation(GateDecision.NeedsParentUnlock)
+                }
             }
+        }
+
+        override suspend fun goesWithoutPin(user: JellyfinUser): Boolean {
+            if (!BuildConfig.KID_PROFILES_ENABLED || !store.choseNoPin(user.serverId, user.id)) return false
+            val row = withContext(ioDispatcher) { serverDao.getUser(user.serverId, user.id) } ?: user
+            return row.profileKind == ProfileKind.ADULT && !row.hasPin
+        }
+
+        /**
+         * Whether a saved grown-up of [serverId] opens with nothing to enter: no PIN by choice ([goesWithoutPin]), signed
+         * in, and not set to sign in every time
+         */
+        suspend fun hasOpenGrownUp(serverId: UUID): Boolean = openGrownUps(serverId).isNotEmpty()
+
+        private suspend fun openGrownUps(serverId: UUID): List<JellyfinUser> {
+            if (!BuildConfig.KID_PROFILES_ENABLED) return emptyList()
+            val chosen = store.noPinProfiles.first()
+            if (chosen.isEmpty()) return emptyList()
+            return withContext(ioDispatcher) { serverDao.getServer(serverId) }?.users.orEmpty().filter {
+                it.profileKind == ProfileKind.ADULT && !it.isProtected && it.accessToken != null &&
+                    KidProtectionStore.noPinKey(it.serverId, it.id) in chosen
+            }
+        }
+
+        override suspend fun unlockWithoutPin(
+            user: JellyfinUser,
+            purpose: UnlockPurpose,
+            admit: (grant: () -> Unit) -> Unit,
+        ): Boolean {
+            if (!goesWithoutPin(user)) return false
+            // One who signs in every time isn't open to anyone: on the chooser of a TV with kids nothing has shown it is
+            // them. Turning protection off happens in their own session, which they signed in to.
+            if (purpose != UnlockPurpose.TurnOffProtection && store.isProtected()) {
+                val row = withContext(ioDispatcher) { serverDao.getUser(user.serverId, user.id) } ?: user
+                if (row.requireLogin) return false
+            }
+            admit { grantUnlock(user, purpose) }
+            return true
         }
 
         override suspend fun verifyParentPin(

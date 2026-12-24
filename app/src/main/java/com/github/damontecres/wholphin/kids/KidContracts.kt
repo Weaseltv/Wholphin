@@ -79,7 +79,10 @@ sealed interface GateDecision {
     /** An adult PIN ([ParentUnlock]) is required for this one switch. */
     data object NeedsParentUnlock : GateDecision
 
-    /** Pinless adult on a protected device: needs another adult's unlock or a fresh Quick Connect. */
+    /**
+     * Pinless adult on a protected device who hasn't chosen to go without a PIN ([KidSessionGate.goesWithoutPin]): needs
+     * another adult's unlock or a fresh Quick Connect.
+     */
     data object LockedAdult : GateDecision
 }
 
@@ -141,6 +144,22 @@ interface KidSessionGate {
         user: JellyfinUser,
         pin: String,
     ): PinCheckResult
+
+    /**
+     * Whether [user] is a saved grown-up without a PIN who chose to stay without one on this TV (owner 2026-12-24,
+     * additive). Read from the saved row, so a PIN set since [user] was copied counts.
+     */
+    suspend fun goesWithoutPin(user: JellyfinUser): Boolean = false
+
+    /**
+     * The [ParentUnlock] a correct PIN would give, for a grown-up who has none by choice ([goesWithoutPin]), bound to
+     * [purpose] and granted through [admit] like [verifyParentPin]'s. Returns false, granting nothing, for anyone else.
+     */
+    suspend fun unlockWithoutPin(
+        user: JellyfinUser,
+        purpose: UnlockPurpose,
+        admit: (grant: () -> Unit) -> Unit = { it() },
+    ): Boolean = false
 
     /**
      * The current [ParentUnlock] if [parentRowId] granted it for [purpose] and it hasn't expired, else null

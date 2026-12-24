@@ -143,6 +143,21 @@ class FakeKidSessionGate : KidSessionGate {
         return pinResults.removeFirstOrNull() ?: if (user.pin == pin) PinCheckResult.Correct else PinCheckResult.Wrong(3)
     }
 
+    /** The grown-ups who go without a PIN by choice (owner 2026-12-24) */
+    val noPin = mutableSetOf<UUID>()
+
+    override suspend fun goesWithoutPin(user: JellyfinUser): Boolean = user.id in noPin && !user.hasPin
+
+    override suspend fun unlockWithoutPin(
+        user: JellyfinUser,
+        purpose: UnlockPurpose,
+        admit: (grant: () -> Unit) -> Unit,
+    ): Boolean {
+        if (!goesWithoutPin(user)) return false
+        admit { parentUnlock.value = ParentUnlock(user.rowId, now, purpose) }
+        return true
+    }
+
     override fun validUnlockFor(
         parentRowId: Int,
         purpose: UnlockPurpose,

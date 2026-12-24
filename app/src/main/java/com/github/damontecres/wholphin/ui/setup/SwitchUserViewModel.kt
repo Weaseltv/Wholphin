@@ -708,7 +708,10 @@ class SwitchUserViewModel
                 return
             }
             val accountPin = account?.pin?.takeIf { it.isNotBlank() }
-            if (accountPin == null && isAdult && savedUser?.pin.isNullOrBlank() && protected) {
+            // Owner 2026-12-24: unless they chose before to go without a PIN on this TV
+            val askForPin = accountPin == null && isAdult && savedUser?.pin.isNullOrBlank() && protected
+            val serverId = authenticationResult.serverId?.toUUIDOrNull() ?: server.id
+            if (askForPin && (userId == null || !kidProtectionStore.choseNoPin(serverId, userId))) {
                 Timber.i("Adult without a PIN on a protected device: PIN setup before sign-in")
                 // The flow waits for the PIN; cancelling the setup leaves it. Its avatar step (if any) ends in the same
                 // update, so the sign-in dialog never shows in between.
@@ -763,6 +766,7 @@ class SwitchUserViewModel
             authenticationResult: AuthenticationResult,
             existingUser: JellyfinUser?,
             newPin: String?,
+            withoutPin: Boolean = false,
         ) {
             ensureCurrent(flow)
             val current =
@@ -774,6 +778,8 @@ class SwitchUserViewModel
                     authorize = publication(flow),
                     entryOwner = flow,
                 )
+            // Saved with the sign-in: a new PIN ends an earlier choice to go without one, and the other way round
+            if (newPin != null || withoutPin) kidProtectionStore.setNoPin(current.user.serverId, current.user.id, withoutPin)
             kidSessionGate.grantUnlockForFreshAuth(current.user, admit(flow))
             navigateInto(flow, current)
         }
@@ -796,10 +802,49 @@ class SwitchUserViewModel
             val userId = auth.user?.id
             val token = auth.accessToken
             if (userId == null || token == null || !accountPins.upload(pending.serverUrl, userId, token, pin)) return false
+            finishPinSetup(flow, pending, pin)
+            return true
+        }
+
+        /**
+         * "Continue without a PIN" on a deferred adult sign-in, once the warning was accepted (owner 2026-12-24): the
+         * sign-in's flow publishes it, and this TV remembers the choice.
+         */
+        fun continueWithoutPin() {
+            val flow: ChooserFlow
+            val pending: PendingPinSetup
+            synchronized(flowLock) {
+                flow = this.flow ?: return
+                pending = _state.value.pendingPinSetup ?: return
+            }
+            finishPinSetup(flow, pending, pin = null)
+        }
+
+        /** The PIN the account of [pending] got while its question was open (website, another TV), if any */
+        private suspend fun accountPinOf(pending: PendingPinSetup): String? {
+            val userId = pending.authenticationResult.user?.id ?: return null
+            val token = pending.authenticationResult.accessToken ?: return null
+            return accountPins.readAccount(pending.serverUrl, userId, token)?.pin?.takeIf { it.isNotBlank() }
+        }
+
+        /** The deferred sign-in [pending] goes on as [flow]'s next step, with [pin] or (null) without one by choice */
+        private fun finishPinSetup(
+            flow: ChooserFlow,
+            pending: PendingPinSetup,
+            pin: String?,
+        ) {
             continueFlow(flow) {
                 launchStep(flow) {
                     try {
-                        completeFreshAuth(flow, pending.serverUrl, pending.authenticationResult, pending.existingUser, pin)
+                        val newPin = pin ?: accountPinOf(pending)
+                        completeFreshAuth(
+                            flow,
+                            pending.serverUrl,
+                            pending.authenticationResult,
+                            pending.existingUser,
+                            newPin,
+                            withoutPin = newPin == null,
+                        )
                         ifCurrent(flow) { _state.update { it.copy(pendingPinSetup = null) } }
                     } catch (ex: CancellationException) {
                         throw ex
@@ -812,7 +857,6 @@ class SwitchUserViewModel
                     }
                 }
             }
-            return true
         }
 
         /** The adult avatars a fresh sign-in chooses from (contract 11.1) */
@@ -1185,8 +1229,14 @@ class SwitchUserViewModel
                 }
 
                 user.profileKind == ProfileKind.ADULT -> {
-                    // Contract 12.4 (v1.7): a pinless adult can't be used on a TV with kids anyway, so it leaves with no PIN
+                    // Contract 12.4 (v1.7): a pinless adult can't be used on a TV with kids anyway (or is open to anyone by
+                    // choice), so it leaves with no PIN
                     removePinlessNow(flow, user, adultOnly = true)
+                }
+
+                openGrownUpNow(user.serverId) -> {
+                    // Owner 2026-12-24: a grown-up here goes without a PIN, so there is nothing to ask another one for
+                    removePinlessNow(flow, user, adultOnly = false)
                 }
 
                 else -> {
@@ -1220,6 +1270,13 @@ class SwitchUserViewModel
                 val serverUsers = getUsers()
                 updateState(flow) { it.copy(users = serverUsers) }
             }
+        }
+
+        /** [KidSessionGateImpl.hasOpenGrownUp], once a PIN they set elsewhere counts */
+        private suspend fun openGrownUpNow(serverId: UUID): Boolean {
+            if (!kidSessionGate.hasOpenGrownUp(serverId)) return false
+            kidSessionGate.refreshOpenGrownUps(serverId)
+            return kidSessionGate.hasOpenGrownUp(serverId)
         }
 
         /** [user]'s saved row now, or [user] if it isn't saved */

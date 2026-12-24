@@ -154,4 +154,22 @@ class TurnOffProtectionTest {
             assertTrue(cleared)
             assertEquals(listOf(PinCheckResult.Correct to true), results)
         }
+
+    @Test
+    fun `a grown-up without a PIN by choice turns protection off, anyone else without one doesn't`() =
+        runTest(dispatcher) {
+            coEvery { gate.unlockWithoutPin(parent, UnlockPurpose.TurnOffProtection, any()) } returns false
+            viewModel.turnOffKidProtection(parent, null) { result, turnedOff -> results += result to turnedOff }
+            assertFalse(cleared)
+            assertEquals(false, results.single().second)
+
+            results.clear()
+            coEvery { gate.unlockWithoutPin(parent, UnlockPurpose.TurnOffProtection, any()) } answers {
+                thirdArg<(() -> Unit) -> Unit>().invoke { granted += secondArg<UnlockPurpose>() }
+                true
+            }
+            viewModel.turnOffKidProtection(parent, null) { result, turnedOff -> results += result to turnedOff }
+            assertTrue(cleared)
+            assertEquals(listOf(PinCheckResult.Correct to true), results)
+        }
 }

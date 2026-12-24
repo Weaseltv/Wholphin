@@ -61,6 +61,8 @@ internal class AddKidFlowUi(
     private var firstPinFor: AddKidStep.CreateFirstPin? = null
     private var adultPinFlow: SetPinFlow? = null
     private var adultPinStep: AddKidStep? = null
+    private var noPinDialog: KidPanelDialog? = null
+    private var noPinStep: AddKidStep? = null
 
     // In-place parts of the current step
     private var pinEntry: PinEntryView? = null
@@ -91,6 +93,7 @@ internal class AddKidFlowUi(
         lockTicker?.cancel()
         firstPinFlow?.dismiss()
         adultPinFlow?.dismiss()
+        noPinDialog?.dismiss()
         dialog.dismiss()
     }
 
@@ -99,7 +102,8 @@ internal class AddKidFlowUi(
             dialog.hide()
             return
         }
-        // A first PIN or another adult's PIN takes the panel's place until the step moves on or it is dismissed
+        // A first PIN, another adult's PIN or the warning about going without one takes the panel's place until the step
+        // moves on or it is dismissed
         var fresh = false
         if (firstPinFor != null && firstPinFor != step) {
             dropFirstPin()
@@ -109,7 +113,11 @@ internal class AddKidFlowUi(
             dropAdultPin()
             fresh = true
         }
-        if (firstPinFlow != null || adultPinFlow != null) return
+        if (noPinStep != null && noPinStep != step) {
+            dropNoPin()
+            fresh = true
+        }
+        if (firstPinFlow != null || adultPinFlow != null || noPinDialog != null) return
         // Back from a PIN flow the panel is composed again: built fresh
         if (fresh) shown = null
         val previous = shown
@@ -136,7 +144,8 @@ internal class AddKidFlowUi(
 
     private fun panelWidth(step: AddKidStep): Float =
         when (step) {
-            is AddKidStep.Form, is AddKidStep.PickPicture, is AddKidStep.AdultPins, is AddKidStep.Pairing -> 750f
+            is AddKidStep.AdultPins -> 860f
+            is AddKidStep.Form, is AddKidStep.PickPicture, is AddKidStep.Pairing -> 750f
             is AddKidStep.ChooseHow, is AddKidStep.PickParent -> 680f
             is AddKidStep.EnterPin -> 590f
             else -> 540f
@@ -219,6 +228,12 @@ internal class AddKidFlowUi(
                 val button = context.kidButton(context.getString(R.string.set_pin_button), arrow = true) { openFirstPin(step) }
                 add(button, KidButtonView.params(context).apply { gravity = Gravity.CENTER_HORIZONTAL })
                 initial = button
+                add(context.gap(14f))
+                val without =
+                    context.kidButton(context.getString(R.string.continue_without_pin)) {
+                        openNoPin(step, step.parent) { viewModel.continueWithoutPin() }
+                    }
+                add(without, KidButtonView.params(context).apply { gravity = Gravity.CENTER_HORIZONTAL })
                 add(context.gap(24f))
                 add(context.okBackHints())
             }
@@ -226,7 +241,8 @@ internal class AddKidFlowUi(
             is AddKidStep.ParentLocked -> {
                 add(context.kidTitle(title))
                 add(context.gap(14f))
-                add(context.kidSubtitle(context.getString(R.string.parent_locked, step.parent.shownName.orEmpty()), KidPalette.TEXT))
+                val message = if (step.parent.requireLogin) R.string.parent_signs_in else R.string.parent_locked
+                add(context.kidSubtitle(context.getString(message, step.parent.shownName.orEmpty()), KidPalette.TEXT))
                 add(context.gap(28f))
                 val cancel = context.kidButton(context.getString(R.string.cancel)) { close() }
                 add(cancel, KidButtonView.params(context).apply { gravity = Gravity.CENTER_HORIZONTAL })
@@ -454,33 +470,46 @@ internal class AddKidFlowUi(
 
     private fun secondsUntil(atMillis: Long) = ((atMillis - System.currentTimeMillis() + 999) / 1000).toInt().coerceAtLeast(0)
 
-    /** Contract 12.4: one adult without a PIN, with "Create PIN" and "Remove from this TV" */
+    /** Contract 12.4: one adult without a PIN, with "Create PIN", "Continue without a PIN" and "Remove from this TV" */
     private fun adultPinRow(
         adult: JellyfinUser,
         step: AddKidStep,
     ): Pair<View, View> {
         val name = adult.shownName ?: adult.id.toString()
-        val row = horizontal(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.addView(
+        val who = horizontal(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        who.addView(
             KidAvatarView(context, 26f).apply {
                 bind(name, imageUrls[adult.id])
             },
             LinearLayout.LayoutParams(context.dp(56), context.dp(56)),
         )
-        row.addView(context.hGap(16f))
-        row.addView(
+        who.addView(context.hGap(16f))
+        who.addView(
             context.setupText(name, KidPalette.TEXT, maxLines = 1) { kidBody(19f, 600) },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        row.addView(context.hGap(16f))
+        val row = horizontal(context).apply { gravity = Gravity.CENTER_VERTICAL }
         val create = context.kidButton(context.getString(R.string.create_pin), minWidthDp = 150f) { openAdultPin(adult, step) }
         create.tag = "adult:${adult.rowId}:create"
         row.addView(create)
-        row.addView(context.hGap(16f))
+        row.addView(context.hGap(14f))
+        val without =
+            context.kidButton(context.getString(R.string.continue_without_pin), minWidthDp = 150f) {
+                openNoPin(step, adult) { viewModel.allowAdultWithoutPin(adult) }
+            }
+        without.tag = "adult:${adult.rowId}:without"
+        row.addView(without)
+        row.addView(context.hGap(14f))
         val remove = context.kidButton(context.getString(R.string.remove_from_this_tv), minWidthDp = 150f) { viewModel.removeAdult(adult) }
         remove.tag = "adult:${adult.rowId}:remove"
         row.addView(remove)
-        return row to create
+        val both =
+            vertical(context).apply {
+                addView(who, matchWidth())
+                addView(context.gap(12f))
+                addView(row, wrap(Gravity.START))
+            }
+        return both to create
     }
 
     /**
@@ -730,9 +759,44 @@ internal class AddKidFlowUi(
         returnToPanel()
     }
 
+    /**
+     * The warning before [user] goes without a PIN (owner 2026-12-24), in the panel's place; accepted, the panel comes back
+     * and [onConfirm] moves the flow on
+     */
+    private fun openNoPin(
+        step: AddKidStep,
+        user: JellyfinUser,
+        onConfirm: () -> Unit,
+    ) {
+        noPinStep = step
+        dialog.hide()
+        noPinDialog =
+            context
+                .noPinWarning(
+                    name = user.shownName.orEmpty(),
+                    confirmLabel = context.getString(R.string.continue_without_pin),
+                    onConfirm = {
+                        closeNoPin()
+                        onConfirm()
+                    },
+                    onCancel = { closeNoPin() },
+                ).also { it.show() }
+    }
+
+    private fun dropNoPin() {
+        noPinDialog?.dismiss()
+        noPinDialog = null
+        noPinStep = null
+    }
+
+    private fun closeNoPin() {
+        dropNoPin()
+        returnToPanel()
+    }
+
     /** The panel comes back fresh, as it was composed again, with its first item focused */
     private fun returnToPanel() {
-        if (firstPinFlow != null || adultPinFlow != null) return
+        if (firstPinFlow != null || adultPinFlow != null || noPinDialog != null) return
         shown = null
         render(viewModel.step.value)
     }

@@ -1,4 +1,4 @@
-# Kid profiles — frozen TV <-> website contract (v1.9)
+# Kid profiles — frozen TV <-> website contract (v1.10)
 
 Status: **FROZEN 2026-10-21** by the kid-profiles orchestrator. v1.1 (same day) only clarifies
 website-side details found while building tracks A and B; nothing the TV sends or reads changed.
@@ -9,7 +9,8 @@ avatars and an account PIN that the website can reset, plus the website's "Your 
 pairing a kid to another TV), PINs for every adult on a TV with kids, and deleted kids leaving the TV. v1.6 (2026-10-23) adds the owner's second avatar set (48 adult, 48 kid). v1.7 (2026-10-23) changes what a pinless adult sees on a TV with kids (12.4), adds Change picture to the website's
 Your profile page and renames the account page's tile to "Profiles" (11.3). v1.8 (2026-10-23) adds the owner's 12 women
 adult avatars (60 adult, 48 kid). v1.9 (2026-10-23): kids no longer get the Sports and Stand Up Comedy libraries
-(1.1). Identical copies live in
+(1.1). v1.10 (2026-12-24): a PIN is optional for grown-ups on a TV with kids, after a warning (12.7).
+Identical copies live in
 `Wholphin/runbooks/kid-profiles/contract.md` and `weaseltv-platform/docs/kid-profiles/contract.md`. Tracks build to this
 document. Changes go through the orchestrator only; a change bumps the version line above and
 is made in both repos in the same step.
@@ -432,6 +433,8 @@ follow because they belong to the kid's media user.
 
 ### 12.4 Every signed-in adult on a TV with kids has a PIN
 
+Since v1.10 they may also go without one after a warning (12.7).
+
 - Before a kid is created on, signed in on or paired to a TV, after the parent unlock: every other saved adult on that
   TV that has a token must have a PIN. The TV pulls their account PINs first (11.2); an account that already has one
   counts, so an existing PIN is turned on by itself. Each remaining adult gets **Create PIN** (4 presses, then again;
@@ -462,3 +465,27 @@ follow because they belong to the kid's media user.
   format), once, by the orchestrator (25 users). The owner then asked that no two auto-assigned profiles share one:
   the two duplicates got unused avatars from the second set (v1.6). Avatars people choose themselves may repeat. 11.1's per-TV random avatar stays for profiles saved before the TV
   update reaches them; accounts made from now on choose at first sign-in.
+
+### 12.7 Going without a PIN on a TV with kids (owner decision 2026-12-24, v1.10)
+
+A PIN is recommended, no longer required. Wherever the TV asks a grown-up for a PIN because of kid profiles, it also
+offers **Continue without a PIN**. That always shows the same warning first ("Use <Name> without a PIN?", "Kids on this
+TV will be able to open this profile and watch anything on it, including movies and shows for adults. You can add a PIN
+later in Settings.") with **Cancel** focused.
+
+- **Where:** Add kid profile (new or existing kid) for the grown-up adding the kid and for each other grown-up listed
+  (12.4); a grown-up signing in on a TV with kids; the "<Name> has no PIN" panel on the select-user page, where that
+  profile still signs in again first, so a kid can't choose it.
+- **Remove PIN** (long-press menu, and Settings > Require PIN > None) works on a TV with kids: the warning, the current
+  PIN, then the PIN is removed from the account and this TV. "Require login" instead of a PIN needs only the current PIN; such a profile
+  still signs in every time, and can't add a kid from the select-user page until it has a PIN or chooses None.
+- **Stored on the TV only** (`kids.noPin` in the kid-protection DataStore, per server and user), nothing on the account
+  or the website. It counts only while the profile has no PIN: a PIN set on this TV, or pulled from the account, ends
+  it. Removing the profile, or turning kid protection off, forgets it.
+- **Other TVs with kids** keep the PIN they have cached until it is removed there too (11.2).
+- **The switch gate:** such a grown-up opens with nothing to enter, from a kid's session too. Since anyone can then open
+  that profile, switching to a higher kid level, removing a profile not known to be an adult, adding a kid and turning
+  off kid protection ask for no PIN either. A grown-up who has a PIN is still asked for it. What kids see in their own
+  profiles is unchanged. The account PIN of a grown-up without one is pulled first (11.2), so one set elsewhere counts.
+- **One grown-up never decides for another on their say-so alone:** when a TV already has kids and the one adding a kid
+  has no PIN, the other grown-ups aren't listed (12.4); they stay locked until they sign in and choose for themselves.

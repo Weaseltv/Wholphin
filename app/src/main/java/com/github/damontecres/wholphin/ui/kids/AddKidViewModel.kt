@@ -124,21 +124,54 @@ class AddKidViewModel
             }
         }
 
-        fun selectParent(picked: JellyfinUser) =
+        fun selectParent(picked: JellyfinUser) = launch { choose(picked) }
+
+        private suspend fun choose(picked: JellyfinUser) {
+            // Contract 11.2: the account's PIN before the prompt shows (best effort; the cached one otherwise)
+            _step.value = AddKidStep.Loading
+            val user = accountPins.refresh(picked)
+            parent = user
+            when {
+                user.hasPin -> _step.value = AddKidStep.EnterPin(user)
+
+                // Trust on first use is allowed only before the first kid (plan 4.2).
+                !gate.isDeviceProtected.first() -> _step.value = AddKidStep.CreateFirstPin(user)
+
+                // Owner 2026-12-24: they chose to go without a PIN on this TV, so there is none to ask for
+                unlockWithoutPin(user) -> afterUnlock()
+
+                else -> _step.value = AddKidStep.ParentLocked(user)
+            }
+        }
+
+        /**
+         * "Continue without a PIN" for the parent, once the warning was accepted (owner 2026-12-24): this TV remembers it, and
+         * the flow goes on as after a correct PIN. Offered where a first PIN is asked for.
+         */
+        fun continueWithoutPin() =
             launch {
-                // Contract 11.2: the account's PIN before the prompt shows (best effort; the cached one otherwise)
+                val user = (_step.value as? AddKidStep.CreateFirstPin)?.parent ?: return@launch
                 _step.value = AddKidStep.Loading
-                val user = accountPins.refresh(picked)
-                parent = user
-                _step.value =
-                    when {
-                        user.hasPin -> AddKidStep.EnterPin(user)
+                if (allowWithoutPin(user) { true } && unlockWithoutPin(user)) {
+                    afterUnlock()
+                } else {
+                    // Eg a PIN set meanwhile on the website: whatever is asked of them now
+                    choose(user)
+                }
+            }
 
-                        // Trust on first use is allowed only before the first kid (plan 4.2).
-                        !gate.isDeviceProtected.first() -> AddKidStep.CreateFirstPin(user)
-
-                        else -> AddKidStep.ParentLocked(user)
-                    }
+        /** Remembers that [user] goes without a PIN; false (nothing changed) also when that couldn't be saved */
+        private suspend fun allowWithoutPin(
+            user: JellyfinUser,
+            authorize: () -> Boolean,
+        ): Boolean =
+            try {
+                accountPins.allowWithoutPin(user, authorize)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Couldn't save going without a PIN")
+                false
             }
 
         /** Checks the parent's PIN; the returned job ends when the check (and the step after it) is done. */
@@ -277,6 +310,24 @@ class AddKidViewModel
         }
 
         /**
+         * "Continue without a PIN" for [adult], who is listed, once the warning was accepted (owner 2026-12-24). Like
+         * [createAdultPin], the parent's add-kid unlock authorizes it.
+         */
+        fun allowAdultWithoutPin(adult: JellyfinUser) =
+            launch {
+                val listed = _step.value as? AddKidStep.AdultPins ?: return@launch
+                val user = parent ?: return@launch
+                if (listed.adults.none { it.rowId == adult.rowId } || !unlocked()) return@launch
+                _step.value = AddKidStep.Loading
+                if (allowWithoutPin(adult) { gate.validUnlockFor(user.rowId, UnlockPurpose.AddKid) != null }) {
+                    showAdultPins(listed.adults.filter { it.rowId != adult.rowId })
+                } else {
+                    // Eg a PIN set meanwhile: who is left to ask, from the start
+                    checkAdultPins()
+                }
+            }
+
+        /**
          * Contract 12.4 "Remove from this TV" for [adult], who is listed. The parent's add-kid unlock authorizes it (on the
          * chooser a pinless adult on a protected TV needs another adult's PIN too, plan 4.2), checked again in the step
          * that removes it.
@@ -302,7 +353,7 @@ class AddKidViewModel
                         throw ex
                     } catch (ex: ProfileGateException) {
                         Timber.i("Adult removal refused: %s", ex.decision)
-                        _step.value = AddKidStep.EnterPin(user)
+                        unlockAgain(user)
                         return@launch
                     } catch (ex: Exception) {
                         Timber.w(ex, "Couldn't remove an adult profile")
@@ -384,6 +435,28 @@ class AddKidViewModel
             synchronized(attemptLock) { currentAttempt = attempt }
             return gate.verifyParentPin(user, pin, UnlockPurpose.AddKid) { grant ->
                 synchronized(attemptLock) { if (currentAttempt === attempt) grant() }
+            }
+        }
+
+        /**
+         * The unlock a correct PIN gives, for a parent who goes without one by choice (owner 2026-12-24), granted only while
+         * the flow is still open. False for anyone else.
+         */
+        private suspend fun unlockWithoutPin(user: JellyfinUser): Boolean {
+            if (user.hasPin) return false
+            val attempt = Any()
+            synchronized(attemptLock) { currentAttempt = attempt }
+            return gate.unlockWithoutPin(user, UnlockPurpose.AddKid) { grant ->
+                synchronized(attemptLock) { if (currentAttempt === attempt) grant() }
+            }
+        }
+
+        /** The unlock of [user], the parent, ran out: their PIN again, or a new unlock if they go without one */
+        private suspend fun unlockAgain(user: JellyfinUser) {
+            when {
+                user.hasPin -> _step.value = AddKidStep.EnterPin(user)
+                unlockWithoutPin(user) -> afterUnlock()
+                else -> choose(user)
             }
         }
 
@@ -490,18 +563,21 @@ class AddKidViewModel
 
         /**
          * Whether the parent's add-kid unlock is still valid (plan 4.1: 5 minutes). Otherwise the flow goes back to the
-         * parent's PIN and false is returned.
+         * parent's PIN and false is returned; a parent who goes without a PIN just gets a new unlock.
          */
-        private fun unlocked(): Boolean {
+        private suspend fun unlocked(): Boolean {
             val user = parent ?: return false
             if (gate.validUnlockFor(user.rowId, UnlockPurpose.AddKid) != null) return true
+            if (unlockWithoutPin(user)) return true
             Timber.i("Parent unlock expired or not for this flow; asking for the PIN again")
-            _step.value = AddKidStep.EnterPin(user)
+            val row = if (user.hasPin) user else accountPins.refresh(user)
+            parent = row
+            _step.value = if (row.hasPin) AddKidStep.EnterPin(row) else AddKidStep.ParentLocked(row)
             return false
         }
 
         /** The parent's token, but only while their add-kid unlock is still valid ([unlocked]); otherwise null */
-        private fun authorizedToken(): String? {
+        private suspend fun authorizedToken(): String? {
             if (!unlocked()) return null
             return parent?.accessToken ?: run {
                 fail(AddKidError.SignInAgain, Retry.None)
@@ -516,17 +592,24 @@ class AddKidViewModel
         }
 
         /**
-         * Contract 12.4: every other saved adult with a token must have a PIN before a kid is added. Their account PINs
+         * Contract 12.4: every other saved adult with a token must have a PIN, or go without one by choice (owner
+         * 2026-12-24), before a kid is added. Their account PINs
          * are pulled first, so an account that already has one counts; the rest are listed, else the kid step is next.
+         * A parent without a PIN on a TV that has kids proves nothing about who is asking, so nobody else's PIN is decided
+         * here: those profiles are locked already, and the chooser asks each to sign in again first.
          */
         private suspend fun checkAdultPins() {
             if (!unlocked()) return
+            if (parent?.hasPin == false && gate.isDeviceProtected.first()) {
+                _step.value = AddKidStep.ChooseHow
+                return
+            }
             _step.value = AddKidStep.Loading
             val parentRow = parent?.rowId
             val others = users.filter { it.rowId != parentRow && it.accessToken != null && gate.profileKind(it) == ProfileKind.ADULT }
             val pulled = coroutineScope { others.map { async { accountPins.refresh(it) } }.awaitAll() }
             users = users.map { user -> pulled.firstOrNull { it.rowId == user.rowId } ?: user }
-            showAdultPins(pulled.filter { !it.hasPin && it.accessToken != null })
+            showAdultPins(pulled.filter { !it.hasPin && it.accessToken != null && !gate.goesWithoutPin(it) })
         }
 
         private fun showAdultPins(remaining: List<JellyfinUser>) {
@@ -671,7 +754,7 @@ class AddKidViewModel
                     // The unlock ran out while signing in: nothing was published, ask for the PIN again
                     Timber.i("Paired kid sign-in refused: %s", ex.decision)
                     keepFailedPair(auth)
-                    parent?.let { _step.value = AddKidStep.EnterPin(it) }
+                    parent?.let { unlockAgain(it) }
                     return
                 } catch (ex: Exception) {
                     // Possibly after publication (eg its journal write): kept, but signed out later only if never kept
@@ -817,7 +900,7 @@ class AddKidViewModel
                         Timber.i("Kid sign-in refused: %s", ex.decision)
                         releaseFailedSignIn(auth)
                         val user = parent
-                        if (user != null) _step.value = AddKidStep.EnterPin(user) else fail(AddKidError.Generic, Retry.Connect(kid))
+                        if (user != null) unlockAgain(user) else fail(AddKidError.Generic, Retry.Connect(kid))
                         return
                     } catch (ex: Exception) {
                         Timber.w(ex, "Kid sign-in failed")
@@ -935,12 +1018,12 @@ sealed interface AddKidStep {
         val saveFailed: Boolean = false,
     ) : AddKidStep
 
-    /** A pinless adult on a protected TV (plan 4.2): unlocking them is the chooser's job. */
+    /** A pinless adult on a protected TV (plan 4.2) who hasn't chosen to stay so: the chooser asks them. */
     data class ParentLocked(
         val parent: JellyfinUser,
     ) : AddKidStep
 
-    /** Contract 12.4: the other saved adults without a PIN; each creates one or leaves this TV before a kid is added */
+    /** Contract 12.4: the other saved adults without a PIN; each creates one, goes without one or leaves this TV before a kid is added */
     data class AdultPins(
         val adults: List<JellyfinUser>,
         val removeFailed: Boolean = false,

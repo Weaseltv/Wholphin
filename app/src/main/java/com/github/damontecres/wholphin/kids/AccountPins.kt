@@ -12,10 +12,12 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -164,11 +166,11 @@ sealed interface AccountPinWrite {
     data object RemovalBlocked : AccountPinWrite
 }
 
-/** Result of [AccountPins.removeWithoutKids] */
+/** Result of [AccountPins.remove] */
 enum class PinRemoval {
     REMOVED,
 
-    /** A kid profile is saved on this TV: every grown-up keeps a PIN, nothing changed */
+    /** A kid profile is saved on this TV and the warning wasn't accepted yet: nothing changed */
     KIDS_ON_TV,
 
     /** The account couldn't be written: nothing changed */
@@ -227,33 +229,35 @@ class AccountPins
          */
         suspend fun refresh(user: JellyfinUser): JellyfinUser {
             if (!enabled) return user
-            return lockFor(user.serverId, user.id).withLock {
-                val row = savedRow(user) ?: return@withLock user
-                val token = row.accessToken ?: return@withLock row
-                val url = serverUrl(row) ?: return@withLock row
-                val account = pull(url, row.id, token) ?: return@withLock row
-                when (val sync = AccountPinRules.sync(account, row.pin, store.isProtected())) {
-                    PinSync.Keep -> {
-                        row
-                    }
+            return lockFor(user.serverId, user.id).withLock { pullInto(savedRow(user) ?: return@withLock user) }
+        }
 
-                    is PinSync.Cache -> {
-                        cache(row, sync.pin)
-                    }
+        /** [refresh] of saved [row], under its lock */
+        private suspend fun pullInto(row: JellyfinUser): JellyfinUser {
+            val token = row.accessToken ?: return row
+            val url = serverUrl(row) ?: return row
+            val account = pull(url, row.id, token) ?: return row
+            return when (val sync = AccountPinRules.sync(account, row.pin, store.isProtected())) {
+                PinSync.Keep -> {
+                    row
+                }
 
-                    is PinSync.Upload -> {
-                        Timber.i("Uploading profile %s's PIN to its account", row.rowId)
-                        // Review round 1: only while the account still never had a PIN; a PIN saved meanwhile (website,
-                        // another TV) is adopted instead of overwritten
-                        when (val found = migrate(url, row.id, token, sync.pin)) {
-                            null -> {
-                                row
-                            }
+                is PinSync.Cache -> {
+                    cache(row, sync.pin)
+                }
 
-                            else -> {
-                                val adopt = AccountPinRules.sync(found, row.pin, store.isProtected())
-                                if (adopt is PinSync.Cache) cache(row, adopt.pin) else row
-                            }
+                is PinSync.Upload -> {
+                    Timber.i("Uploading profile %s's PIN to its account", row.rowId)
+                    // Review round 1: only while the account still never had a PIN; a PIN saved meanwhile (website,
+                    // another TV) is adopted instead of overwritten
+                    when (val found = migrate(url, row.id, token, sync.pin)) {
+                        null -> {
+                            row
+                        }
+
+                        else -> {
+                            val adopt = AccountPinRules.sync(found, row.pin, store.isProtected())
+                            if (adopt is PinSync.Cache) cache(row, adopt.pin) else row
                         }
                     }
                 }
@@ -266,6 +270,7 @@ class AccountPins
             pin: String?,
         ): JellyfinUser {
             serverRepository.updateCachedPin(row, pin)
+            if (pin != null) store.setNoPin(row.serverId, row.id, false)
             return savedRow(row) ?: row
         }
 
@@ -292,11 +297,15 @@ class AccountPins
          * Sets [user]'s PIN (null removes it) and login requirement. The account is written first; if that fails,
          * nothing changes. A login requirement alone is this TV's business, so removing a PIN that isn't there writes
          * only the TV.
+         *
+         * A kid-protected TV removes a PIN only once its grown-up accepted the warning ([withoutPin], owner 2026-12-24),
+         * which this TV then remembers.
          */
         suspend fun set(
             user: JellyfinUser,
             pin: String?,
             requireLogin: Boolean,
+            withoutPin: Boolean = false,
         ): AccountPinWrite {
             if (!enabled) {
                 serverRepository.updateUserAuth(user, pin, requireLogin)
@@ -305,19 +314,70 @@ class AccountPins
             return lockFor(user.serverId, user.id).withLock {
                 val row = savedRow(user) ?: user
                 val newPin = pin?.takeIf { it.isNotBlank() }
-                if (newPin == null && row.hasPin && store.isProtected()) return@withLock AccountPinWrite.RemovalBlocked
+                val goesWithout = newPin == null && withoutPin
+                if (newPin == null && !withoutPin && row.hasPin && store.isProtected()) {
+                    return@withLock AccountPinWrite.RemovalBlocked
+                }
                 if (newPin != null || row.hasPin) {
                     val token = row.accessToken ?: return@withLock AccountPinWrite.Failed
                     val url = serverUrl(row) ?: return@withLock AccountPinWrite.Failed
                     if (!push(url, row.id, token, newPin)) return@withLock AccountPinWrite.Failed
                 }
-                serverRepository.updateUserAuth(user, newPin, requireLogin)
+                if (goesWithout) {
+                    // The account has no PIN now: the TV follows, even if whoever asked has left. The choice first, so
+                    // the profile is never left locked in between
+                    withContext(NonCancellable) {
+                        store.setNoPin(row.serverId, row.id, true)
+                        serverRepository.updateUserAuth(user, null, requireLogin, allowPinRemoval = true)
+                    }
+                } else {
+                    serverRepository.updateUserAuth(user, newPin, requireLogin)
+                    if (newPin != null) store.setNoPin(row.serverId, row.id, false)
+                }
                 AccountPinWrite.Saved
             }
         }
 
+        /** The grown-ups who go without a PIN on this TV by choice ([KidProtectionStore.noPinProfiles]) */
+        val noPinProfiles: Flow<Set<String>> get() = store.noPinProfiles
+
         /** Whether a kid profile is saved on this TV (any server) */
         suspend fun kidsOnTv(): Boolean = withContext(ioDispatcher) { serverDao.countKidUsers() } > 0
+
+        /**
+         * Saved grown-up [user], who has no PIN, stays without one on this TV although it has (or is about to get) kids:
+         * they accepted the warning (owner 2026-12-24). Their account's PIN is pulled first (best effort): one set there
+         * counts. [authorize] is checked right before it is remembered. Returns false,
+         * with nothing changed, if [user] isn't a saved grown-up without a PIN any more or [authorize] says no.
+         */
+        suspend fun allowWithoutPin(
+            user: JellyfinUser,
+            authorize: () -> Boolean = { true },
+        ): Boolean {
+            if (!enabled) return false
+            return lockFor(user.serverId, user.id).withLock {
+                val row = pullInto(savedRow(user) ?: return@withLock false)
+                if (row.profileKind != ProfileKind.ADULT || row.hasPin || !authorize()) return@withLock false
+                store.setNoPin(row.serverId, row.id, true)
+                true
+            }
+        }
+
+        /**
+         * Chooser "Remove PIN", once [user] entered their PIN. With no kid profile saved on this TV: [removeWithoutKids].
+         * With one, only once the warning was accepted ([withoutPin], owner 2026-12-24); this TV remembers that.
+         */
+        suspend fun remove(
+            user: JellyfinUser,
+            withoutPin: Boolean,
+        ): PinRemoval {
+            val removal = removeWithoutKids(user)
+            if (removal != PinRemoval.KIDS_ON_TV || !withoutPin) return removal
+            return when (set(user, null, user.requireLogin, withoutPin = true)) {
+                AccountPinWrite.Saved -> PinRemoval.REMOVED
+                AccountPinWrite.Failed, AccountPinWrite.RemovalBlocked -> PinRemoval.FAILED
+            }
+        }
 
         /**
          * Chooser "Remove PIN" (owner 2026-10-25), once [user] entered their PIN: only while no kid profile is saved on
@@ -375,6 +435,7 @@ class AccountPins
                         // The account has it now; the TV's cache only while the authorization still holds
                         if (!authorize()) return@withLock PinCreate.REFUSED
                         serverRepository.updateUserAuth(row, pin, row.requireLogin)
+                        store.setNoPin(row.serverId, row.id, false)
                         PinCreate.CREATED
                     }
 

@@ -181,6 +181,7 @@ internal fun showConfirmDialog(
     body: CharSequence?,
     bodyColor: Int? = null,
     onCancel: () -> Unit = {},
+    focusCancel: Boolean = false,
     onConfirm: () -> Unit,
 ): Dialog {
     val bold = SettingsLook.bold(accent)
@@ -241,8 +242,8 @@ internal fun showConfirmDialog(
     )
     dialog.setOnCancelListener { onCancel() }
     dialog.show()
-    // The old dialog opened on its confirm button
-    confirm.requestFocus()
+    // The old dialog opened on its confirm button; a warning opens on Cancel
+    (if (focusCancel) cancel else confirm).requestFocus()
     return dialog
 }
 

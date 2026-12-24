@@ -96,6 +96,9 @@ class ChooserGateViewModelTest {
         every { serverDao.getServer(serverId) } returns
             JellyfinServerUsers(server, listOf(parent, pinlessAdult, kid, olderKid, kidWithPin, unknownProfile))
         coEvery { store.isProtected() } returns true
+        coEvery { store.choseNoPin(any(), any()) } returns false
+        coEvery { store.setNoPin(any(), any(), any()) } returns Unit
+        coEvery { gate.hasOpenGrownUp(any()) } returns false
         coEvery { serverRepository.removeUser(any(), any()) } just runs
         coEvery { serverRepository.removePinlessUser(any(), any(), any()) } returns true
         viewModel =
@@ -366,6 +369,23 @@ class ChooserGateViewModelTest {
             parentPin("1234", PinCheckResult.Correct)
             viewModel.submitPin("1234")
             coVerify(exactly = 1) { serverRepository.removeUser(unknownProfile, any()) }
+        }
+
+    @Test
+    fun `deleting that profile is free with a grown-up open to anyone, unless they set a PIN elsewhere`() =
+        runTest(dispatcher) {
+            coEvery { gate.hasOpenGrownUp(serverId) } returns true
+            coEvery { gate.refreshOpenGrownUps(serverId) } coAnswers {
+                coEvery { gate.hasOpenGrownUp(serverId) } returns false
+            }
+            viewModel.removeUser(unknownProfile)
+            coVerify(exactly = 0) { serverRepository.removePinlessUser(any(), any(), any()) }
+            assertTrue(prompt is ChooserPrompt.PickParent)
+
+            coEvery { gate.hasOpenGrownUp(serverId) } returns true
+            coEvery { gate.refreshOpenGrownUps(serverId) } returns Unit
+            viewModel.removeUser(unknownProfile)
+            coVerify(exactly = 1) { serverRepository.removePinlessUser(unknownProfile, false, any()) }
         }
 
     @Test

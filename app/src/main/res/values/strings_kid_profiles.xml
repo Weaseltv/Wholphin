@@ -22,7 +22,8 @@
     <string name="pin_locked_out">Too many wrong tries. Try again in %1$d seconds.</string>
     <string name="set_pin_first">%1$s, set a PIN first. It keeps kids out of your profile.</string>
     <string name="set_pin_button">Set a PIN</string>
-    <string name="parent_locked">%1$s needs a PIN before adding kids on this TV. Sign in to that profile with another grown-up\'s PIN or with a code, then set a PIN in Settings.</string>
+    <string name="parent_locked">%1$s has no PIN yet. Choose %1$s on the profile screen to create one or to continue without one, then add the kid.</string>
+    <string name="parent_signs_in">%1$s signs in every time and has no PIN. Sign in as %1$s, choose Require PIN or None in Settings, then add the kid.</string>
     <string name="kids_on_account">Kids on your account</string>
     <string name="sign_in_kid_on_tv">Sign in %1$s on this TV</string>
     <string name="create_new_kid">Create new</string>
@@ -80,11 +81,12 @@
     <string name="pin_check_failed">Couldn\'t check your PIN with WeaselPlex. Check the connection and try again.</string>
 
     <!-- Pairing a kid to another TV and adult PINs (contract 12, 2026-10-23) -->
-    <string name="adult_pins_subtitle">Every grown-up on this TV needs a PIN before a kid is added. Create one, or remove that profile from this TV.</string>
+    <string name="adult_pins_subtitle">A PIN keeps kids out of grown-up profiles. Before a kid is added, create one for each profile below, continue without one, or remove the profile from this TV.</string>
     <string name="create_pin">Create PIN</string>
     <string name="adult_pin_title">PIN for %1$s</string>
-    <string name="needs_a_pin">%1$s needs a PIN</string>
-    <string name="needs_a_pin_subtitle">This TV has kid profiles, so every grown-up needs a PIN.</string>
+    <string name="needs_a_pin">%1$s has no PIN</string>
+    <string name="needs_a_pin_subtitle">This TV has kid profiles, and a PIN keeps kids out of this one. Sign in again to create a PIN or to continue without one.</string>
+    <string name="new_adult_pin_subtitle">This TV has kid profiles. A PIN keeps kids out of your profile.</string>
     <string name="create_a_pin">Create a PIN</string>
     <string name="remove_from_tv_question">Remove %1$s from this TV?</string>
     <string name="adult_already_has_pin">%1$s already has a PIN.</string>
@@ -94,9 +96,12 @@
     <string name="remove_pin">Remove PIN</string>
     <string name="pin_removed">PIN removed</string>
     <string name="pin_remove_failed">The PIN couldn\'t be removed. Check the connection and try again.</string>
-    <string name="pin_cant_be_removed">%1$s\'s PIN can\'t be removed</string>
-    <string name="pin_cant_be_removed_subtitle">This TV has kid profiles, so every grown-up needs a PIN. Remove the kid profiles from this TV first, then try again.</string>
-    <string name="pin_ok">OK</string>
+
+    <!-- Going without a PIN on a TV with kids (owner 2026-12-24) -->
+    <string name="continue_without_pin">Continue without a PIN</string>
+    <string name="no_pin_warning_title">Use %1$s without a PIN?</string>
+    <string name="no_pin_warning">Kids on this TV will be able to open this profile and watch anything on it, including movies and shows for adults. You can add a PIN later in Settings.</string>
+
     <string name="kid_how_subtitle">How do you want to add a kid?</string>
     <string name="create_new_kid_profile">Create a new kid profile</string>
     <string name="add_existing_kid_profile">Add an existing kid profile</string>
