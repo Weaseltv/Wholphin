@@ -159,11 +159,16 @@ private val slimPosterFields = listOf(ItemFields.TAGS)
 private val slimManageFields = listOf(ItemFields.TAGS, ItemFields.CAN_DELETE)
 
 private const val LIBRARY_TAB_PAGE_SIZE = 36
+
+// Small pages open quickly. Reading two ahead, and keeping about 700 titles, keeps fast scrolling off empty cards.
+private const val LIBRARY_TAB_READ_AHEAD = 2
+private const val LIBRARY_TAB_CACHED_PAGES = 19L
 private const val VIEWPORT_MARKS_BATCH = 28
 private const val VIEWPORT_MICRO_BATCH = 14
 private const val MIN_EARLY_VIEWPORT_MARKS = 6
 private const val MARKS_CHUNK_SIZE = 48
 private const val MARKS_CONCURRENCY = 10
+private const val STREAMING_MARKS_CHUNK = 6
 private val FRESH_MEMORY_NANOS = TimeUnit.SECONDS.toNanos(90)
 private val SKIP_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(30)
 
@@ -278,6 +283,22 @@ class CollectionFolderViewModel
         private var lastQueryAt = openedAt
         private val revision = HomeFreshness.mark()
 
+        // When the list a kept library tab shows was asked for, and the change count then
+        @Volatile
+        private var loadedMark = revision
+
+        @Volatile
+        private var loadedAt = openedAt
+        private var quietRefresh: Job? = null
+
+        private fun noteLoaded(
+            mark: Long,
+            at: Long,
+        ) {
+            loadedMark = mark
+            loadedAt = at
+        }
+
         @Volatile
         private var loadJob: Job? = null
         private var verifiedLoad: Job? = null
@@ -356,6 +377,72 @@ class CollectionFolderViewModel
                             menuRefresh = it
                             loadJob = it
                         }
+                }
+            job.start()
+        }
+
+        /** A random list, or one of people, can't be asked for again and still line up with the cards showing. */
+        private fun canRefreshInPlace(page: CollectionFolderState) =
+            page.sortAndDirection.sort != ItemSortBy.RANDOM && page.filter.override == GetItemsFilterOverride.NONE
+
+        /** Whether a library tab may be kept for its next opening from the menu, where [refreshIfStale] checks it. */
+        internal fun canKeepTab(): Boolean {
+            val page = state.value
+            return page.items is DataLoadingState.Success && (canRefreshInPlace(page) || loadedMark == HomeFreshness.mark())
+        }
+
+        /**
+         * A kept or warmed-up library tab shows again: ask for its cards once more in the background when something was
+         * changed on this TV since they were read, or they are older than 30 s. The cards, focus and scroll stay, and
+         * only what differs is redrawn. A failed check leaves the cards and is tried again the next time.
+         */
+        internal fun refreshIfStale(now: Long = System.nanoTime()) {
+            val mark = HomeFreshness.mark()
+            if (!stillOwner() || (mark == loadedMark && now - loadedAt < SKIP_REFRESH_NANOS)) return
+            val page = state.value
+            val items = page.items.successValue ?: return
+            if (loadJob?.isActive == true || page.openingGroup || !canRefreshInPlace(page)) return
+            if (items is ApiRequestPager<*>) {
+                quietRefresh?.cancel()
+                val shownAt = position
+                quietRefresh =
+                    viewModelScope.launch(WholphinDispatchers.IO) {
+                        try {
+                            items.revalidate(shownAt)
+                            ensureActive()
+                            if (state.value.items.successValue === items) {
+                                noteLoaded(mark, now)
+                                gridKey = gridKey?.copy(revision = mark)
+                            }
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            Timber.w(ex, "Couldn't check the library for changes")
+                            if (isAuthOrNotFound(ex) && state.value.items.successValue === items) {
+                                purgeCurrentFolderCaches()
+                                _state.update { it.copy(items = DataLoadingState.Error(ex)) }
+                            }
+                        }
+                    }
+                return
+            }
+            val job =
+                synchronized(markLock) {
+                    val request = groupKey?.query ?: return
+                    val index = collections ?: return
+                    // These edits are on the server by now, which may have newer marks for the same cards
+                    refreshedIds.clear()
+                    viewModelScope
+                        .launch(WholphinDispatchers.IO, start = CoroutineStart.LAZY) {
+                            loadCollections(
+                                all = request,
+                                sortAndDirection = page.sortAndDirection,
+                                filter = page.filter,
+                                retained = index,
+                                refreshAtNanos = now,
+                            )
+                            if (verifiedLoad === currentCoroutineContext().job) noteLoaded(mark, now)
+                        }.also { loadJob = it }
                 }
             job.start()
         }
@@ -959,7 +1046,11 @@ class CollectionFolderViewModel
                     },
                 enableImageTypes =
                     if (slimGrid) {
-                        listOf(viewOptions.imageType.imageType)
+                        // Without a thumb the card shows the backdrop
+                        when (viewOptions.imageType) {
+                            ViewOptionImageType.THUMB -> listOf(ImageType.THUMB, ImageType.BACKDROP)
+                            else -> listOf(viewOptions.imageType.imageType)
+                        }
                     } else {
                         request.enableImageTypes
                     },
@@ -979,6 +1070,7 @@ class CollectionFolderViewModel
             useSeriesForPrimary: Boolean,
         ): Job {
             loadJob?.cancel()
+            quietRefresh?.cancel()
             val first = !opened
             opened = true
             if (!first) {
@@ -989,10 +1081,13 @@ class CollectionFolderViewModel
             return viewModelScope
                 .launch(WholphinDispatchers.IO) {
                     if (!first && !resetState) delay(110)
+                    val mark = HomeFreshness.mark()
+                    val startedAt = System.nanoTime()
                     val request = createGetItemsRequest(sortAndDirection, recursive, filter)
                     val groupedCollections = groupedQuery(request, sortAndDirection, filter)
                     if (groupedCollections != null) {
                         loadCollections(groupedCollections, sortAndDirection, filter)
+                        if (verifiedLoad === currentCoroutineContext().job) noteLoaded(mark, startedAt)
                         return@launch
                     }
                     dropEarlyCollections()
@@ -1026,6 +1121,8 @@ class CollectionFolderViewModel
                             if (newPager.isNotEmpty()) newPager.getBlocking(0)
                         }
                         currentCoroutineContext().ensureActive()
+                        // Cards restored from the last visit are up to 90 s old, so they are checked the next time they show
+                        noteLoaded(mark, if (previous != null) startedAt - SKIP_REFRESH_NANOS else startedAt)
                         gridKey = key
                         _state.update {
                             it.copy(
@@ -1716,15 +1813,19 @@ class CollectionFolderViewModel
                     }
                 if (finalIndex != null && sameSession()) {
                     persistCollectionsSnapshot(finalIndex)
+                    loadStreamingMarks(finalIndex, key)
                 }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
                 currentCoroutineContext().ensureActive()
-                synchronized(markLock) {
-                    verifiedLoad = null
-                    openingIndex = null
-                }
+                val listed =
+                    synchronized(markLock) {
+                        (verifiedLoad === requestJob).also {
+                            verifiedLoad = null
+                            openingIndex = null
+                        }
+                    }
                 Timber.e(ex, "Exception while loading collections")
                 val denied = isAuthOrNotFound(ex)
                 if (denied || ex.isStaleSession()) {
@@ -1742,11 +1843,56 @@ class CollectionFolderViewModel
                             backgroundLoading = LoadingState.Pending,
                         )
                     }
+                } else if (retained == null && !listed) {
+                    // The saved cards stay, but they may be old
+                    showToast(context, context.getString(R.string.pinned_server_error))
                 }
             } finally {
                 clearPendingMarkQueue()
                 if (!sameSession()) discardOpening()
             }
+        }
+
+        /**
+         * The streaming services' favourite and watched marks, last and a few at a time: to answer, the server counts
+         * the unwatched titles of each service, so nothing else on the page waits for them.
+         */
+        private suspend fun loadStreamingMarks(
+            index: CollectionIndex,
+            key: GroupKey?,
+        ) {
+            if (!PerfFeatures.collections || !stillOwner()) return
+            val userId = member?.id ?: return
+            val before = collections
+            val streamingIds = index.cards.filter { StreamingCollections.isStreamingCollection(it.data) }.map { it.id }
+            for (ids in streamingIds.chunked(STREAMING_MARKS_CHUNK)) {
+                val items =
+                    try {
+                        GetItemsRequestHandler
+                            .execute(
+                                api,
+                                GetItemsRequest(
+                                    userId = userId,
+                                    ids = ids,
+                                    fields = null,
+                                    enableImages = false,
+                                    enableImageTypes = null,
+                                    enableUserData = true,
+                                    enableTotalRecordCount = false,
+                                ),
+                            ).content.items
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        if (isAuthOrNotFound(ex) || ex.isStaleSession()) throw ex
+                        Timber.w(ex, "Couldn't load the streaming services' marks")
+                        return
+                    }
+                currentCoroutineContext().ensureActive()
+                if (!sameSession()) return
+                applySpeculativeStatus(items, key)
+            }
+            collections?.takeIf { it !== before }?.let { persistCollectionsSnapshot(it) }
         }
 
         private fun applySpeculativeStatus(
@@ -2364,12 +2510,8 @@ class CollectionFolderViewModel
                         state.value.item.successValue
                             ?.data
                             ?.collectionType
-                    val pageSize =
-                        if (collectionType == CollectionType.MOVIES || collectionType == CollectionType.TVSHOWS) {
-                            LIBRARY_TAB_PAGE_SIZE
-                        } else {
-                            DEFAULT_PAGE_SIZE
-                        }
+                    val libraryTab = collectionType == CollectionType.MOVIES || collectionType == CollectionType.TVSHOWS
+                    val pageSize = if (libraryTab) LIBRARY_TAB_PAGE_SIZE else DEFAULT_PAGE_SIZE
                     val newPager =
                         ApiRequestPager(
                             api,
@@ -2377,7 +2519,9 @@ class CollectionFolderViewModel
                             GetItemsRequestHandler,
                             viewModelScope,
                             pageSize = pageSize,
+                            cacheSize = if (libraryTab) LIBRARY_TAB_CACHED_PAGES else 8L,
                             useSeriesForPrimary = useSeriesForPrimary,
+                            readAheadPages = if (libraryTab) LIBRARY_TAB_READ_AHEAD else 0,
                         )
                     newPager
                 }

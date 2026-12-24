@@ -3,9 +3,11 @@ package com.github.damontecres.wholphin.ui.detail
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
+import com.github.damontecres.wholphin.kids.isStaleSession
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
@@ -156,40 +158,62 @@ class HomeRowGridViewModel
         private val expand = Channel<Unit>(Channel.CONFLATED)
         private val combined = rowConfig is HomeRowConfig.RecentlyAddedCombined || rowConfig is HomeRowConfig.ContinueWatchingCombined
 
+        /** The whole list didn't load. The cards showing stay, and moving near their end tries again. */
+        @Volatile
+        private var failed = false
+
         fun onPosition(index: Int) {
-            if (!combined || state.value.opening) return
             val row = state.value.loading as? HomeRowLoadingState.Success ?: return
+            if (failed) {
+                if (index >= row.items.size - RETRY_WITHIN) {
+                    failed = false
+                    load(from = row.items.size)
+                }
+                return
+            }
+            if (!combined || state.value.opening) return
             if (index >= row.items.size - 20) expand.trySend(Unit)
         }
 
         init {
-            viewModelScope.launchDefault {
-                when (rowConfig) {
-                    is HomeRowConfig.Genres,
-                    is HomeRowConfig.Studios,
-                    -> {
-                        // Genres & Studios will be looked up by another ViewModel, so just return
-                        _state.update {
-                            it.copy(
-                                loading =
-                                    HomeRowLoadingState.Success(
-                                        title,
-                                        emptyList(),
-                                        rowConfig.viewOptions,
-                                    ),
-                            )
-                        }
-                        return@launchDefault
+            when (rowConfig) {
+                is HomeRowConfig.Genres,
+                is HomeRowConfig.Studios,
+                -> {
+                    // Genres & Studios will be looked up by another ViewModel
+                    _state.update {
+                        it.copy(
+                            loading =
+                                HomeRowLoadingState.Success(
+                                    title,
+                                    emptyList(),
+                                    rowConfig.viewOptions,
+                                ),
+                        )
                     }
-
-                    else -> {}
                 }
+
+                else -> {
+                    load(from = opening?.initialPosition ?: 0)
+                }
+            }
+        }
+
+        /** Whether there are cards to keep after a failed load; tells the viewer the list isn't complete */
+        private suspend fun keepCards(tell: Boolean): Boolean {
+            if (_state.value.loading !is HomeRowLoadingState.Success) return false
+            failed = true
+            if (tell) showToast(context, context.getString(R.string.pinned_server_error))
+            return true
+        }
+
+        private fun load(from: Int) {
+            viewModelScope.launchDefault {
                 try {
                     val preferences = userPreferencesService.getCurrent()
                     val prefs = preferences.appPreferences.homePagePreferences
                     serverRepository.currentUserDto?.let { userDto ->
                         val epoch = serverRepository.sessionEpoch.value
-                        val from = opening?.initialPosition ?: 0
                         // Latest and combined Next Up do not support stable offsets. Grow the globally sorted
                         // prefix as the viewer reaches it, keeping the current grid usable during expansion.
                         var limit = if (combined) (from + 36).coerceIn(60, 1000) else 1000
@@ -215,6 +239,7 @@ class HomeRowGridViewModel
                                     deferLabels = combined,
                                 )
                             if (epoch != serverRepository.sessionEpoch.value) return@launchDefault
+                            if (result is HomeRowLoadingState.Error && keepCards(tell = true)) return@launchDefault
                             val previous = (_state.value.loading as? HomeRowLoadingState.Success)?.items
                             if (combined && previous != null && !_state.value.opening &&
                                 (result !is HomeRowLoadingState.Success || result.items.size < previous.size)
@@ -260,7 +285,7 @@ class HomeRowGridViewModel
                     throw ex
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error fetching: %s", rowConfig)
-                    if (_state.value.loading is HomeRowLoadingState.Success) return@launchDefault
+                    if (keepCards(tell = !ex.isStaleSession())) return@launchDefault
                     _state.update {
                         it.copy(
                             loading =
@@ -371,6 +396,9 @@ private val COUNT_AFTER = 300.milliseconds
 
 /** At most this many cards counted per stop: a screenful and the rows bound beside it */
 private const val MAX_COUNTED = 48
+
+/** This close to the last card (two rows of posters) a list that didn't load is asked for again */
+private const val RETRY_WITHIN = 12
 
 data class HomeRowGridState(
     val loading: HomeRowLoadingState = HomeRowLoadingState.Pending(StringStringProvider("")),
