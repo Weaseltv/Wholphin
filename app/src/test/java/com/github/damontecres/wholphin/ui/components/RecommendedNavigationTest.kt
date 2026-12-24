@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.ui.components
 
+import android.widget.Toast
 import androidx.lifecycle.ViewModelStore
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
@@ -34,6 +35,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -52,6 +55,7 @@ import org.jellyfin.sdk.api.operations.UserLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserItemDataDto
@@ -293,6 +297,36 @@ class RecommendedNavigationTest {
             assertEquals(Destination.Playback(title.id, 15_000L), model.playbackFor(0, selected))
             coEvery { detail.getItem(title.id) } returns successResponse(title.copy(id = UUID.randomUUID()))
             assertEquals(null, model.playbackFor(0, selected))
+        }
+
+    @Test
+    fun `rows ask for the version count their View more grid shows`() =
+        runTest(dispatcher) {
+            open()
+            advanceUntilIdle()
+            assertTrue(requests.isNotEmpty())
+            assertTrue(requests.all { ItemFields.MEDIA_SOURCE_COUNT in it.fields.orEmpty() })
+        }
+
+    @Test
+    fun `saved rows stay when the server does not answer and the viewer is told once`() =
+        runTest(dispatcher) {
+            val toast = mockk<Toast>(relaxed = true)
+            mockkStatic(Toast::class)
+            try {
+                every { Toast.makeText(any(), any<CharSequence>(), any()) } returns toast
+                val shown = open()
+                advanceUntilIdle()
+                now = 31_000_000_000L
+                beforeResponse = { throw IllegalStateException("offline") }
+                val reopened = open()
+                advanceUntilIdle()
+                assertEquals(LoadingState.Success, reopened.state.value.loading)
+                assertEquals(shown.state.value.rows, reopened.state.value.rows)
+                verify(exactly = 1) { toast.show() }
+            } finally {
+                unmockkStatic(Toast::class)
+            }
         }
 
     @Test

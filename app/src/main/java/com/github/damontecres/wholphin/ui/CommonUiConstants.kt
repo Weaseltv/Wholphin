@@ -41,6 +41,8 @@ val HomeItemFields =
     listOf(
         ItemFields.OVERVIEW,
         ItemFields.CAN_DELETE,
+        // The version badge on "View more" cards. The server has the count at hand, unlike the media sources themselves
+        ItemFields.MEDIA_SOURCE_COUNT,
     )
 
 val PhotoItemFields =
