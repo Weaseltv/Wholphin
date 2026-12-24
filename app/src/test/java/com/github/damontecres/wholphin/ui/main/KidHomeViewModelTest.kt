@@ -313,8 +313,8 @@ class KidHomeViewModelTest {
 
     private fun viewModel(
         snapshots: SavedHome = mockk(relaxed = true),
-        preferences: () -> UserPreferences = { homePreferences() },
         datesPlayed: DatePlayedService = mockk(relaxed = true),
+        preferences: () -> UserPreferences = { homePreferences() },
     ): HomeViewModel {
         preferencesNow = preferences
         return HomeViewModel(
