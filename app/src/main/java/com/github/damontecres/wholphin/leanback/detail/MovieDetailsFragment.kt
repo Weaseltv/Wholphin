@@ -290,6 +290,9 @@ class MovieDetailsFragment : DetailPageFragment() {
         private var pendingRowSpecs: List<DetailRowSpec>? = null
         private var rowStaggerRunnable: Runnable? = null
 
+        /** The page was left before all its rows were in: the next [bind] submits them again */
+        private var rowsDropped = false
+
         val header = MovieHeaderView(context, kid).also { if (!kid) showMonitoredTitle(it) }
         private val fitted =
             FittedDetailHeaderLayout(
@@ -400,6 +403,7 @@ class MovieDetailsFragment : DetailPageFragment() {
         }
 
         fun cancelPendingRowInsertions() {
+            if (pendingRowSpecs != null) rowsDropped = true
             rowStaggerRunnable?.let { content.list.removeCallbacks(it) }
             rowStaggerRunnable = null
             pendingRowSpecs = null
@@ -451,7 +455,7 @@ class MovieDetailsFragment : DetailPageFragment() {
             }
             if (deferRows) {
                 if (old == null) content.list.listAdapter.submit(listOf(DetailRowSpec("header", { headerBlock })))
-            } else if (styleChanged || old == null || old.people !== state.people || old.chapters !== state.chapters ||
+            } else if (rowsDropped || styleChanged || old == null || old.people !== state.people || old.chapters !== state.chapters ||
                 old.extras !== state.extras || old.similar !== state.similar || old.discovered !== state.discovered
             ) {
                 bindRows(movie, state, accent, staggerFirst = justVerified)
@@ -567,6 +571,7 @@ class MovieDetailsFragment : DetailPageFragment() {
                 }
             }
             submitRows(rows, staggerFirst)
+            rowsDropped = false
         }
 
         /**
@@ -601,8 +606,7 @@ class MovieDetailsFragment : DetailPageFragment() {
                     override fun run() {
                         val target = pendingRowSpecs ?: return
                         if (page !== this@MoviePage || !isTopScreen || !viewModel.currentSession) {
-                            pendingRowSpecs = null
-                            rowStaggerRunnable = null
+                            cancelPendingRowInsertions()
                             return
                         }
                         val shown =
