@@ -15,6 +15,7 @@ enum class DeviceMemory(
     val drawerKeepMs: Long,
     /** Collection and movie pages kept after Back */
     val detailPages: Int,
+    /** Streaming services' whole title lists: up to about 2,000 titles each, an estimated 8 MB */
     val streamingLists: Int,
 ) {
     /** The system asked apps to stay small. Keep nothing extra. */
@@ -24,7 +25,7 @@ enum class DeviceMemory(
     COMPACT(drawerPages = 2, drawerKeepMs = 60_000L, detailPages = 1, streamingLists = 3),
 
     /** 3 GB and up. */
-    ROOMY(drawerPages = 6, drawerKeepMs = 300_000L, detailPages = 2, streamingLists = 8),
+    ROOMY(drawerPages = 6, drawerKeepMs = 300_000L, detailPages = 2, streamingLists = 5),
     ;
 
     companion object {

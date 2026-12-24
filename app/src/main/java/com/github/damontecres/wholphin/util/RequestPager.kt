@@ -220,6 +220,43 @@ abstract class RequestPager<T>(
         }
     }
 
+    /**
+     * Asks the server again for the pages already loaded and, only if something differs, shows the new answer in place:
+     * the same list, so a grid rebinds its cards without moving focus. Ordinary fixed-size pages only.
+     *
+     * @return whether the loaded pages now match the server
+     */
+    suspend fun refreshLoaded(): Boolean {
+        repeat(REFRESH_ATTEMPTS) {
+            if (layout != null || totalCount < 0) return false
+            val before = _changes.value
+            val loaded = cachedPages.asMap().keys.toSet()
+            var total = totalCount
+            val fresh = LinkedHashMap<Int, List<T>>()
+            for (page in (loaded + 0).sorted()) {
+                if (page > 0 && page * pageSize >= total) break
+                val result = fetchPage(page, page == 0)
+                if (result.removed != null) return false
+                if (page == 0) total = result.totalCount?.coerceAtLeast(0) ?: return false
+                fresh[page] = result.items
+            }
+            val done =
+                mutex.withLock {
+                    // A page loaded or a title changed here meanwhile: this answer may be older, so ask again
+                    if (_changes.value != before || cachedPages.asMap().keys.toSet() != loaded) return@withLock false
+                    if (total != totalCount || fresh.any { (page, data) -> cachedPages.getIfPresent(page) != data }) {
+                        cachedPages.invalidateAll()
+                        fresh.forEach { (page, data) -> cachedPages.put(page, data.toMutableList()) }
+                        totalCount = total
+                        items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
+                    }
+                    true
+                }
+            if (done) return true
+        }
+        return false
+    }
+
     /** Copy loaded values around the last position. Only ordinary, fixed-size adult pages can be reused. */
     data class Window<T>(
         val total: Int,
@@ -293,6 +330,7 @@ abstract class RequestPager<T>(
 
     companion object {
         internal const val DEBUG = false
+        private const val REFRESH_ATTEMPTS = 3
     }
 
     /**

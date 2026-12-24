@@ -185,7 +185,9 @@ class StreamingServicesCache {
                         kept = Kept(userId, session, full = false, hasChildCounts = true, atMillis = clock(), services = counted)
                         val countMap = counted.mapNotNull { dto -> dto.childCount?.let { dto.id to it } }.toMap()
                         if (countMap.isNotEmpty()) {
-                            writeDiskInventory(adult, disk.knownIds, disk.nonEmptyOrdered, countMap)
+                            // Only the services already known were asked about, so this must not keep the list any longer:
+                            // it is asked for in full again [DISK_TTL] after the last time, which finds new ones
+                            writeDiskInventory(adult, disk.knownIds, counted.map { it.id }, countMap, savedAt = disk.savedAt)
                         }
                         return@withLock counted
                     }
@@ -273,6 +275,7 @@ class StreamingServicesCache {
         val knownIds: Set<UUID>,
         val nonEmptyOrdered: List<UUID>,
         val childCounts: Map<UUID, Int>,
+        val savedAt: Long,
     )
 
     private suspend fun readDiskInventory(adult: AdultIdentity): ParsedInventory? {
@@ -301,7 +304,7 @@ class StreamingServicesCache {
                         .mapNotNull { (k, v) ->
                             k.toUUIDOrNull()?.let { it to v }
                         }.toMap()
-                ParsedInventory(knownIds = known, nonEmptyOrdered = nonEmptyOrdered, childCounts = counts)
+                ParsedInventory(knownIds = known, nonEmptyOrdered = nonEmptyOrdered, childCounts = counts, savedAt = saved.savedAt)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
@@ -316,6 +319,7 @@ class StreamingServicesCache {
         knownIds: Set<UUID>,
         nonEmptyIds: Collection<UUID>,
         childCounts: Map<UUID, Int> = emptyMap(),
+        savedAt: Long = clock(),
     ) {
         val ctx = context ?: return
         if (nonEmptyIds.isEmpty()) return
@@ -324,7 +328,7 @@ class StreamingServicesCache {
                 serverId = adult.serverId.toString(),
                 userId = adult.userId.toString(),
                 profileRowId = adult.profileRowId,
-                savedAt = clock(),
+                savedAt = savedAt,
                 knownIds = knownIds.map { it.toString() },
                 nonEmptyIds = nonEmptyIds.map { it.toString() },
                 childCounts = childCounts.mapKeys { it.key.toString() },

@@ -343,6 +343,7 @@ class HomeFragment : DestinationFragment() {
 
     private fun setReorder(state: ReorderState?) {
         reorderState = state
+        viewModel.reorderingServices = state != null
         rowsView?.reorder =
             state?.let { reordering ->
                 HomeRowReorder(
@@ -512,7 +513,9 @@ class HomeFragment : DestinationFragment() {
                                 {
                                     val items =
                                         (homeState.homeRows.getOrNull(position.row) as? HomeRowLoadingState.Success)?.items.orEmpty()
-                                    setReorder(ReorderState(position.row, position.column, items))
+                                    // The row can have changed under the open menu
+                                    val at = items.indexOfFirst { it?.id == item.id }.takeIf { it >= 0 } ?: position.column
+                                    setReorder(ReorderState(position.row, at, items))
                                 }
                             } else {
                                 null

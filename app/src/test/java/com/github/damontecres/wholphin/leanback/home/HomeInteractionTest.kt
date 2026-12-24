@@ -243,6 +243,26 @@ class HomeInteractionTest {
     }
 
     @Test
+    fun aServiceKeepsFocusAndItsMenuWhenAnotherArrivesBeforeIt() {
+        fun service(name: String) =
+            BaseItem(BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.BOX_SET, name = name, tags = listOf(StreamingCollections.TAG)))
+        val netflix = service("Netflix")
+        val services = row(netflix).copy(rowType = StreamingCollections.row)
+        render(services, row(first))
+        settle()
+        focused(netflix, 0)
+        render(services.copy(items = listOf(service("New"), netflix)), row(first))
+        settle()
+        assertEquals("Netflix", rows.findFocus()?.contentDescription)
+        assertEquals(1, rows.position.column)
+        // Emptied services go; the place stays within the row
+        render(services, row(first))
+        settle()
+        assertEquals("Netflix", rows.findFocus()?.contentDescription)
+        assertEquals(0, rows.position.column)
+    }
+
+    @Test
     fun downCanEnterSavedServicesBeforeLaterRowsAttach() {
         assumeTrue(PerfFeatures.home)
         val tile =

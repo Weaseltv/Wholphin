@@ -129,6 +129,9 @@ class WatchlistViewModel
         private var lastLoadedFreshness: Long = Long.MIN_VALUE
         private var lastLoadedAtMs: Long = 0L
 
+        @VisibleForTesting
+        internal var nowMs: () -> Long = System::currentTimeMillis
+
         private val currentSession: Boolean
             get() {
                 if (epoch != serverRepository.sessionEpoch.value || owner == null) return false
@@ -157,18 +160,55 @@ class WatchlistViewModel
         /** Whether the currently loaded Watchlist is still fresh for this adult session and unchanged [HomeFreshness]. */
         fun isFreshForCurrentSession(): Boolean {
             if (!loaded || !currentSession) return false
-            if (state.value.items !is DataLoadingState.Success) return false
+            val shown = state.value
+            // While a button's titles load, the last button's stay on screen: leaving then mustn't count them as fresh
+            if (shown.items !is DataLoadingState.Success || shown.backgroundLoading != LoadingState.Success) return false
             val user = serverRepository.currentUser ?: return false
             if (isKidOrUnknown(user) || user.policyState != PolicyState.ADULT || user.maxParentalRating != null) {
                 return false
             }
             return lastLoadedFreshness == HomeFreshness.mark() &&
-                System.currentTimeMillis() - lastLoadedAtMs in 0 until WATCHLIST_CACHE_TTL_MS
+                nowMs() - lastLoadedAtMs in 0 until WATCHLIST_CACHE_TTL_MS
         }
 
+        /** The library lookup goes on: a page that comes back still fresh doesn't ask for its colours again */
         fun pauseOffStack() {
             fetchJob?.cancel()
-            resolveJob?.cancel()
+        }
+
+        /**
+         * The page is on screen: load it, or show the kept titles at once and ask quietly for changes made on another
+         * device, which [HomeFreshness] can't know about.
+         */
+        fun onShown() {
+            if (!isFreshForCurrentSession()) refresh()
+            if (isFreshForCurrentSession()) checkForChanges()
+        }
+
+        /** No spinner, and a failure keeps the titles shown. Pressing a button or leaving the page ends the check. */
+        private fun checkForChanges() {
+            if (fetchJob?.isActive == true || nowMs() - lastLoadedAtMs in 0 until CHECK_EVERY_MS) return
+            val shown = pager ?: return
+            val current = state.value
+            val freshness = lastLoadedFreshness
+            fetchJob =
+                viewModelScope.launchIO {
+                    try {
+                        val wasEmpty = shown.isEmpty()
+                        if (!shown.refreshLoaded() || !isFreshForCurrentSession()) return@launchIO
+                        if (wasEmpty != shown.isEmpty()) {
+                            // The page's buttons depend on whether there are titles, so bind it anew
+                            fetch(current.sortAndDirection, current.filter, current.viewOptions, inPlace = true)
+                            return@launchIO
+                        }
+                        lastLoadedAtMs = nowMs()
+                        saveToCache(shown, current.sortAndDirection, current.filter, current.viewOptions, freshness)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Couldn't check the Watchlist for changes")
+                    }
+                }
         }
 
         override fun stampDestination(destination: Destination): Boolean {
@@ -312,7 +352,7 @@ class WatchlistViewModel
             val key = adultCacheKeySync(filter, sortAndDirection, freshness, viewOptions) ?: return false
             val cached = watchlistCache[key] ?: return false
             if (requireConfirmedDefault && !cached.confirmedDefaultDisplayInfo) return false
-            if (System.currentTimeMillis() - cached.savedAtMs !in 0 until WATCHLIST_CACHE_SWR_MS) {
+            if (nowMs() - cached.savedAtMs !in 0 until WATCHLIST_CACHE_SWR_MS) {
                 watchlistCache.remove(key, cached)
                 return false
             }
@@ -489,7 +529,7 @@ class WatchlistViewModel
             var effectiveInPlace = inPlace
             if (cacheKey != null) {
                 val cached = watchlistCache[cacheKey]
-                val ageMs = cached?.let { System.currentTimeMillis() - it.savedAtMs }
+                val ageMs = cached?.let { nowMs() - it.savedAtMs }
                 if (cached != null && ageMs != null && ageMs in 0 until WATCHLIST_CACHE_SWR_MS) {
                     restoreCachedWatchlist(cached, sortAndDirection, filter, viewOptions, freshness)
                     if (ageMs < WATCHLIST_CACHE_TTL_MS) return
@@ -561,36 +601,8 @@ class WatchlistViewModel
                             transformItems = { page -> applyKnownAndScheduleResolve(page, user?.id) },
                         ).init()
                     lastLoadedFreshness = freshness
-                    lastLoadedAtMs = System.currentTimeMillis()
-                    val saveKey =
-                        adultCacheKeySync(filter, sortAndDirection, freshness, viewOptions)
-                            ?.takeIf { kidContentGuard.currentPolicy() == null }
-                    if (saveKey != null) {
-                        val window =
-                            pager.window(0)
-                                ?: if (pager.size == 0) {
-                                    RequestPager.Window(total = 0, pages = mapOf(0 to emptyList()))
-                                } else {
-                                    null
-                                }
-                        if (window != null) {
-                            val confirmedDefault =
-                                serverRepository.currentUser?.let { libraryDisplayInfoCache.getCached(it, DISPLAY_ID) } == null &&
-                                    filter == GetItemsFilter() &&
-                                    sortAndDirection == SortAndDirection.DEFAULT &&
-                                    viewOptions == ViewOptionsPoster
-                            putWatchlistCache(
-                                saveKey,
-                                CachedWatchlist(
-                                    window = window,
-                                    libraries = _libraries.value,
-                                    resolvedLibraries = HashMap(resolvedLibraryMap),
-                                    savedAtMs = lastLoadedAtMs,
-                                    confirmedDefaultDisplayInfo = confirmedDefault,
-                                ),
-                            )
-                        }
-                    }
+                    lastLoadedAtMs = nowMs()
+                    saveToCache(pager, sortAndDirection, filter, viewOptions, freshness)
                     DataLoadingState.Success(pager)
                 } catch (ex: CancellationException) {
                     throw ex
@@ -599,6 +611,44 @@ class WatchlistViewModel
                     DataLoadingState.Error(ex)
                 }
             _state.update { it.copy(items = items, backgroundLoading = LoadingState.Success) }
+        }
+
+        private suspend fun saveToCache(
+            pager: ApiRequestPager<*>,
+            sortAndDirection: SortAndDirection,
+            filter: GetItemsFilter,
+            viewOptions: ViewOptions,
+            freshness: Long,
+        ) {
+            val saveKey =
+                adultCacheKeySync(filter, sortAndDirection, freshness, viewOptions)
+                    ?.takeIf { kidContentGuard.currentPolicy() == null }
+            if (saveKey != null) {
+                val window =
+                    pager.window(0)
+                        ?: if (pager.size == 0) {
+                            RequestPager.Window(total = 0, pages = mapOf(0 to emptyList()))
+                        } else {
+                            null
+                        }
+                if (window != null) {
+                    val confirmedDefault =
+                        serverRepository.currentUser?.let { libraryDisplayInfoCache.getCached(it, DISPLAY_ID) } == null &&
+                            filter == GetItemsFilter() &&
+                            sortAndDirection == SortAndDirection.DEFAULT &&
+                            viewOptions == ViewOptionsPoster
+                    putWatchlistCache(
+                        saveKey,
+                        CachedWatchlist(
+                            window = window,
+                            libraries = _libraries.value,
+                            resolvedLibraries = HashMap(resolvedLibraryMap),
+                            savedAtMs = lastLoadedAtMs,
+                            confirmedDefaultDisplayInfo = confirmedDefault,
+                        ),
+                    )
+                }
+            }
         }
 
         private fun saveDisplayInfo(
@@ -763,6 +813,7 @@ class WatchlistViewModel
         companion object {
             private const val PAGE_SIZE = 30
             private const val WATCHLIST_CACHE_TTL_MS = 300_000L
+            private const val CHECK_EVERY_MS = 15_000L
             private const val WATCHLIST_CACHE_SWR_MS = 900_000L
             private const val MAX_WATCHLIST_CACHE_ENTRIES = 4
             private const val PRELOAD_POSTER_COUNT = 12
@@ -770,6 +821,8 @@ class WatchlistViewModel
                 listOf(
                     ItemFields.SORT_NAME,
                     ItemFields.CAN_DELETE,
+                    // The poster's badge for a title in more than one version
+                    ItemFields.MEDIA_SOURCE_COUNT,
                 )
             private val watchlistCache = ConcurrentHashMap<WatchlistCacheKey, CachedWatchlist>()
             private val inFlightPrewarm = ConcurrentHashMap<WatchlistCacheKey, Deferred<CachedWatchlist?>>()

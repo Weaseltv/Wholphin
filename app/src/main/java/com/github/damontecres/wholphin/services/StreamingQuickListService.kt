@@ -1,7 +1,8 @@
 package com.github.damontecres.wholphin.services
 
-import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.system.Os
 import androidx.annotation.VisibleForTesting
 import com.github.damontecres.wholphin.BuildConfig
@@ -11,6 +12,7 @@ import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.ui.SlimItemFields
+import com.github.damontecres.wholphin.util.DeviceMemory
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -67,7 +69,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -108,11 +109,7 @@ class StreamingQuickListService
         internal var nanoTime: () -> Long = System::nanoTime
 
         private val memorySnapshotLimit: Int by lazy {
-            val lowRam =
-                runCatching {
-                    context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
-                }.getOrDefault(false)
-            if (lowRam) LOW_RAM_MEMORY_SNAPSHOTS else MEMORY_SNAPSHOTS
+            runCatching { DeviceMemory.of(context) }.getOrDefault(DeviceMemory.COMPACT).streamingLists
         }
 
         @Serializable
@@ -123,6 +120,11 @@ class StreamingQuickListService
             val rules: String? = null,
             /** [Snapshot.count]; null in snapshots saved before 2026-12-08 */
             val count: Int? = null,
+            /**
+             * The tile's ChildCount this list was fetched for. It can count titles the list leaves out (episodes), so it
+             * may never equal [count]; null if it wasn't known then
+             */
+            val childCount: Int? = null,
         )
 
         private class Snapshot(
@@ -291,7 +293,42 @@ class StreamingQuickListService
         }
 
         /** The few snapshots in use, least recently used first. */
-        private val inMemory = LinkedHashMap<Key, Load>(MEMORY_SNAPSHOTS + 1, .75f, true)
+        private val inMemory = LinkedHashMap<Key, Load>(DeviceMemory.ROOMY.streamingLists + 1, .75f, true)
+
+        init {
+            // A unit test's bare context has no callbacks
+            runCatching {
+                context.registerComponentCallbacks(
+                    object : ComponentCallbacks2 {
+                        override fun onTrimMemory(level: Int) = trimMemory()
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onLowMemory() = trimMemory()
+
+                        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+                    },
+                )
+            }
+        }
+
+        /** The system wants memory back: keep only the list used last. The others are still on disk. */
+        private fun trimMemory() {
+            scope.launch {
+                lock.withLock {
+                    inMemory.entries
+                        .toList()
+                        .dropLast(1)
+                        .filter { (_, load) -> load.consumers == 0 && load.result.isCompleted }
+                        .forEach { (key, load) ->
+                            load.resident.set(false)
+                            inMemory.remove(key)
+                        }
+                }
+            }
+        }
+
+        @VisibleForTesting
+        internal suspend fun listsInMemory(): Int = lock.withLock { inMemory.size }
 
         /** Called under [lock]. Invalidate the previous buttons before publishing a new load. */
         private fun replaceLoad(
@@ -1572,8 +1609,7 @@ class StreamingQuickListService
                                 collectionIds.distinct().any { cid ->
                                     val expected = knownCounts[cid] ?: return@any false
                                     val key = Key(userId, cid, null, epoch)
-                                    val onDisk = savedCount(key)
-                                    onDisk != null && onDisk != expected
+                                    savedFor(key, expected) == false
                                 }
                         if (recent == true && !anyCountDrift) return@launch
                         delay(startDelay)
@@ -1593,7 +1629,7 @@ class StreamingQuickListService
                                     } else {
                                         null
                                     }
-                                val countMismatch = expected != null && savedCount(key) != expected
+                                val countMismatch = expected != null && savedFor(key, expected) != true
                                 if (savedAge == null || savedAge > PREFETCH_REFRESH_AFTER.inWholeMilliseconds || countMismatch) {
                                     fetchAndSave(key, progress = null, request = null, prefetch = true)
                                     refreshedInPass.add(collectionId)
@@ -1611,7 +1647,7 @@ class StreamingQuickListService
                                     val key = key(userId, collectionId)
                                     if (key.epoch != epoch || key.rules != null) return@launch
                                     if (lock.withLock { inMemory.containsKey(key) }) continue
-                                    if (savedCount(key) != expected) {
+                                    if (savedFor(key, expected) != true) {
                                         fetchAndSave(key, progress = null, request = null, prefetch = true)
                                         delay(pause)
                                     }
@@ -2077,6 +2113,12 @@ class StreamingQuickListService
             val snapshot = Snapshot(started, streamingCards(items), count)
             PerfTrace.stage("streaming_list_ready", trace)
             currentCoroutineContext().ensureActive()
+            val childCount =
+                synchronized(prefetchState) {
+                    prefetchExpectedCounts[key.collectionId].takeIf {
+                        key.rules == null && prefetchOwner == (key.userId to key.epoch)
+                    }
+                }
             val target = file(key)
             latestWrite.merge(target, sequence) { old, new -> maxOf(old, new) }
             scope.launch {
@@ -2086,7 +2128,7 @@ class StreamingQuickListService
                     try {
                         stillCurrent()
                         target.parentFile?.mkdirs()
-                        temp.writeText(json.encodeToString(SavedSnapshot(started, items, key.rules, count)))
+                        temp.writeText(json.encodeToString(SavedSnapshot(started, items, key.rules, count, childCount)))
                         stillCurrent()
                         if (inEpoch(key) && latestWrite[target] == sequence && !temp.renameTo(target)) {
                             Timber.w("Snapshot replacement failed")
@@ -2130,8 +2172,15 @@ class StreamingQuickListService
         private suspend fun savedAge(key: Key): Long? =
             file(key).takeIf { it.exists() && (key.rules == null || readSaved(key) != null) }?.lastModified()?.let(::age)
 
-        /** Fast O(1) tail read of [SavedSnapshot.count] for adult snapshots without decoding the JSON item list. */
-        private fun savedCount(key: Key): Int? {
+        /**
+         * Whether an adult's saved list has [expected] titles, or was already fetched for a ChildCount of [expected]:
+         * fetching it again would give the same list. Null without a saved count. A fast O(1) read of the file's tail,
+         * without decoding the JSON item list.
+         */
+        private fun savedFor(
+            key: Key,
+            expected: Int,
+        ): Boolean? {
             if (key.rules != null) return null
             val target = file(key)
             if (!target.exists()) return null
@@ -2144,11 +2193,14 @@ class StreamingQuickListService
                     val buf = ByteArray(readLen)
                     raf.readFully(buf)
                     val tail = String(buf, Charsets.UTF_8)
-                    SAVED_COUNT_REGEX
-                        .find(tail)
-                        ?.groupValues
-                        ?.getOrNull(1)
-                        ?.toIntOrNull()
+
+                    fun number(regex: Regex) =
+                        regex
+                            .find(tail)
+                            ?.groupValues
+                            ?.getOrNull(1)
+                            ?.toIntOrNull()
+                    number(SAVED_COUNT_REGEX)?.let { it == expected || number(SAVED_CHILD_COUNT_REGEX) == expected }
                 }
             }.getOrNull()
         }
@@ -2166,8 +2218,7 @@ class StreamingQuickListService
 
         companion object {
             private val SAVED_COUNT_REGEX = Regex(""""count"\s*:\s*(\d+)""")
-            private const val MEMORY_SNAPSHOTS = 8
-            private const val LOW_RAM_MEMORY_SNAPSHOTS = 3
+            private val SAVED_CHILD_COUNT_REGEX = Regex(""""childCount"\s*:\s*(\d+)""")
             private const val MAX_TILE_BYTES = 4L * 1024 * 1024
             private const val FILTER_HANDOFF_MS = 350L
             private const val REQUEST_DRAIN_MS = 30_000L
@@ -2175,7 +2226,9 @@ class StreamingQuickListService
             private val FOCUSED_TTL = 30.seconds
             internal val PREVALIDATE_TTL = 12.seconds
             internal const val PREVALIDATE_TTL_NANOS = 12_000_000_000L
-            internal const val PREVALIDATE_COOLDOWN_NANOS = 12_000_000_000L
+
+            /** Longer than an answer lasts, so moving to and fro over the tiles doesn't ask about each one every time */
+            internal const val PREVALIDATE_COOLDOWN_NANOS = 30_000_000_000L
             private val REFRESH_AFTER = 30.minutes
             private val MAX_AGE = 24.hours
 
@@ -2204,10 +2257,10 @@ class StreamingQuickListService
 
             /** Home's background prefetch only refreshes lists older than this, to spare the server. */
             private val PREFETCH_REFRESH_AFTER = 6.hours
-            private val PREFETCH_DELAY = 1_500.milliseconds
+            private val PREFETCH_DELAY = 5.seconds
 
             /** Between two lists the background prefetch fetches, so the server isn't kept busy without a break. */
-            private val PREFETCH_PAUSE = 350.milliseconds
+            private val PREFETCH_PAUSE = 2.seconds
 
             /** After a complete prefetch pass, Home loads don't start another for this long. */
             private val PREFETCH_PASS_EVERY = 30.minutes

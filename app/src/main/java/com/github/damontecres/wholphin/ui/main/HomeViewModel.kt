@@ -704,7 +704,7 @@ class HomeViewModel
                 saveHome(generation, completeSettings, userDto, completeLayout, libraries)
                 prefetchStreamingCollections(userDto.id)
                 recheckWatchingOrder(generation, completeSettings, prefs, userDto, libraries)
-                prewarmAfterHome(completeSettings, userDto, libraries, prefs)
+                prewarmAfterHome(generation, completeSettings, userDto, libraries, prefs)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
@@ -1321,6 +1321,7 @@ class HomeViewModel
          * LibraryDisplayInfoCache, and RememberedTabService so the first drawer visit is instant.
          */
         private suspend fun prewarmAfterHome(
+            generation: Long,
             settings: HomePageResolvedSettings,
             userDto: UserDto,
             libraries: List<Library>,
@@ -1358,6 +1359,7 @@ class HomeViewModel
                         try {
                             val counts = homeSettingsService.refreshStreamingServicesChildCounts(userDto.id)
                             if (counts.isNotEmpty()) {
+                                showLiveStreamingServices(generation, settings, userDto, libraries, prefs)
                                 prefetchStreamingCollections(userDto.id, counts)
                             }
                         } catch (ex: CancellationException) {
@@ -1384,6 +1386,50 @@ class HomeViewModel
                         adultSession = savedHome::adultSession,
                     )
                 }
+        }
+
+        /** The member is moving a card in Streaming Services: its order is theirs until they are done. */
+        @Volatile
+        internal var reorderingServices = false
+
+        /**
+         * Home shows the services remembered from last time at once. Now that the server has answered with all of them,
+         * show the new, rebuilt and emptied ones too: the row alone, in the member's own order, with nothing asked again.
+         */
+        private suspend fun showLiveStreamingServices(
+            generation: Long,
+            settings: HomePageResolvedSettings,
+            userDto: UserDto,
+            libraries: List<Library>,
+            prefs: HomePagePreferences,
+        ) {
+            val index = settings.rows.indexOfFirst { StreamingCollections.isStreamingRow(it.config) }
+            val shown = state.value.homeRows.getOrNull(index) as? HomeRowLoadingState.Success ?: return
+            try {
+                val live =
+                    homeSettingsService.fetchDataForRow(
+                        row = settings.rows[index].config,
+                        scope = viewModelScope,
+                        prefs = prefs,
+                        userDto = userDto,
+                        libraries = libraries,
+                        limit = prefs.maxItemsPerRow,
+                        isRefresh = true,
+                        deferLabels = true,
+                    ) as? HomeRowLoadingState.Success ?: return
+                if (live.items.isEmpty() || live.items == shown.items) return
+                update(generation, settings) { state ->
+                    if (reorderingServices || state.homeRows.getOrNull(index) !== shown) {
+                        state
+                    } else {
+                        state.copy(homeRows = state.homeRows.toMutableList().apply { set(index, live) })
+                    }
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Couldn't update the streaming services shown")
+            }
         }
 
         /** Save each streaming collection's titles in the background so opening one is instant. */

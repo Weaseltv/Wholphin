@@ -58,6 +58,14 @@ class RequestPagerKidTest {
         }
 
     @Test
+    fun `a kid's filtered pages are left alone by a quiet check`() =
+        runTest {
+            val pager = FakePager(this, total = 25, hidden = setOf(1)).also { it.init(0) }
+            assertEquals(false, pager.refreshLoaded())
+            assertEquals(listOf(0), pager.fetched)
+        }
+
+    @Test
     fun `an empty page in the middle is skipped`() =
         runTest {
             val pager = FakePager(this, total = 30, hidden = (10 until 20).toSet()).also { it.init(0) }

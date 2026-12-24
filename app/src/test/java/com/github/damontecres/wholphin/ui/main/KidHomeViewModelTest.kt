@@ -625,6 +625,74 @@ class KidHomeViewModelTest {
             coVerify(exactly = 1) { quickLists.prepareFocused(any(), any(), any()) }
         }
 
+    /** Lets the background recount of the streaming services answer */
+    private val recounted = CompletableDeferred<Unit>()
+
+    /** An adult Home showing [services]' first answer until [recounted] */
+    private fun homeWithServices(services: () -> List<BaseItemDto>): HomeViewModel {
+        coEvery {
+            homeSettings.fetchDataForRow(
+                match { StreamingCollections.isStreamingRow(it) },
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                deferLabels = any(),
+            )
+        } answers {
+            HomeRowLoadingState.Success(StringStringProvider("Streaming"), services().map { BaseItem(it) }, rowType = firstArg())
+        }
+        coEvery { homeSettings.refreshStreamingServicesChildCounts(any()) } coAnswers {
+            recounted.await()
+            services().associate { it.id to 1 }
+        }
+        listener()
+        signIn(user("Avery", PolicyState.ADULT))
+        return viewModel(mockk<SavedHome>(relaxed = true) { coEvery { adultSession() } returns true })
+    }
+
+    private fun HomeViewModel.services() =
+        (
+            state.value.homeRows
+                .single { it is HomeRowLoadingState.Success && it.rowType?.let(StreamingCollections::isStreamingRow) == true }
+                as HomeRowLoadingState.Success
+        ).items.map { it?.name }
+
+    @Test
+    fun `Home adds and drops services once the server has answered with all of them`() =
+        runTest(dispatcher) {
+            assumeTrue(BuildConfig.FLAVOR == "weaselfin")
+            var services = listOf(collection("Netflix"), collection("Emptied"))
+            val vm = homeWithServices { services }
+            vm.init()
+            advanceUntilIdle()
+            assertEquals(listOf("Netflix", "Emptied"), vm.services())
+            services = listOf(collection("New"), collection("Netflix"))
+            recounted.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf("New", "Netflix"), vm.services())
+            vm.close()
+        }
+
+    @Test
+    fun `The services stay put while the member is moving one`() =
+        runTest(dispatcher) {
+            assumeTrue(BuildConfig.FLAVOR == "weaselfin")
+            var services = listOf(collection("Netflix"), collection("Hulu"))
+            val vm = homeWithServices { services }
+            vm.init()
+            advanceUntilIdle()
+            vm.reorderingServices = true
+            services = listOf(collection("New"), collection("Netflix"), collection("Hulu"))
+            recounted.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf("Netflix", "Hulu"), vm.services())
+            vm.close()
+        }
+
     @Test
     fun `a streaming click starts just its own check and Back or a profile change releases the handle`() =
         runTest(dispatcher) {
