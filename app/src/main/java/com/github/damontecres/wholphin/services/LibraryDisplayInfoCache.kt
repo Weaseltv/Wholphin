@@ -115,6 +115,11 @@ class LibraryDisplayInfoCache
             persistKey(key)
         }
 
+        /** The app is leaving the screen and may be closed before a debounced write is due. */
+        fun flushInBackground() {
+            if (pendingWrites.isNotEmpty()) scope.launch { flush() }
+        }
+
         /** Persists all pending debounced writes immediately on IO. */
         suspend fun flush() {
             val jobKeys = debounceJobs.keys.toList()

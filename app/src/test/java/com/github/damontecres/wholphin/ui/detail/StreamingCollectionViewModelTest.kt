@@ -961,7 +961,7 @@ class StreamingCollectionViewModelTest {
             assertFalse(vm.state.value.verified)
             advanceUntilIdle()
             assertTrue(vm.state.value.verified)
-            verify(exactly = 0) { themeSongPlayer.playThemeFor(any()) }
+            verify(exactly = 0) { themeSongPlayer.playThemeFor(any(), any()) }
         }
 
     @Test

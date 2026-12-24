@@ -2693,7 +2693,7 @@ class CollectionFolderViewModel
         }
 
         fun release() {
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         fun onResumePage() {
@@ -2701,7 +2701,7 @@ class CollectionFolderViewModel
                 state.value.item.successValue?.let {
                     Timber.v("onResumePage: %s", state.value.items::class)
                     if (it.type == BaseItemKind.BOX_SET && state.value.items !is DataLoadingState.Error) {
-                        themeSongPlayer.playThemeFor(it.id)
+                        themeSongPlayer.playThemeFor(it.id, owner = this@CollectionFolderViewModel)
                     }
                 }
             }

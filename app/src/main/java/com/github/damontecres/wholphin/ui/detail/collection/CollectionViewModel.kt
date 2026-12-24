@@ -609,7 +609,7 @@ class CollectionViewModel
                 viewModelScope.launchIO {
                     delay(THEME_SONG_DEFER_MS)
                     if (sessionEpoch == serverRepository.sessionEpoch.value && !state.value.isStreaming) {
-                        themeSongPlayer.playThemeFor(itemId)
+                        themeSongPlayer.playThemeFor(itemId, owner = this@CollectionViewModel)
                     }
                 }
         }
@@ -849,7 +849,7 @@ class CollectionViewModel
         fun release() {
             themeJob?.cancel()
             themeJob = null
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         internal fun onKeptOnPop() {
@@ -858,7 +858,7 @@ class CollectionViewModel
             prebuildJob?.cancel()
             themeJob?.cancel()
             themeJob = null
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         internal fun canReuseOnPop(): Boolean {

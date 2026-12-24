@@ -45,6 +45,7 @@ import com.github.damontecres.wholphin.services.IntentResult
 import com.github.damontecres.wholphin.services.IntentService
 import com.github.damontecres.wholphin.services.KeepScreenOnService
 import com.github.damontecres.wholphin.services.LatestNextUpSchedulerService
+import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavTiming
 import com.github.damontecres.wholphin.services.NavigationManager
@@ -152,6 +153,9 @@ class MainActivity :
 
     @Inject
     lateinit var tvProviderSchedulerService: dagger.Lazy<TvProviderSchedulerService>
+
+    @Inject
+    lateinit var libraryDisplayInfoCache: dagger.Lazy<LibraryDisplayInfoCache>
 
     @Inject
     lateinit var suggestionsSchedulerService: dagger.Lazy<SuggestionsSchedulerService>
@@ -516,6 +520,7 @@ class MainActivity :
         super.onStop()
         Timber.d("onStop")
         profileChooserLock.onActivityStopped(externalPlayer = playExternalViewModel.launched.value)
+        libraryDisplayInfoCache.get().flushInBackground()
         if (deferredServicesWired) {
             tvProviderSchedulerService.get().launchOneTimeRefresh()
         }
