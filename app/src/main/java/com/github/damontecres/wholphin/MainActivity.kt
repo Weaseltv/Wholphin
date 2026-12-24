@@ -1089,20 +1089,6 @@ class MainActivityViewModel
             }
         }
 
-        /**
-         * The profile's rating limit changed while it stayed signed in. The open pages were cleared with the limit they
-         * were read under and don't load again by themselves, so the app content is built anew, as when the app restarts.
-         */
-        private fun showUnderNewLimit() {
-            val shown = (setupNavigationManager.backStack.lastOrNull() as? SetupDestination.AppContent)?.current ?: return
-            val current = serverRepository.current.value ?: return
-            if (shown.user.rowId != current.user.rowId || shown == current) return
-            Timber.i("Building the pages again under the profile's new limit")
-            // Building the player's page again would start the title over
-            if (navigationManager.backStack.lastOrNull().isPlayback) navigationManager.goBack()
-            setupNavigationManager.navigateTo(SetupDestination.AppContent(current))
-        }
-
         fun appResume() {
             // A cold restore validates its own profile. Only refresh a session that was already active on resume.
             val epoch = serverRepository.sessionEpoch.value
@@ -1113,7 +1099,6 @@ class MainActivityViewModel
                     try {
                         Timber.v("Updating userDto")
                         serverRepository.updateUserDto()
-                        if (serverRepository.sessionEpoch.value != epoch) showUnderNewLimit()
                     } catch (ex: CancellationException) {
                         throw ex
                     } catch (ex: Exception) {
