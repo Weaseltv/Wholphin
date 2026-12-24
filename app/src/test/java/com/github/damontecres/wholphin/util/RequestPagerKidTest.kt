@@ -13,7 +13,7 @@ class RequestPagerKidTest {
      */
     private class FakePager(
         scope: TestScope,
-        val total: Int,
+        var total: Int,
         val hidden: Set<Int>,
         val filtered: Boolean = true,
         pageSize: Int = 10,
@@ -108,5 +108,30 @@ class RequestPagerKidTest {
             assertEquals("600", pager.getBlocking(0))
             assertEquals(50, pager.indexOfBlocking { it == "650" })
             assertEquals((600 until 700).map { it.toString() }, pager.all())
+        }
+
+    @Test
+    fun `loadedIndexOf counts filtered pages and fetches nothing`() =
+        runTest {
+            val pager = FakePager(this, total = 30, hidden = setOf(0, 5, 15)).also { it.init(0) }
+            assertEquals(-1, pager.loadedIndexOf { it == "17" })
+            assertEquals("17", pager.getBlocking(14))
+            assertEquals(14, pager.loadedIndexOf { it == "17" })
+            assertEquals(listOf(0, 1), pager.fetched)
+        }
+
+    @Test
+    fun `refresh of all pages reads every loaded page again and follows a shorter list`() =
+        runTest {
+            val pager = FakePager(this, total = 30, hidden = emptySet(), filtered = false).also { it.init(0) }
+            pager.getBlocking(15)
+            pager.fetched.clear()
+            pager.refresh()
+            assertEquals(1, pager.fetched.size)
+            pager.fetched.clear()
+            pager.total = 28
+            pager.refresh(allPages = true)
+            assertEquals(listOf(0, 1), pager.fetched.sorted())
+            assertEquals((0 until 28).map { it.toString() }, pager.all())
         }
 }

@@ -1010,13 +1010,8 @@ class SeriesViewModel
             if (pager.size > pager.pageSize) {
                 val loaded =
                     pager.loadedIndexOf {
-                        if (episodeId !=
-                            null
-                        ) {
-                            it.id == episodeId
-                        } else {
-                            it.indexNumber == episodeNumber && checkParent(seasonId, seasonNum, it)
-                        }
+                        it.id == episodeId ||
+                            (episodeId == null && it.indexNumber == episodeNumber && checkParent(seasonId, seasonNum, it))
                     }
                 if (loaded >= 0) return loaded
                 val episodes =
