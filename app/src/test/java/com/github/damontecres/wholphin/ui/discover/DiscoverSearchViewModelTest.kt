@@ -1,7 +1,10 @@
 package com.github.damontecres.wholphin.ui.discover
 
 import androidx.lifecycle.ViewModelStore
+import com.github.damontecres.wholphin.api.seerr.SeerrApiClient
+import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.DiscoverItem
+import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.services.SeerrSearchResult
 import com.github.damontecres.wholphin.services.SeerrService
 import com.github.damontecres.wholphin.ui.search.SearchResult
@@ -29,6 +32,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DiscoverSearchViewModelTest {
@@ -36,6 +40,9 @@ class DiscoverSearchViewModelTest {
     private val originalIO = WholphinDispatchers.IO
     private val store = ViewModelStore()
     private val service = mockk<SeerrService>()
+    private val servers = mockk<ServerRepository>()
+    private var member =
+        JellyfinUser(rowId = 1, id = UUID.randomUUID(), name = "adult", serverId = UUID.randomUUID(), accessToken = "a")
     private lateinit var model: DiscoverSearchViewModel
 
     @Before
@@ -44,7 +51,9 @@ class DiscoverSearchViewModelTest {
         WholphinDispatchers.IO = dispatcher
         every { service.api } returns mockk()
         coEvery { service.search(any(), any(), any()) } returns emptyList()
-        model = DiscoverSearchViewModel(mockk(), service, mockk(), mockk())
+        every { servers.currentUser } answers { member }
+        coEvery { service.awaitClient(any()) } coAnswers { service.api }
+        model = DiscoverSearchViewModel(mockk(), service, mockk(), mockk(), servers)
         store.put("search", model)
     }
 
@@ -176,11 +185,56 @@ class DiscoverSearchViewModelTest {
         }
 
     @Test
-    fun `an old edit is dropped if the Requests client changes during the delay or the response`() =
+    fun `a new sign-in of the same profile repeats the search once on the new session`() =
+        runTest(dispatcher) {
+            // During the typing pause
+            model.search("dragon")
+            runCurrent()
+            val second = mockk<SeerrApiClient>()
+            every { service.api } returns second
+            advanceUntilIdle()
+            coVerify(exactly = 1) { service.search(any(), any(), any()) }
+            coVerify(exactly = 1) { service.search(second, "dragon", 1) }
+            assertTrue(model.seerrResults.value is SearchResult.SuccessSeerr)
+
+            // While the old session's answer is on its way: that answer is not shown
+            val third = mockk<SeerrApiClient>()
+            coEvery { service.search(second, "shrek", 1) } coAnswers {
+                delay(1_000L)
+                error("Signed out")
+            }
+            model.search("shrek", immediate = true)
+            runCurrent()
+            every { service.api } returns third
+            advanceUntilIdle()
+            coVerify(exactly = 1) { service.search(third, "shrek", 1) }
+            assertTrue(model.seerrResults.value is SearchResult.SuccessSeerr)
+            // The result belongs to the new session, so submitting it again changes nothing
+            model.search("shrek", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { service.search(third, "shrek", 1) }
+
+            // The session keeps changing: only one repeat
+            val sessions = List(3) { mockk<SeerrApiClient>() }
+            var signIns = 0
+            every { service.api } answers { sessions[signIns] }
+            coEvery { service.search(any(), "jaws", 1) } answers {
+                signIns++
+                emptyList()
+            }
+            model.search("jaws", immediate = true)
+            advanceUntilIdle()
+            coVerify(exactly = 2) { service.search(any(), "jaws", 1) }
+            assertTrue(model.seerrResults.value is SearchResult.Error)
+        }
+
+    @Test
+    fun `an old edit is dropped if the Requests client changes to another profile during the delay or the response`() =
         runTest(dispatcher) {
             model.search("dragon")
             runCurrent()
             every { service.api } returns mockk()
+            member = member.copy(rowId = 2, id = UUID.randomUUID())
             advanceUntilIdle()
             coVerify(exactly = 0) { service.search(any(), any(), any()) }
             assertTrue(model.seerrResults.value is SearchResult.Error)
@@ -192,6 +246,7 @@ class DiscoverSearchViewModelTest {
             model.search("dragon", immediate = true)
             runCurrent()
             every { service.api } returns mockk()
+            member = member.copy(rowId = 3, id = UUID.randomUUID())
             advanceUntilIdle()
             assertTrue(model.seerrResults.value is SearchResult.Error)
             assertEquals("dragon", model.currentQuery)

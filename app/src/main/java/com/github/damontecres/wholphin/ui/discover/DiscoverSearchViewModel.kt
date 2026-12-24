@@ -3,6 +3,7 @@ package com.github.damontecres.wholphin.ui.discover
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.api.seerr.SeerrApiClient
+import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.SeerrService
 import com.github.damontecres.wholphin.services.UserPreferencesService
@@ -34,6 +35,7 @@ class DiscoverSearchViewModel
         private val seerrService: SeerrService,
         val voiceInputManager: VoiceInputManager,
         val userPreferencesService: UserPreferencesService,
+        private val serverRepository: ServerRepository,
     ) : ViewModel() {
         val seerrResults = MutableStateFlow<SearchResult>(SearchResult.NoQuery)
 
@@ -77,18 +79,10 @@ class DiscoverSearchViewModel
             }
             seerrResults.value = SearchResult.Searching
             val client = seerrService.api
+            val member = serverRepository.currentUser?.rowId
             startedWith = WeakReference(client)
             searchJob =
                 viewModelScope.launch {
-                    fun stillCurrent(): Boolean {
-                        ensureActive()
-                        if (seerrService.api === client) return true
-                        startedWith = null
-                        // Keep the field and Retry in sync. Never replay this edit on a different client.
-                        seerrResults.value = SearchResult.Error(IllegalStateException("Requests session changed"))
-                        return false
-                    }
-
                     if (!immediate) {
                         val delayMs =
                             when {
@@ -98,29 +92,54 @@ class DiscoverSearchViewModel
                             }
                         delay(delayMs)
                     }
-                    if (!stillCurrent()) return@launch
-                    sent = true
-                    Timber.v("Starting seerr search")
-                    try {
-                        val results =
-                            withContext(WholphinDispatchers.IO) {
-                                seerrService
-                                    .search(client, title, 1)
-                                    .filter { it.mediaType == "movie" || it.mediaType == "tv" }
-                                    .distinctBy { it.mediaType to it.id }
-                                    .map { seerrService.createDiscoverItem(it) }
+                    var session = client
+                    var repeated = false
+                    while (true) {
+                        if (seerrService.api !== session) {
+                            // The same profile signed in again: search once more on its new session, never on another's
+                            val next = if (repeated || member == null) null else seerrService.awaitClient(member)
+                            ensureActive()
+                            if (next == null || serverRepository.currentUser?.rowId != member) {
+                                // Keep the field and Retry in sync
+                                startedWith = null
+                                seerrResults.value = SearchResult.Error(RequestsSessionChanged())
+                                return@launch
                             }
-                        if (!stillCurrent()) return@launch
-                        Timber.v("Seerr search complete: %s results", results.size)
-                        completedAt = nowMillis()
-                        seerrResults.value = SearchResult.SuccessSeerr(results)
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        if (!stillCurrent()) return@launch
-                        Timber.e(ex, "Error during seerr search")
-                        seerrResults.value = SearchResult.Error(ex)
+                            repeated = true
+                            session = next
+                            if (startedWith != null) startedWith = WeakReference(next)
+                        }
+                        sent = true
+                        Timber.v("Starting seerr search")
+                        val result =
+                            try {
+                                SearchResult.SuccessSeerr(
+                                    withContext(WholphinDispatchers.IO) {
+                                        seerrService
+                                            .search(session, title, 1)
+                                            .filter { it.mediaType == "movie" || it.mediaType == "tv" }
+                                            .distinctBy { it.mediaType to it.id }
+                                            .map { seerrService.createDiscoverItem(it) }
+                                    },
+                                )
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                Timber.e(ex, "Error during seerr search")
+                                SearchResult.Error(ex)
+                            }
+                        ensureActive()
+                        if (seerrService.api !== session) continue
+                        if (result is SearchResult.SuccessSeerr) {
+                            Timber.v("Seerr search complete: %s results", result.items.size)
+                            completedAt = nowMillis()
+                        }
+                        seerrResults.value = result
+                        return@launch
                     }
                 }
         }
     }
+
+/** The Requests session went away during a search and the profile did not get a new one */
+internal class RequestsSessionChanged : Exception()
