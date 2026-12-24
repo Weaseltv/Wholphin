@@ -10,6 +10,7 @@ import com.github.damontecres.wholphin.data.ExtrasItem
 import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.PlaybackLanguageChoiceDao
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.TrackChoiceFreshness
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
@@ -19,7 +20,6 @@ import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.data.model.coversEpisodeNumber
 import com.github.damontecres.wholphin.data.model.mergeRepeated
 import com.github.damontecres.wholphin.preferences.AppPreferences
-import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.ActivePlaybackRegistry
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.ExtrasService
@@ -171,8 +171,9 @@ class SeriesViewModel
         private var verifyJob: Job? = null
         private var pendingAction: Job? = null
         private var cachedPlc: PlaybackLanguageChoice? = null
-        private var plcLoaded = false
-        private var cachedPrefs: UserPreferences? = null
+
+        /** The [TrackChoiceFreshness] mark [cachedPlc] was read at: the player saves choices too, behind this page */
+        private var cachedPlcMark = -1L
         private var openedOnce = false
         private var freshnessWhenLeft: Long = -1L
 
@@ -316,18 +317,11 @@ class SeriesViewModel
                     // together with the show instead of after it. A kid page keeps the old order: the kid content rules
                     // look the show up themselves when its seasons are asked for first, which would add a request
                     val early = if (kidPage) null else startSeasonsAndEpisodes()
+                    val plcMark = TrackChoiceFreshness.mark()
                     val plcDeferred =
                         if (seriesPageType == SeriesPageType.OVERVIEW && owner != null) {
                             async(WholphinDispatchers.IO) {
-                                runCatching { playbackLanguageChoiceDao.get(owner.rowId, seriesId) }.getOrNull()
-                            }
-                        } else {
-                            null
-                        }
-                    val prefsDeferred =
-                        if (seriesPageType == SeriesPageType.OVERVIEW) {
-                            async(WholphinDispatchers.IO) {
-                                runCatching { userPreferencesService.getCurrent() }.getOrNull()
+                                runCatching { playbackLanguageChoiceDao.get(owner.rowId, seriesId) }
                             }
                         } else {
                             null
@@ -368,7 +362,6 @@ class SeriesViewModel
                             early?.first?.cancel()
                             early?.second?.cancel()
                             plcDeferred?.cancel()
-                            prefsDeferred?.cancel()
                             earlySeasonExtras?.cancel()
                             key?.let(seriesMemory::forget)
                             if (currentSession) {
@@ -436,12 +429,9 @@ class SeriesViewModel
                         }
                     }
 
-                    if (plcDeferred != null) {
-                        cachedPlc = plcDeferred.await()
-                        plcLoaded = true
-                    }
-                    if (prefsDeferred != null) {
-                        cachedPrefs = prefsDeferred.await()
+                    plcDeferred?.await()?.onSuccess {
+                        cachedPlc = it
+                        cachedPlcMark = plcMark
                     }
 
                     val seasons: List<BaseItem?>
@@ -1146,6 +1136,16 @@ class SeriesViewModel
 
         private var chosenStreamsJob: Job? = null
 
+        /** The series' saved languages, read again once any track choice was saved or cleared (in the player, say) */
+        private suspend fun languageChoice(item: BaseItem): PlaybackLanguageChoice? {
+            val mark = TrackChoiceFreshness.mark()
+            if (cachedPlcMark == mark) return cachedPlc
+            return streamChoiceService.getPlaybackLanguageChoice(item.data).also {
+                cachedPlc = it
+                cachedPlcMark = mark
+            }
+        }
+
         fun lookUpChosenTracks(
             itemId: UUID,
             item: BaseItem,
@@ -1153,17 +1153,9 @@ class SeriesViewModel
             chosenStreamsJob?.cancel()
             chosenStreamsJob =
                 viewModelScope.launchIO {
-                    val prefs = cachedPrefs ?: userPreferencesService.getCurrent().also { cachedPrefs = it }
+                    val prefs = userPreferencesService.getCurrent()
                     val pb = itemPlaybackRepository.loadItemPlayback(itemId)
-                    val plc =
-                        if (plcLoaded) {
-                            cachedPlc
-                        } else {
-                            streamChoiceService.getPlaybackLanguageChoice(item.data).also {
-                                cachedPlc = it
-                                plcLoaded = true
-                            }
-                        }
+                    val plc = languageChoice(item)
                     val result = itemPlaybackRepository.getChosenItemFromPlayback(item, pb, plc, prefs)
                     _state.update { it.copy(chosenStreams = result) }
                 }
@@ -1174,8 +1166,8 @@ class SeriesViewModel
             sourceId: UUID,
         ) {
             viewModelScope.launchIO {
-                val prefs = cachedPrefs ?: userPreferencesService.getCurrent().also { cachedPrefs = it }
-                val plc = if (plcLoaded) cachedPlc else streamChoiceService.getPlaybackLanguageChoice(item.data)
+                val prefs = userPreferencesService.getCurrent()
+                val plc = languageChoice(item)
                 val result = itemPlaybackRepository.savePlayVersion(item.id, sourceId)
                 val chosen =
                     result?.let {
@@ -1192,7 +1184,7 @@ class SeriesViewModel
             type: MediaStreamType,
         ) {
             viewModelScope.launchIO {
-                val prefs = cachedPrefs ?: userPreferencesService.getCurrent().also { cachedPrefs = it }
+                val prefs = userPreferencesService.getCurrent()
                 val result =
                     itemPlaybackRepository.saveTrackSelection(
                         item = item,
@@ -1200,12 +1192,7 @@ class SeriesViewModel
                         trackIndex = trackIndex,
                         type = type,
                     )
-                plcLoaded = false
-                val plc =
-                    streamChoiceService.getPlaybackLanguageChoice(item.data).also {
-                        cachedPlc = it
-                        plcLoaded = true
-                    }
+                val plc = languageChoice(item)
                 val chosen =
                     result?.let {
                         itemPlaybackRepository.getChosenItemFromPlayback(item, result, plc, prefs)
@@ -1272,8 +1259,6 @@ class SeriesViewModel
         ) {
             viewModelScope.launchIO {
                 itemPlaybackRepository.deleteChosenStreams(chosenStreams)
-                plcLoaded = false
-                cachedPlc = null
                 lookUpChosenTracks(item.id, item)
             }
         }

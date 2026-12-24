@@ -188,6 +188,8 @@ class SeriesOverviewFragment : DetailPageFragment() {
         if (cameBackFromPage) {
             cameBackFromPage = false
             page?.forgetClickedEpisode()
+            // The player may have saved another audio or subtitle language
+            focusedEpisode()?.let { viewModel.lookUpChosenTracks(it.id, it) }
             viewModel.onBackFromPage(position.seasonTabIndex)
         }
         if (viewModel.state.value.verified && viewModel.state.value.series is DataLoadingState.Success) {
