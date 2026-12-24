@@ -134,12 +134,12 @@ class WatchlistFragment : DestinationFragment() {
 
     override fun onStart() {
         super.onStart()
-        if (!isHidden && !viewModel.isFreshForCurrentSession()) viewModel.refresh()
+        if (!isHidden) viewModel.onShown()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden && !viewModel.isFreshForCurrentSession()) viewModel.refresh()
+        if (!hidden) viewModel.onShown()
     }
 
     override fun onPageStyleChanged(style: PageStyle) {

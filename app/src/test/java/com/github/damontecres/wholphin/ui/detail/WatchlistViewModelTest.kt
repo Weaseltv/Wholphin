@@ -6,13 +6,16 @@ import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.LibraryDisplayInfo
+import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
 import com.github.damontecres.wholphin.services.LibraryDisplayInfoCache
 import com.github.damontecres.wholphin.ui.components.WatchlistTypeFilters
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.successQueryResult
+import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
+import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
@@ -26,17 +29,24 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.SortOrder
+import org.jellyfin.sdk.model.api.UserDto
+import org.jellyfin.sdk.model.api.UserPolicy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -203,4 +213,116 @@ class WatchlistViewModelTest {
             coVerify(exactly = 1) { favoriteWatchManager.setFavorite(itemId, false) }
             coVerify(exactly = 0) { favoriteWatchManager.setWatched(any(), any()) }
         }
+
+    private fun signInAdult() {
+        val adult = user.copy(policyState = PolicyState.ADULT)
+        val adultPolicy =
+            mockk<UserPolicy> {
+                every { isDisabled } returns false
+                every { maxParentalRating } returns null
+                every { enableAllFolders } returns true
+            }
+        val dto =
+            mockk<UserDto> {
+                every { id } returns user.id
+                every { policy } returns adultPolicy
+            }
+        every { repository.currentUser } returns adult
+        every { repository.currentUserDto } returns dto
+    }
+
+    private fun title(name: String) = BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.MOVIE, name = name)
+
+    private fun WatchlistViewModel.names() = (state.value.items as DataLoadingState.Success).data.map { it?.name }
+
+    @Test
+    fun `Leaving while a button's titles load loads them on the way back`() =
+        runTest(dispatcher) {
+            signInAdult()
+            val movie = title("Movie")
+            val show = title("Show")
+            coEvery { GetItemsRequestHandler.execute(api, any()) } coAnswers {
+                delay(1_000)
+                val movies = secondArg<GetItemsRequest>().includeItemTypes == listOf(BaseItemKind.MOVIE)
+                successQueryResult(if (movies) listOf(movie) else listOf(movie, show))
+            }
+            val model = create()
+            model.onShown()
+            advanceUntilIdle()
+            assertTrue(model.isFreshForCurrentSession())
+
+            model.onFilterChange(GetItemsFilter(includeItemTypes = listOf(BaseItemKind.MOVIE)), true)
+            testScheduler.advanceTimeBy(500)
+            model.pauseOffStack()
+            advanceUntilIdle()
+            assertFalse(model.isFreshForCurrentSession())
+
+            model.onShown()
+            advanceUntilIdle()
+            assertEquals(listOf("Movie"), model.names())
+            assertEquals(LoadingState.Success, model.state.value.backgroundLoading)
+        }
+
+    @Test
+    fun `Coming back shows a title added on another device, in the same list and without a spinner`() =
+        runTest(dispatcher) {
+            signInAdult()
+            val titles = mutableListOf(title("First"))
+            var asked = 0
+            coEvery { GetItemsRequestHandler.execute(api, any()) } answers {
+                asked++
+                successQueryResult(titles.toList())
+            }
+            val model = create()
+            var now = 1_000_000L
+            model.nowMs = { now }
+            model.onShown()
+            advanceUntilIdle()
+            val shown = (model.state.value.items as DataLoadingState.Success).data
+            assertEquals(1, asked)
+
+            // Moments later there is nothing to ask
+            now += 5_000
+            model.onShown()
+            advanceUntilIdle()
+            assertEquals(1, asked)
+
+            titles.add(0, title("Added on the phone"))
+            now += 60_000
+            model.onShown()
+            assertEquals(LoadingState.Success, model.state.value.backgroundLoading)
+            assertEquals(listOf("First"), model.names())
+            advanceUntilIdle()
+            assertEquals(2, asked)
+            assertSame(shown, (model.state.value.items as DataLoadingState.Success).data)
+            assertEquals(listOf("Added on the phone", "First"), model.names())
+        }
+
+    @Test
+    fun `A check that fails keeps the titles shown`() =
+        runTest(dispatcher) {
+            signInAdult()
+            var offline = false
+            val first = title("First")
+            coEvery { GetItemsRequestHandler.execute(api, any()) } answers {
+                if (offline) error("offline")
+                successQueryResult(listOf(first))
+            }
+            val model = create()
+            var now = 1_000_000L
+            model.nowMs = { now }
+            model.onShown()
+            advanceUntilIdle()
+            offline = true
+            now += 60_000
+            model.onShown()
+            advanceUntilIdle()
+            assertEquals(listOf("First"), model.names())
+        }
+
+    @Test
+    fun `The grid asks for what its version badge needs`() {
+        val request = WatchlistViewModel.createRequest(GetItemsFilter(), SortAndDirection.DEFAULT)
+        assertTrue(ItemFields.MEDIA_SOURCE_COUNT in request.fields.orEmpty())
+    }
 }
