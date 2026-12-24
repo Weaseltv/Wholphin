@@ -536,7 +536,7 @@ class SearchViewModel
                                     if (refreshed.isEmpty() || result !is SearchResult.Success) {
                                         result
                                     } else {
-                                        SearchResult.Success(result.items.map { item -> item?.let { refreshed[it.id] ?: it } })
+                                        result.copy(items = result.items.map { item -> item?.let { refreshed[it.id] ?: it } })
                                     }
                                 publish(ticket, type, latest)
                             }
@@ -547,6 +547,19 @@ class SearchViewModel
                 discoverJob = null
             }
             updateDiscover()
+        }
+
+        /** Search again for the library sections that failed or are missing the server's own matches */
+        fun retryFailed() {
+            val query = currentQuery ?: return
+            if (PerfFeatures.search) {
+                val shown = state.value
+                sections.keys.toList().forEach { type ->
+                    val result = if (type == null) shown.combinedResults else shown.results[type]
+                    if (result.failed) sections.remove(type)?.cancel()
+                }
+            }
+            search(query, combinedMode, force = true)
         }
 
         /** Requests is independent of all library lookups, including on a slow sign-in or a retry. */
@@ -972,7 +985,7 @@ class SearchViewModel
                             val index = result.items.indexOfFirst { it?.id == itemId }
                             if (index < 0) return result
                             refreshed[itemId] = item
-                            return SearchResult.Success(result.items.toMutableList().apply { set(index, item) })
+                            return result.copy(items = result.items.toMutableList().apply { set(index, item) })
                         }
                         _state.update { state ->
                             state.copy(
@@ -1158,12 +1171,18 @@ sealed interface SearchResult {
     data class Success(
         val items: List<BaseItem?>,
         val awaitingIndex: Boolean = false,
+        /** The server's own search failed, so these are only the title index's matches */
+        val incomplete: Boolean = false,
     ) : SearchResult
 
     data class SuccessSeerr(
         val items: List<DiscoverItem>,
     ) : SearchResult
 }
+
+/** Nothing, or not everything, could be loaded */
+internal val SearchResult?.failed: Boolean
+    get() = this is SearchResult.Error || (this is SearchResult.Success && incomplete)
 
 data class SearchState(
     val edit: Long = 0L,

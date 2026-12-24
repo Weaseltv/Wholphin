@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.leanback.search
 
 import android.app.Application
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.TextView
@@ -34,12 +35,14 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.spyk
 import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -180,6 +183,29 @@ class SearchInteractionTest {
         assertEquals("Unavailable", message.text.toString())
         assertTrue(changes > 0)
         assertClickable(movie, 0)
+    }
+
+    @Test
+    fun matchesWithoutTheServersOwnOfferRetryAndKeepTheirFocus() {
+        assumeTrue(PerfFeatures.search)
+        submit(combined = true)
+        val retry = root.findViewById<View>(R.id.lb_search_retry)
+        state.value = state.value.copy(edit = 1, combinedResults = SearchResult.Success(listOf(first)))
+        settle()
+        assertFalse(retry.isShown)
+        assertClickable(first, 0)
+        state.value = state.value.copy(combinedResults = SearchResult.Success(listOf(first), incomplete = true))
+        settle()
+        assertTrue(retry.isShown)
+        assertClickable(first, 0)
+
+        assertTrue(retry.requestFocus())
+        assertTrue(retry.performClick())
+        verify(exactly = 1) { model.retryFailed() }
+        state.value = state.value.copy(combinedResults = SearchResult.Searching)
+        settle()
+        assertFalse(retry.isShown)
+        assertTrue(field.editText.isFocused)
     }
 
     @Test

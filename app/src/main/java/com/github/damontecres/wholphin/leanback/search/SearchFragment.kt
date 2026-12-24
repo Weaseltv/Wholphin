@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.viewModels
 import com.github.damontecres.wholphin.R
@@ -21,6 +22,8 @@ import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
+import com.github.damontecres.wholphin.leanback.theme.TextRole
+import com.github.damontecres.wholphin.leanback.theme.applyTextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.widget.card.BannerCardView
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
@@ -58,6 +61,7 @@ import com.github.damontecres.wholphin.ui.search.PrimarySearchTypes
 import com.github.damontecres.wholphin.ui.search.SearchResult
 import com.github.damontecres.wholphin.ui.search.SearchState
 import com.github.damontecres.wholphin.ui.search.SearchViewModel
+import com.github.damontecres.wholphin.ui.search.failed
 import com.github.damontecres.wholphin.ui.search.isWholeEdit
 import com.github.damontecres.wholphin.ui.search.searchDelayMs
 import com.github.damontecres.wholphin.ui.search.searchSelection
@@ -124,6 +128,7 @@ class SearchFragment : DestinationFragment() {
     private lateinit var viewOptionsButton: AppButton
     private var typeToggles: SearchTypeToggleRow? = null
     private lateinit var tabs: AppTabRow
+    private lateinit var failedBar: LinearLayout
     private lateinit var content: FrameLayout
     private lateinit var rowsList: PageRowsView
     private lateinit var libraryResults: CombinedResultsView<BaseItem>
@@ -236,6 +241,41 @@ class SearchFragment : DestinationFragment() {
             }
         root.addView(
             tabs,
+            spacedParams(context).apply {
+                marginStart = context.dp(16)
+                marginEnd = context.dp(16)
+            },
+        )
+
+        failedBar =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                visibility = View.GONE
+                addView(
+                    AppButton(context).apply {
+                        id = R.id.lb_search_retry
+                        setLabel(R.string.retry)
+                        setOnClickListener {
+                            // The button goes away while searching
+                            field.box.editText.requestFocus()
+                            viewModel.retryFailed()
+                        }
+                    },
+                )
+                addView(
+                    TextView(context).apply {
+                        applyTextRole(TextRole.BODY_MEDIUM)
+                        setTextColor(AppTheme.palette.onSurface)
+                        setText(R.string.pinned_server_error)
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(12) },
+                )
+            }
+        root.addView(
+            failedBar,
             spacedParams(context).apply {
                 marginStart = context.dp(16)
                 marginEnd = context.dp(16)
@@ -638,6 +678,8 @@ class SearchFragment : DestinationFragment() {
         tabs.visibility = if (showTabs) View.VISIBLE else View.GONE
 
         val isLibraryTab = selectedTab == 0
+        val libraryFailed = if (combinedMode) state.combinedResults.failed else state.results.values.any { it.failed }
+        failedBar.visibility = if (isLibraryTab && showHeader && query.isNotBlank() && libraryFailed) View.VISIBLE else View.GONE
         val showLibraryGrid = isLibraryTab && combinedMode
         rowsList.visibility = if (showLibraryGrid) View.GONE else View.VISIBLE
         libraryResults.view.visibility = if (showLibraryGrid) View.VISIBLE else View.GONE

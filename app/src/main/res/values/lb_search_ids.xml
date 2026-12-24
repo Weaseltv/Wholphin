@@ -4,6 +4,7 @@
     <item name="lb_search_voice_button" type="id" />
     <item name="lb_search_field" type="id" />
     <item name="lb_search_view_options" type="id" />
+    <item name="lb_search_retry" type="id" />
     <item name="lb_search_results" type="id" />
     <item name="lb_search_request_submit" type="id" />
     <item name="lb_search_request_submit_bottom" type="id" />

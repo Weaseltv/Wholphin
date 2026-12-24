@@ -455,7 +455,7 @@ internal class SearchSection(
             }
         val merged = FuzzySearch.merge(permitted, server.orEmpty()) { it.id }
         when {
-            merged.isNotEmpty() -> publish(SearchResult.Success(merged))
+            merged.isNotEmpty() -> publish(SearchResult.Success(merged, incomplete = error != null))
             pending != 0 -> return
             server != null -> publish(SearchResult.Success(emptyList(), awaitingIndex))
             else -> error?.let(publish)

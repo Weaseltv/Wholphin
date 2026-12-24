@@ -279,6 +279,8 @@ class SearchSectionTest {
             }
             section().run()
             assertEquals(listOf(movie), visible())
+            // The page can say that the server's own matches are missing
+            assertTrue((results.last() as SearchResult.Success).incomplete)
         }
 
     @Test
