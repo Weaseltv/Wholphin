@@ -455,12 +455,12 @@ class EpisodeViewModel
         fun maybePlayThemeSong(seriesId: UUID) {
             viewModelScope.launchIO {
                 requireSession()
-                themeSongPlayer.playThemeFor(seriesId)
+                themeSongPlayer.playThemeFor(seriesId, owner = this@EpisodeViewModel)
             }
         }
 
         fun release() {
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         fun navigateTo(destination: Destination) {

@@ -17,6 +17,7 @@ import com.github.damontecres.wholphin.data.model.SeerrItemType
 import com.github.damontecres.wholphin.data.model.SeerrPermission
 import com.github.damontecres.wholphin.data.model.TitleKey
 import com.github.damontecres.wholphin.data.model.hasPermission
+import com.github.damontecres.wholphin.isPlayback
 import com.github.damontecres.wholphin.services.hilt.DefaultCoroutineScope
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -44,6 +45,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
@@ -184,6 +187,19 @@ private const val SNAPSHOT_VERSION = 1
 private const val METADATA_CACHE_VERSION = 1
 private const val DELTA_WARM_SYNC_MAX_AGE_MS = 15 * 60_000L
 private const val DELTA_TAKE = 10
+private const val LIST_PAGE = 50
+
+/** Opening the Requests page reads everything again unless that was done this recently */
+private const val FULL_SYNC_ON_OPEN_MS = 60_000L
+
+/** Before reading the list again because a request was added or cancelled while it was read */
+private const val SUPERSEDED_SYNC_PAUSE_MS = 1_000L
+
+/** The minute check over a full-screen player, where neither the list nor a ready card can show */
+private const val PLAYBACK_CHECK_INTERVAL_MS = 5 * 60_000L
+
+/** Partly available shows whose seasons one quick check reads, in turn */
+private const val TV_DETAILS_PER_CHECK = 4
 private const val METADATA_TTL_MS = 7L * 24 * 60 * 60 * 1000L
 private const val METADATA_BATCH_MS = 50L
 private const val METADATA_DISK_SAVE_DELAY_MS = 250L
@@ -199,6 +215,7 @@ class RequestStatusRepository
         private val connections: SeerrServerRepository,
         private val servers: ServerRepository,
         private val keyValue: KeyValueService,
+        private val navigation: NavigationManager,
         @param:DefaultCoroutineScope private val scope: CoroutineScope,
     ) {
         private data class Session(
@@ -219,8 +236,12 @@ class RequestStatusRepository
             get() = runCatching { context.cacheDir }.getOrNull()?.takeIf { !it.path.isNullOrEmpty() }
         private val mutex = Mutex()
 
-        // Incremented under mutex on a canonical request change. Metadata and read receipts are merged at commit.
+        // Incremented under mutex when the list itself changes: a finished sync, or a request added or cancelled here.
+        // Metadata, read receipts and rows read again meanwhile ([rowsReadDuringSync]) are merged at commit.
         private var revision = 0L
+
+        /** Rows [refreshRequest] read since the running [sync] started. Guarded by [mutex]. */
+        private val rowsReadDuringSync = mutableMapOf<Int, RequestStatusItem>()
         private val probeMutex = Mutex()
         private val liveHints = Channel<Unit>(Channel.CONFLATED)
         private val liveRows = java.util.concurrent.ConcurrentHashMap<Int, Session>()
@@ -233,6 +254,16 @@ class RequestStatusRepository
 
         @Volatile private var lastFullSyncAtMs = 0L
         internal var nowMillis: () -> Long = { System.nanoTime() / 1_000_000L }
+
+        /** The later page of the unfinished list the last quick check read ([readUnfinished]) */
+        @Volatile private var unfinishedPage = 0
+
+        /** Seerr's unfinished total minus the rows held here, after the last check. A change means a request left or joined. */
+        @Volatile private var unfinishedGap = 0
+
+        // When each show's seasons were last read by a quick check, as a running number
+        @Volatile private var tvDetailTurn = 0L
+        private val tvDetailTurns = java.util.concurrent.ConcurrentHashMap<Int, Long>()
         private val probeTimes = mutableMapOf<String, Long>()
         private val missing = mutableMapOf<Int, Int>()
         private val metadataCache =
@@ -654,6 +685,9 @@ class RequestStatusRepository
                                     clearPendingMetadata()
                                     availabilityCheckedThisSession.clear()
                                     lastFullSyncAtMs = 0L
+                                    unfinishedPage = 0
+                                    unfinishedGap = 0
+                                    tvDetailTurns.clear()
                                 }
                                 _state.value =
                                     if (oldState.scope == k) {
@@ -691,9 +725,27 @@ class RequestStatusRepository
                                 else -> 60_000L
                             }
                         }
-                    withTimeoutOrNull(waitMillis) { wake.receive() }
+                    val woken = withTimeoutOrNull(waitMillis) { wake.receive() } != null
+                    if (!woken) awaitPlaybackEnd(PLAYBACK_CHECK_INTERVAL_MS - waitMillis)
                 }
             }
+
+        /** Holds the next check back while a player fills the screen, for [limitMillis] at most. Any wake still ends the wait. */
+        private suspend fun awaitPlaybackEnd(limitMillis: Long) {
+            if (limitMillis <= 0 ||
+                !navigation.backStackFlow.value
+                    .lastOrNull()
+                    .isPlayback
+            ) {
+                return
+            }
+            withTimeoutOrNull(limitMillis) {
+                merge(
+                    wake.receiveAsFlow(),
+                    navigation.backStackFlow.filter { !it.lastOrNull().isPlayback }.map { },
+                ).first()
+            }
+        }
 
         fun refresh() {
             wake.trySend(Unit)
@@ -724,6 +776,8 @@ class RequestStatusRepository
         fun setVisible(visible: Boolean) {
             visiblePages.updateAndGet { (it + if (visible) 1 else -1).coerceAtLeast(0) }
             if (visible) {
+                // A quick check can't see every change to a finished title, so opening the page reads them all
+                if (nowMillis() - lastFullSyncAtMs >= FULL_SYNC_ON_OPEN_MS) lastFullSyncAtMs = 0L
                 refresh()
                 progress.setVisible(myRequestsVisible)
                 markOpened(dispatched = true)
@@ -792,7 +846,8 @@ class RequestStatusRepository
                 mutex.withLock {
                     if (!current(s)) return
                     if (ticket != revision) {
-                        refresh()
+                        // The list was replaced meanwhile and may already be newer: read this row again, not the list
+                        requestCanonicalRefresh(id)
                         return
                     }
                     val prior = _state.value.items.firstOrNull { it.request.id == id } ?: return
@@ -838,7 +893,7 @@ class RequestStatusRepository
                     missing.remove(id)
                     // Keep every other row, its metadata and images on screen throughout this read.
                     _state.update { it.copy(items = items, notifications = store, lastUpdated = Instant.now()) }
-                    revision++
+                    rowsReadDuringSync[id] = next
                     syncProgressPollingFlag()
                     saveSnapshotAsync(s.key, s.current.user.jellyfinUserRowId, items)
                 }
@@ -855,6 +910,8 @@ class RequestStatusRepository
                 }
             }
         }
+
+        private fun MediaRequest.modifiedAt(): String = maxOf(updatedAt ?: "", media?.updatedAt ?: "")
 
         private fun rowChangedFrom(
             prior: RequestStatusItem?,
@@ -890,6 +947,48 @@ class RequestStatusRepository
             return priorSeasons.all { (if (is4k) it.status4k else it.status) !in setOf(4, 5) }
         }
 
+        /**
+         * Whether Seerr's "unavailable" filter lists this request: waiting for approval or approved, and its title not
+         * fully available, failed or deleted. Must match that filter, since [sync] compares its total with these rows.
+         */
+        private fun MediaRequest.listedUnfinished(): Boolean =
+            status in 1..2 && ((if (is4k == true) media?.status4k else media?.status) ?: 0) in 1..4
+
+        private fun Map<Int, MediaRequest>.unfinishedCount(): Int = values.count { it.listedUnfinished() }
+
+        private data class UnfinishedRows(
+            val rows: List<MediaRequest>,
+            val total: Int?,
+        )
+
+        /**
+         * The unfinished requests in at most two list calls however many there are: the newest page every time and the
+         * later pages in turn. The total covers them all, so [sync] still notices a request leaving a page not read.
+         */
+        private suspend fun readUnfinished(s: Session): UnfinishedRows {
+            suspend fun page(index: Int) =
+                s.client.requestApi.requestGet(
+                    take = LIST_PAGE,
+                    skip = index * LIST_PAGE,
+                    filter = RequestApi.FilterRequestGet.UNAVAILABLE,
+                    sort = RequestApi.SortRequestGet.ADDED,
+                    requestedBy = s.current.config.id,
+                )
+            val first = page(0)
+            val pages = first.pageInfo?.pages ?: 1
+            val later =
+                if (pages > 1) {
+                    unfinishedPage = unfinishedPage % (pages - 1) + 1
+                    page(unfinishedPage).results.orEmpty()
+                } else {
+                    emptyList()
+                }
+            return UnfinishedRows(
+                (first.results.orEmpty() + later).filter { it.requestedBy?.id == s.current.config.id },
+                first.pageInfo?.results,
+            )
+        }
+
         private sealed interface TrackedOutcome {
             data class Found(
                 val item: RequestStatusItem,
@@ -912,6 +1011,7 @@ class RequestStatusRepository
                 mutex.withLock {
                     if (!current(s)) return false
                     _state.update { it.copy(loading = true) }
+                    rowsReadDuringSync.clear()
                     Triple(revision, _state.value, missing.toMutableMap())
                 }
             return try {
@@ -921,15 +1021,13 @@ class RequestStatusRepository
                 val prefetchedTv = mutableMapOf<Int, List<Season>?>()
                 val prefetchedTvRequests = mutableMapOf<Int, MediaRequest>()
                 val attemptedTvPrefetch = mutableSetOf<Int>()
-                val prefetchedMovies = mutableMapOf<Int, MediaRequest>()
-                val attemptedMoviePrefetch = mutableSetOf<Int>()
-                var deltaRowIds: Set<Int> = emptySet()
+                var unfinishedTotal: Int? = null
                 var complete = false
                 var usedDelta = false
 
-                // Delta warm sync: when full sync succeeded <5 min ago and we already hold items,
-                // read only the 10 most recently modified rows in parallel with any TV/movie details
-                // that cannot be satisfied from those top rows alone.
+                // Delta warm sync: when full sync succeeded <15 min ago and we already hold items,
+                // read only the 10 most recently modified rows, the list of unfinished requests when those
+                // rows don't cover them, and the seasons of a few partly available shows.
                 val canDelta =
                     base.syncComplete &&
                         old.isNotEmpty() &&
@@ -941,29 +1039,29 @@ class RequestStatusRepository
                 if (canDelta) {
                     val topDeltaIds =
                         base.items
-                            .sortedByDescending { item ->
-                                maxOf(item.request.updatedAt ?: "", item.request.media?.updatedAt ?: "")
-                            }.take(DELTA_TAKE)
+                            .sortedByDescending { it.request.modifiedAt() }
+                            .take(DELTA_TAKE)
                             .mapTo(hashSetOf()) { it.request.id }
+                    val unfinishedIds =
+                        old.values
+                            .filter { !(it.fresh && it.stage.terminal) }
+                            .map { it.request.id }
+                    // The lists show a changed show at once and its seasons are then read below. These reads only
+                    // look for a season that changed without its show changing, so a few in turn are enough.
                     val tvGroupsToPrefetch =
                         old.values
                             .filter { it.request.type == "tv" }
                             .groupBy { it.request.media?.tmdbId ?: -it.request.id }
                             .filterValues { group ->
-                                group.any { !canReusePriorTvSeasons(it, it.request, freshlyListed = it.request.id in topDeltaIds) }
-                            }
-                    val nonTerminalMovieIds =
-                        old.values
-                            .filter {
-                                it.request.type != "tv" &&
-                                    !(it.fresh && it.stage.terminal) &&
-                                    it.request.id !in topDeltaIds
-                            }.map { it.request.id }
-                            .distinct()
+                                group.any { !canReusePriorTvSeasons(it, it.request, freshlyListed = true) }
+                            }.entries
+                            .sortedBy { tvDetailTurns[it.key] ?: 0L }
+                            .take(TV_DETAILS_PER_CHECK)
+                            .associate { it.toPair() }
+                    tvGroupsToPrefetch.keys.forEach { tvDetailTurns[it] = ++tvDetailTurn }
                     attemptedTvPrefetch.addAll(tvGroupsToPrefetch.keys)
-                    attemptedMoviePrefetch.addAll(nonTerminalMovieIds)
 
-                    val (deltaPage, tvFetched, movieFetched) =
+                    val (deltaPage, prefetchedUnfinished, tvFetched) =
                         coroutineScope {
                             val pageDeferred =
                                 async {
@@ -975,6 +1073,8 @@ class RequestStatusRepository
                                         requestedBy = s.current.config.id,
                                     )
                                 }
+                            val unfinishedDeferred =
+                                if (unfinishedIds.any { it !in topDeltaIds }) async { readUnfinished(s) } else null
                             val tvDeferred =
                                 tvGroupsToPrefetch.map { (groupKey, group) ->
                                     async {
@@ -995,29 +1095,10 @@ class RequestStatusRepository
                                         }
                                     }
                                 }
-                            val movieDeferred =
-                                nonTerminalMovieIds.map { id ->
-                                    async {
-                                        detailSemaphore.withPermit {
-                                            try {
-                                                val detail = s.client.requestApi.requestRequestIdGet(id.toString())
-                                                if (detail.requestedBy?.id == s.current.config.id && detail.id == id) {
-                                                    id to detail
-                                                } else {
-                                                    null
-                                                }
-                                            } catch (ex: CancellationException) {
-                                                throw ex
-                                            } catch (_: Exception) {
-                                                null
-                                            }
-                                        }
-                                    }
-                                }
                             Triple(
                                 pageDeferred.await(),
+                                unfinishedDeferred?.await(),
                                 tvDeferred.awaitAll().filterNotNull().toMap(),
-                                movieDeferred.awaitAll().filterNotNull().toMap(),
                             )
                         }
                     if (!current(s)) return false
@@ -1025,7 +1106,6 @@ class RequestStatusRepository
                         prefetchedTv[groupKey] = detail.media?.seasons
                         prefetchedTvRequests[detail.id] = detail
                     }
-                    prefetchedMovies.putAll(movieFetched)
 
                     val totalResults = deltaPage.pageInfo?.results
                     val deltaRows = deltaPage.results.orEmpty().filter { it.requestedBy?.id == s.current.config.id }
@@ -1035,17 +1115,25 @@ class RequestStatusRepository
                         deltaRows.size >= DELTA_TAKE && deltaRows.all { row -> rowChangedFrom(old[row.id], row) }
 
                     if (countMatches && allKnown && !overflowed) {
-                        usedDelta = true
-                        complete = true
-                        listedCurrent = s.current
-                        deltaRowIds = deltaRows.mapTo(hashSetOf()) { it.id }
-                        old.values.forEach { rows[it.request.id] = it.request }
-                        deltaRows.forEach { rows[it.id] = it }
-                        prefetchedTvRequests.forEach { (id, detail) ->
-                            if (id in rows && id !in deltaRowIds) rows[id] = detail
-                        }
-                        prefetchedMovies.forEach { (id, detail) ->
-                            if (id in rows && id !in deltaRowIds) rows[id] = detail
+                        val deltaRowIds = deltaRows.mapTo(hashSetOf()) { it.id }
+                        val unfinished =
+                            prefetchedUnfinished
+                                ?: if (unfinishedIds.any { it !in deltaRowIds }) readUnfinished(s) else null
+                        if (!current(s)) return false
+                        unfinishedTotal = unfinished?.total
+                        val listed = (unfinished?.rows.orEmpty() + deltaRows).associateBy { it.id }
+                        val merged = linkedMapOf<Int, MediaRequest>()
+                        old.values.forEach { merged[it.request.id] = it.request }
+                        prefetchedTvRequests.forEach { (id, detail) -> if (id in merged) merged[id] = detail }
+                        merged.putAll(listed)
+                        // An unfinished request that finished without being modified leaves the filtered list, and
+                        // the total no longer fits the rows held here. Only the full history says which one it was.
+                        val noneLeft = unfinishedTotal == null || unfinishedTotal == merged.unfinishedCount() + unfinishedGap
+                        if (merged.size == old.size && noneLeft) {
+                            usedDelta = true
+                            complete = true
+                            listedCurrent = s.current
+                            rows.putAll(merged)
                         }
                     }
                 }
@@ -1263,9 +1351,10 @@ class RequestStatusRepository
                         }
                     }
                     if (!current(s)) return false
+                    if (complete) unfinishedTotal?.let { unfinishedGap = it - rows.unfinishedCount() }
                 } else {
-                    // Hydrate TV details for delta sync: reuse unchanged/unpromoted seasons and Wave 1 prefetches,
-                    // fetching only any modified TV group or displaced non-terminal movie not already covered.
+                    // Hydrate TV details for delta sync: use Wave 1 prefetches and reuse unchanged seasons,
+                    // fetching only a modified TV group.
                     val tvGroups =
                         rows.values
                             .filter { it.type == "tv" }
@@ -1273,38 +1362,29 @@ class RequestStatusRepository
                     val tvToFetch = mutableListOf<Pair<Int, MediaRequest>>()
                     for ((groupKey, group) in tvGroups) {
                         val first = group.first()
-                        val unchanged =
-                            group.all { row ->
-                                canReusePriorTvSeasons(old[row.id], row, freshlyListed = row.id in deltaRowIds)
-                            }
+                        val changed = group.any { row -> rowChangedFrom(old[row.id], row) }
                         when {
-                            unchanged -> {
-                                tvDetails[groupKey] = old[first.id]?.request?.media?.seasons
-                            }
-
                             groupKey in prefetchedTv -> {
                                 tvDetails[groupKey] = prefetchedTv[groupKey]
+                                // Read alongside the lists, so perhaps just before the change they show
+                                if (changed) tvToFetch.add(groupKey to first)
                             }
 
-                            groupKey in attemptedTvPrefetch && group.none { row -> rowChangedFrom(old[row.id], row) } -> {
+                            groupKey in attemptedTvPrefetch && !changed -> {
                                 // Already attempted in Wave 1 for the same unchanged row; avoid a serial retry RTT.
                             }
 
+                            !changed && group.all { old[it.id]?.fresh == true } && old[first.id]?.request?.media?.seasons != null -> {
+                                tvDetails[groupKey] = old[first.id]?.request?.media?.seasons
+                            }
+
                             else -> {
+                                tvDetailTurns[groupKey] = ++tvDetailTurn
                                 tvToFetch.add(groupKey to first)
                             }
                         }
                     }
-                    val displacedMovieIds =
-                        old.values
-                            .filter {
-                                it.request.type != "tv" &&
-                                    !(it.fresh && it.stage.terminal) &&
-                                    it.request.id !in deltaRowIds &&
-                                    it.request.id !in attemptedMoviePrefetch
-                            }.map { it.request.id }
-                            .distinct()
-                    if (tvToFetch.isNotEmpty() || displacedMovieIds.isNotEmpty()) {
+                    if (tvToFetch.isNotEmpty()) {
                         PerfTrace.stage("requests_delta_wave2_start", trace)
                         coroutineScope {
                             val tvDeferred =
@@ -1316,7 +1396,7 @@ class RequestStatusRepository
                                                 if (detail.requestedBy?.id != s.current.config.id) {
                                                     null
                                                 } else {
-                                                    groupKey to detail
+                                                    groupKey to detail.media?.seasons
                                                 }
                                             } catch (ex: CancellationException) {
                                                 throw ex
@@ -1326,32 +1406,7 @@ class RequestStatusRepository
                                         }
                                     }
                                 }
-                            val movieDeferred =
-                                displacedMovieIds.map { id ->
-                                    async {
-                                        detailSemaphore.withPermit {
-                                            try {
-                                                val detail = s.client.requestApi.requestRequestIdGet(id.toString())
-                                                if (detail.requestedBy?.id == s.current.config.id && detail.id == id) {
-                                                    id to detail
-                                                } else {
-                                                    null
-                                                }
-                                            } catch (ex: CancellationException) {
-                                                throw ex
-                                            } catch (_: Exception) {
-                                                null
-                                            }
-                                        }
-                                    }
-                                }
-                            tvDeferred.awaitAll().filterNotNull().forEach { (k, detail) ->
-                                tvDetails[k] = detail.media?.seasons
-                                if (detail.id in rows && detail.id !in deltaRowIds) rows[detail.id] = detail
-                            }
-                            movieDeferred.awaitAll().filterNotNull().forEach { (id, detail) ->
-                                if (id in rows) rows[id] = detail
-                            }
+                            tvDeferred.awaitAll().filterNotNull().forEach { (k, seasons) -> tvDetails[k] = seasons }
                         }
                     }
                 }
@@ -1517,80 +1572,100 @@ class RequestStatusRepository
                     }
                 }
                 if (!current(s)) return false
-                mutex.withLock {
-                    if (!current(s)) return@withLock false
-                    if (ticket != revision) {
-                        // A submission, cancellation or live update won. Never overwrite it with the old history.
-                        _state.update { it.copy(loading = false, preview = emptyList()) }
-                        refresh()
-                        return@withLock true
-                    }
-                    missing.clear()
-                    missing.putAll(absent)
-                    val latestState = _state.value
-                    val metadata = (latestState.items + latestState.preview).associateBy { it.request.id }
-                    items.replaceAll { row ->
-                        val cached = metadata[row.request.id]
-                        if (cached?.item == null || cached.request.type != row.request.type ||
-                            cached.request.media?.tmdbId != row.request.media?.tmdbId
-                        ) {
-                            row
-                        } else {
-                            row.copy(
-                                item = cached.item,
-                                availabilityDate = cached.availabilityDate,
-                                stage =
-                                    if (!row.fresh) {
-                                        row.stage
-                                    } else {
-                                        deriveRequestStage(
-                                            row.request,
-                                            cached.availabilityDate,
-                                            row.stage.downloadObserved || row.request.id in latestState.notifications.downloadObserved,
-                                        )
+                var superseded = false
+                mutex
+                    .withLock {
+                        if (!current(s)) return@withLock false
+                        if (ticket != revision) {
+                            // A submission or cancellation won. Never overwrite it with the old history.
+                            _state.update { it.copy(loading = false, preview = emptyList()) }
+                            superseded = true
+                            return@withLock true
+                        }
+                        // A live update read these rows with their seasons while the lists were on their way
+                        items.replaceAll { row ->
+                            val id = row.request.id
+                            val read = rowsReadDuringSync[id]
+                            if (read == null || (complete && id !in rows) ||
+                                (row.fresh && row.request.modifiedAt() > read.request.modifiedAt())
+                            ) {
+                                row
+                            } else {
+                                detailFailures.remove(id)
+                                read
+                            }
+                        }
+                        missing.clear()
+                        missing.putAll(absent)
+                        val latestState = _state.value
+                        val metadata = (latestState.items + latestState.preview).associateBy { it.request.id }
+                        items.replaceAll { row ->
+                            val cached = metadata[row.request.id]
+                            if (cached?.item == null || cached.request.type != row.request.type ||
+                                cached.request.media?.tmdbId != row.request.media?.tmdbId
+                            ) {
+                                row
+                            } else {
+                                row.copy(
+                                    item = cached.item,
+                                    availabilityDate = cached.availabilityDate,
+                                    stage =
+                                        if (!row.fresh) {
+                                            row.stage
+                                        } else {
+                                            deriveRequestStage(
+                                                row.request,
+                                                cached.availabilityDate,
+                                                row.stage.downloadObserved || row.request.id in latestState.notifications.downloadObserved,
+                                            )
+                                        },
+                                )
+                            }
+                        }
+                        val store = trackEvents(_state.value.notifications, items, s.key, confirmedGone)
+                        if (store != _state.value.notifications) keyValue.save(s.key, store)
+                        if (!current(s)) return@withLock false
+                        val sortedItems = items.sortedByDescending { it.request.updatedAt ?: "" }
+                        val syncCompleteNow = complete && detailFailures.isEmpty()
+                        if (!usedDelta && syncCompleteNow) {
+                            lastFullSyncAtMs = nowMillis()
+                        }
+                        _state.update { latest ->
+                            latest.copy(
+                                preview = emptyList(),
+                                items = sortedItems,
+                                loading = false,
+                                lastUpdated = Instant.now(),
+                                syncComplete = syncCompleteNow,
+                                error =
+                                    when {
+                                        !complete -> "Showing a limited request history. Refresh to try again."
+                                        detailFailures.isNotEmpty() -> "Some season statuses couldn't be refreshed."
+                                        else -> null
                                     },
+                                notifications = store,
                             )
                         }
-                    }
-                    val store = trackEvents(_state.value.notifications, items, s.key, confirmedGone)
-                    if (store != _state.value.notifications) keyValue.save(s.key, store)
-                    if (!current(s)) return@withLock false
-                    val sortedItems = items.sortedByDescending { it.request.updatedAt ?: "" }
-                    val syncCompleteNow = complete && detailFailures.isEmpty()
-                    if (!usedDelta && syncCompleteNow) {
-                        lastFullSyncAtMs = nowMillis()
-                    }
-                    _state.update { latest ->
-                        latest.copy(
-                            preview = emptyList(),
-                            items = sortedItems,
-                            loading = false,
-                            lastUpdated = Instant.now(),
-                            syncComplete = syncCompleteNow,
-                            error =
-                                when {
-                                    !complete -> "Showing a limited request history. Refresh to try again."
-                                    detailFailures.isNotEmpty() -> "Some season statuses couldn't be refreshed."
-                                    else -> null
-                                },
-                            notifications = store,
+                        revision++
+                        syncProgressPollingFlag()
+                        if (syncCompleteNow) {
+                            saveSnapshotAsync(s.key, s.current.user.jellyfinUserRowId, sortedItems)
+                        }
+                        val finished = complete && reconciled && detailFailures.isEmpty()
+                        PerfTrace.stage(if (finished) "requests_sync_complete" else "requests_sync_partial", trace)
+                        Timber.d(
+                            "Request status sync (%s): %d rows, %d pending updates",
+                            if (usedDelta) "delta" else "full",
+                            items.size,
+                            store.pending.size,
                         )
+                        true
+                    }.also {
+                        if (superseded) {
+                            delay(SUPERSEDED_SYNC_PAUSE_MS)
+                            refresh()
+                        }
                     }
-                    revision++
-                    syncProgressPollingFlag()
-                    if (syncCompleteNow) {
-                        saveSnapshotAsync(s.key, s.current.user.jellyfinUserRowId, sortedItems)
-                    }
-                    val finished = complete && reconciled && detailFailures.isEmpty()
-                    PerfTrace.stage(if (finished) "requests_sync_complete" else "requests_sync_partial", trace)
-                    Timber.d(
-                        "Request status sync (%s): %d rows, %d pending updates",
-                        if (usedDelta) "delta" else "full",
-                        items.size,
-                        store.pending.size,
-                    )
-                    true
-                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {

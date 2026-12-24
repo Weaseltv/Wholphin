@@ -44,7 +44,8 @@ class ApiRequestPager<T>(
     cacheSize: Long = 8,
     private val useSeriesForPrimary: Boolean = false,
     private val transformItems: suspend (List<BaseItem>) -> List<BaseItem> = { it },
-) : RequestPager<BaseItem>(scope, pageSize, cacheSize) {
+    readAheadPages: Int = 0,
+) : RequestPager<BaseItem>(scope, pageSize, cacheSize, readAheadPages) {
     override suspend fun init(initialPosition: Int): ApiRequestPager<T> = super.init(initialPosition) as ApiRequestPager<T>
 
     override suspend fun fetchPage(

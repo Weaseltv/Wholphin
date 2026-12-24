@@ -11,6 +11,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.CryptoInfo
+import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import com.github.damontecres.wholphin.services.PlaybackDiagnosticsRecorder
 
@@ -32,6 +33,9 @@ import com.github.damontecres.wholphin.services.PlaybackDiagnosticsRecorder
  *   arrival order using the recorded queue of queued input timestamps, pruning entries beyond
  *   `maxNumReorderSamples` when a codec discards frames without output (e.g. RASL pictures after
  *   an open-GOP seek).
+ * - Stops when an input timestamp steps back: the file does carry composition offsets, so arrival order would be wrong.
+ *   While inputs only go up, arrival order is display order, so relabeling is harmless even if it wasn't needed.
+ *   That is why a flush leaves it on: switching it off on every seek would judder until it was detected again.
  */
 class TimestampReorderMediaCodecAdapterFactory(
     private val delegate: MediaCodecAdapter.Factory,
@@ -62,13 +66,14 @@ class TimestampReorderMediaCodecAdapterFactory(
     }
 }
 
+// Not `MediaCodecAdapter by delegate`: Kotlin leaves out Java default methods (useBuffer, registerOnBufferAvailableListener)
 class TimestampReorderMediaCodecAdapter(
     private val delegate: MediaCodecAdapter,
     private val codecName: String,
     private val maxNumReorderSamples: Int,
     private val diagnostics: PlaybackDiagnosticsRecorder? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
-) : MediaCodecAdapter by delegate {
+) : ForwardingMediaCodecAdapter(delegate) {
     private data class PendingSample(
         val ptsUs: Long,
         val inputSeq: Long,
@@ -170,6 +175,12 @@ class TimestampReorderMediaCodecAdapter(
                     // Input timestamps are already reordered (e.g. valid ctts or MKV B-frames),
                     // or a seek without flush occurred.
                     consecutiveMonotonicInputs = 0
+                    if (isRelabelingActive && lastQueuedInputPtsUs - presentationTimeUs <= MAX_BACK_JUMP_US) {
+                        isRelabelingActive = false
+                        recentBackJumpMs.clear()
+                        maxRawOutputPtsUs = C.TIME_UNSET
+                        diagnostics?.recordEvent("pts_relabeling_stopped codec=$codecName")
+                    }
                 } else {
                     consecutiveMonotonicInputs++
                 }

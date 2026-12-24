@@ -4,6 +4,9 @@ import com.github.damontecres.wholphin.ui.DEFAULT_PAGE_SIZE
 import com.google.common.cache.CacheBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,11 +24,15 @@ import java.util.function.Predicate
  * Views observe [changes], which goes up whenever the size or a loaded page changes.
  *
  * Finally, items are cached allow for backward and forward scrolling.
+ *
+ * @param readAheadPages how many pages to load ahead, in the direction items are being read, before they are asked for.
+ * For small pages, so fast scrolling doesn't run into empty cards.
  */
 abstract class RequestPager<T>(
     protected val scope: CoroutineScope,
     val pageSize: Int = DEFAULT_PAGE_SIZE,
     cacheSize: Long = 8,
+    private val readAheadPages: Int = 0,
 ) : AbstractList<T?>(),
     BlockingList<T?> {
     @Volatile private var totalCountState = -1
@@ -53,6 +60,8 @@ abstract class RequestPager<T>(
         }
     protected val mutex = Mutex()
 
+    @Volatile private var lastReadPage = -1
+
     /**
      * Kid content rules (contract section 10): set once a page came back filtered (shorter than the server's page).
      * Pages are still fetched by server page number, but each has its own length; positions are cumulative.
@@ -74,15 +83,43 @@ abstract class RequestPager<T>(
     /** Read the already loaded page for a visible card without triggering an adjacent page fetch. */
     internal fun loadedPageAt(index: Int): List<T> = items.let { it.pages[it.pageOf(index)].orEmpty() }
 
+    /** The position of the first already loaded item matching [predicate], without fetching anything; -1 if none does */
+    internal fun loadedIndexOf(predicate: (T) -> Boolean): Int {
+        val loaded = items
+        for ((page, data) in loaded.pages) {
+            val index = data.indexOfFirst(predicate)
+            if (index >= 0) return loaded.startOf(page) + index
+        }
+        return -1
+    }
+
     override operator fun get(index: Int): T? {
         if (index in 0..<totalCount) {
             val item = items[index]
             if (item == null) {
                 fetchPage(index)
             }
+            if (readAheadPages > 0) readAhead(index)
             return item
         } else {
             throw IndexOutOfBoundsException("$index of $totalCount")
+        }
+    }
+
+    private fun readAhead(index: Int) {
+        val list = items
+        val page = list.pageOf(index)
+        val last = lastReadPage
+        if (page == last) return
+        lastReadPage = page
+        val step = if (page > last) 1 else -1
+        val wanted =
+            (1..readAheadPages)
+                .map { page + it * step }
+                .filter { it >= 0 && list.startOf(it) < totalCount && !cachedPages.asMap().containsKey(it) }
+        if (wanted.isEmpty()) return
+        scope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
+            wanted.forEach { mutex.withLock { fetchPageNumberLocked(it, false) } }
         }
     }
 
@@ -183,6 +220,43 @@ abstract class RequestPager<T>(
         }
     }
 
+    /**
+     * Asks the server again for the pages already loaded and, only if something differs, shows the new answer in place:
+     * the same list, so a grid rebinds its cards without moving focus. Ordinary fixed-size pages only.
+     *
+     * @return whether the loaded pages now match the server
+     */
+    suspend fun refreshLoaded(): Boolean {
+        repeat(REFRESH_ATTEMPTS) {
+            if (layout != null || totalCount < 0) return false
+            val before = _changes.value
+            val loaded = cachedPages.asMap().keys.toSet()
+            var total = totalCount
+            val fresh = LinkedHashMap<Int, List<T>>()
+            for (page in (loaded + 0).sorted()) {
+                if (page > 0 && page * pageSize >= total) break
+                val result = fetchPage(page, page == 0)
+                if (result.removed != null) return false
+                if (page == 0) total = result.totalCount?.coerceAtLeast(0) ?: return false
+                fresh[page] = result.items
+            }
+            val done =
+                mutex.withLock {
+                    // A page loaded or a title changed here meanwhile: this answer may be older, so ask again
+                    if (_changes.value != before || cachedPages.asMap().keys.toSet() != loaded) return@withLock false
+                    if (total != totalCount || fresh.any { (page, data) -> page in loaded && cachedPages.getIfPresent(page) != data }) {
+                        cachedPages.invalidateAll()
+                        fresh.forEach { (page, data) -> cachedPages.put(page, data.toMutableList()) }
+                        totalCount = total
+                        items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
+                    }
+                    true
+                }
+            if (done) return true
+        }
+        return false
+    }
+
     /** Copy loaded values around the last position. Only ordinary, fixed-size adult pages can be reused. */
     data class Window<T>(
         val total: Int,
@@ -203,11 +277,60 @@ abstract class RequestPager<T>(
         items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
     }
 
-    suspend fun refresh() {
+    /**
+     * Read the loaded pages again, each replacing the old one once it is here, so nothing shown goes blank. Without
+     * [allPages], only the first of them.
+     */
+    suspend fun refresh(allPages: Boolean = false) {
         cachedPages.asMap().keys.toList().forEachIndexed { index, pageNum ->
             if (DEBUG) Timber.v("refresh: pageNum=%s", pageNum)
-            mutex.withLock { fetchPageNumberLocked(pageNum, index == 0) }
+            mutex.withLock { fetchPageNumberLocked(pageNum, allPages || index == 0) }
         }
+    }
+
+    /**
+     * Asks the server again for the loaded pages around [position], where the viewer is, and swaps them in only if
+     * something changed, so an unchanged list isn't redrawn. Pages further away are dropped and load again when reached.
+     * [position] is read again when the answer arrives: the viewer may have moved on, and what they see must stay.
+     * Ordinary, fixed-size adult pages only.
+     */
+    suspend fun revalidate(position: () -> Int) {
+        mutex.withLock {
+            if (layout != null || totalCount < 0) return
+            val near = loadedPagesAround(position())
+            val fresh =
+                coroutineScope {
+                    near.mapIndexed { i, number -> async { number to fetchPage(number, i == 0) } }.awaitAll()
+                }.toMutableList()
+            if (fresh.any { (_, result) -> result.removed != null }) return
+            val total =
+                fresh
+                    .first()
+                    .second.totalCount
+                    ?.coerceAtLeast(0) ?: totalCount
+            val changed = total != totalCount || fresh.any { (number, result) -> cachedPages.getIfPresent(number) != result.items }
+            if (changed) {
+                for (number in loadedPagesAround(position()) - near.toSet()) {
+                    if (number * pageSize < total) fresh += number to fetchPage(number, false)
+                }
+            }
+            cachedPages.asMap().keys.retainAll(near.toSet() + loadedPagesAround(position()))
+            if (changed) {
+                fresh.forEach { (number, result) -> cachedPages.put(number, result.items.toMutableList()) }
+                totalCount = total
+                items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
+            }
+        }
+    }
+
+    /** The loaded pages within one of [position]'s, or that page itself if none is */
+    private fun loadedPagesAround(position: Int): List<Int> {
+        val page = position.coerceIn(0, (totalCount - 1).coerceAtLeast(0)) / pageSize
+        return cachedPages
+            .asMap()
+            .keys
+            .filter { it in (page - 1)..(page + 1) }
+            .ifEmpty { listOf(page) }
     }
 
     protected abstract suspend fun fetchPage(
@@ -217,6 +340,7 @@ abstract class RequestPager<T>(
 
     companion object {
         internal const val DEBUG = false
+        private const val REFRESH_ATTEMPTS = 3
     }
 
     /**

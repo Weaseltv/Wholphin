@@ -149,6 +149,10 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         super.onDestroyView()
     }
 
+    override fun onPageInactive() {
+        viewModel.cancelPendingPlay()
+    }
+
     override fun onPageStyleChanged(style: PageStyle) {
         page?.bind(viewModel.state.value)
     }
@@ -234,13 +238,11 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         // Left: the header
         private val playButton =
             DetailButtons.play(context, R.string.play, R.drawable.lb_widget_ctl_ic_play_arrow) {
-                val s = viewModel.state.value
-                if (s.verified) s.playlist?.let { play(0, it, false) }
+                viewModel.whenVerified { if (isPageActive) play(0, it, false) }
             }
         private val shuffleButton =
             DetailButtons.fa(context, R.string.shuffle, R.string.fa_shuffle) {
-                val s = viewModel.state.value
-                if (s.verified) s.playlist?.let { play(0, it, true) }
+                viewModel.whenVerified { if (isPageActive) play(0, it, true) }
             }
         private val filterButton =
             FilterButton(this@PlaylistDetailsFragment, context, DefaultPlaylistItemsOptions, viewModel::getFilterOptionValues) { filter ->

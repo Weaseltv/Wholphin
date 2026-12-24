@@ -113,6 +113,13 @@ abstract class NameCardGridContentView(
         }
     }
 
+    /** Load, or quietly check what is loaded */
+    protected abstract fun load()
+
+    override fun onPageShownAgain() {
+        if (kind == KIND_SUCCESS) load()
+    }
+
     override fun onBackPressed(): Boolean = grid.onBackPressed()
 
     override fun onPageStyleChanged() = grid.refresh()
@@ -171,9 +178,11 @@ class GenreGridContentView(
         }
     }
 
+    // OneTimeLaunchedEffect { viewModel.init(cardWidthPx) }: keeps what is loaded for this width
+    override fun load() = viewModel.init(genreCardWidthPx(context))
+
     override fun onShown(firstTime: Boolean) {
-        // OneTimeLaunchedEffect { viewModel.init(cardWidthPx) }: keeps what is loaded for this width
-        viewModel.init(genreCardWidthPx(context))
+        load()
         super.onShown(firstTime)
     }
 }
@@ -219,8 +228,10 @@ class StudioGridContentView(
         }
     }
 
+    override fun load() = viewModel.init(genreCardWidthPx(context))
+
     override fun onShown(firstTime: Boolean) {
-        viewModel.init(genreCardWidthPx(context))
+        load()
         super.onShown(firstTime)
     }
 }

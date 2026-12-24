@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.leanback.settings
 
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Bundle
 import android.os.Looper
 import android.view.LayoutInflater
@@ -37,6 +38,7 @@ import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -47,6 +49,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import java.lang.ref.WeakReference
 import java.net.SocketTimeoutException
 
 /**
@@ -243,6 +246,23 @@ class SettingsAllScreensSmokeTest {
         screen.addPreference(multi)
 
         assertEquals(emptySet<String>(), multi.values)
+    }
+
+    @Test
+    fun settingsThemeContextDoesNotKeepAClosedActivityInMemory() {
+        fun closedActivity(): WeakReference<Context> {
+            val activity = ContextWrapper(RuntimeEnvironment.getApplication())
+            LayoutInflater.from(SettingsThemeContext.forActivity(activity))
+            return WeakReference(activity)
+        }
+        val closed = closedActivity()
+        repeat(50) {
+            if (closed.get() != null) {
+                System.gc()
+                Thread.sleep(20)
+            }
+        }
+        assertNull(closed.get())
     }
 
     @Test

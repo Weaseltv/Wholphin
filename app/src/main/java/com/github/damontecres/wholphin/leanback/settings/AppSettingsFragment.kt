@@ -1326,8 +1326,8 @@ class AppSettingsFragment : SettingsPageFragment() {
 
     private fun updateCacheUsage() {
         val appContext = context?.applicationContext ?: return
-        val lifecycleOwner = viewLifecycleOwnerLiveData.value ?: return
-        lifecycleOwner.lifecycleScope.launch {
+        // The page's scope: a restored page builds its rows before it has a view
+        pageScope.launch {
             val summary =
                 withContext(WholphinDispatchers.IO) {
                     val loader = SingletonImageLoader.get(appContext)

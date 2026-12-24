@@ -2,8 +2,10 @@ package com.github.damontecres.wholphin.leanback.search
 
 import android.app.Application
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.view.descendants
 import androidx.core.widget.doAfterTextChanged
@@ -33,12 +35,14 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.spyk
 import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -182,6 +186,29 @@ class SearchInteractionTest {
     }
 
     @Test
+    fun matchesWithoutTheServersOwnOfferRetryAndKeepTheirFocus() {
+        assumeTrue(PerfFeatures.search)
+        submit(combined = true)
+        val retry = root.findViewById<View>(R.id.lb_search_retry)
+        state.value = state.value.copy(edit = 1, combinedResults = SearchResult.Success(listOf(first)))
+        settle()
+        assertFalse(retry.isShown)
+        assertClickable(first, 0)
+        state.value = state.value.copy(combinedResults = SearchResult.Success(listOf(first), incomplete = true))
+        settle()
+        assertTrue(retry.isShown)
+        assertClickable(first, 0)
+
+        assertTrue(retry.requestFocus())
+        assertTrue(retry.performClick())
+        verify(exactly = 1) { model.retryFailed() }
+        state.value = state.value.copy(combinedResults = SearchResult.Searching)
+        settle()
+        assertFalse(retry.isShown)
+        assertTrue(field.editText.isFocused)
+    }
+
+    @Test
     fun earlierRowAndLateRankingKeepTheChosenSeriesClickable() {
         submit(combined = false)
         val waiting = SearchResult.Success(emptyList(), awaitingIndex = true)
@@ -220,6 +247,23 @@ class SearchInteractionTest {
         assertClickable(updated, 0)
         show(movie, updated, first)
         assertClickable(updated, 1)
+    }
+
+    @Test
+    fun aNewCombinedSearchCountsFromTheFirstCardAgain() {
+        assumeTrue(PerfFeatures.search)
+        submit(combined = true)
+        state.value = state.value.copy(edit = 1, combinedResults = SearchResult.Success(listOf(first, second)))
+        settle()
+        focus(second)
+        val grid = root.descendants.filterIsInstance<CardGridView>().single()
+        assertEquals(1, grid.selectedIndex)
+        assertTrue(field.editText.requestFocus())
+        state.value = state.value.copy(edit = 2, combinedResults = SearchResult.Success(listOf(movie, first, second)))
+        settle()
+        assertTrue(field.editText.isFocused)
+        assertEquals(0, grid.selectedIndex)
+        assertTrue(grid.descendants.filterIsInstance<TextView>().any { it.isShown && it.text.toString() == "1 / 3" })
     }
 
     @Test

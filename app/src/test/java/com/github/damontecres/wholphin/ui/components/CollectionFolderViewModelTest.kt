@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.ui.components
 
 import android.content.Context
+import android.widget.Toast
 import androidx.lifecycle.SavedStateHandle
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.LibraryDisplayInfoDao
@@ -41,8 +42,11 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -80,6 +84,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Each endpoint is stubbed with a distinct total, so a returned index identifies which endpoint
@@ -101,6 +106,7 @@ class CollectionFolderViewModelTest {
     private val mockNavDrawerService = mockk<NavDrawerService>(relaxed = true)
     private val mockLibraryDisplayInfoDao = mockk<LibraryDisplayInfoDao>(relaxed = true)
     private val mockKidContentGuard = mockk<KidContentGuard>(relaxed = true)
+    private val toast = mockk<Toast>(relaxed = true)
     private lateinit var mockContext: Context
     private lateinit var libraryDisplayInfoCache: LibraryDisplayInfoCache
     private lateinit var savedCollectionsStore: SavedCollections
@@ -120,6 +126,8 @@ class CollectionFolderViewModelTest {
     @Before
     fun setUp() {
         WholphinDispatchers.configure(testDispatcher)
+        mockkStatic(Toast::class)
+        every { Toast.makeText(any(), any<CharSequence>(), any()) } returns toast
 
         mockContext =
             mockk(relaxed = true) {
@@ -168,6 +176,7 @@ class CollectionFolderViewModelTest {
     @After
     fun tearDown() {
         WholphinDispatchers.reset()
+        unmockkStatic(Toast::class)
         unmockkObject(GetItemsRequestHandler)
         unmockkObject(GetPersonsHandler)
     }
@@ -424,12 +433,127 @@ class CollectionFolderViewModelTest {
             coEvery { GetItemsRequestHandler.execute(mockApi, any()) } returns successQueryResult(listOf(saved))
             createViewModel(GetItemsFilter())
             advanceUntilIdle()
+            verify(exactly = 0) { toast.show() }
 
+            // Something was watched since, so the remembered list is checked
+            HomeFreshness.changed()
             coEvery { GetItemsRequestHandler.execute(mockApi, any()) } throws IllegalStateException("offline")
             val reopened = createViewModel(GetItemsFilter())
             advanceUntilIdle()
             val items = reopened.state.value.items
             assertTrue(items is com.github.damontecres.wholphin.util.DataLoadingState.Success)
+            // The saved list may be old, so the viewer is told
+            verify(exactly = 1) { toast.show() }
+        }
+
+    /** The Movies page's tab of [kind], as the page opens it */
+    private fun moviesTab(kind: BaseItemKind): CollectionFolderViewModel {
+        val adult = JellyfinUser(9, UUID.randomUUID(), "adult", UUID.randomUUID(), "adult-token", policyState = PolicyState.ADULT)
+        every { mockServerRepository.currentUser } returns adult
+        library = library.copy(collectionType = CollectionType.MOVIES, name = "Movies")
+        coEvery { mockUserLibraryApi.getItem(libraryId) } returns successResponse(library)
+        return createViewModel(
+            filter = GetItemsFilter(includeItemTypes = listOf(kind)),
+            recursive = true,
+            defaultViewOptions = ViewOptionsPoster,
+        )
+    }
+
+    @Test
+    fun `a kept Library tab picks up changes in the list it is showing`() =
+        runTest(testDispatcher) {
+            val movie = BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.MOVIE, name = "Before")
+            var served = movie
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, capture(calls)) } coAnswers { successQueryResult(listOf(served)) }
+            val vm = moviesTab(BaseItemKind.MOVIE)
+            advanceUntilIdle()
+            val list = requireNotNull(vm.state.value.items.successValue)
+            assertEquals("Before", list.single()?.name)
+
+            // Moments later, with nothing changed on this TV: no request
+            calls.clear()
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertTrue(calls.isEmpty())
+
+            // Watched on another device
+            served = movie.copy(userData = watched(movie.id))
+            vm.refreshIfStale(System.nanoTime() + TimeUnit.SECONDS.toNanos(31))
+            assertTrue(vm.state.value.items is DataLoadingState.Success)
+            advanceUntilIdle()
+            assertEquals(1, calls.size)
+            assertSame(list, vm.state.value.items.successValue)
+            assertTrue(list.single()?.played == true)
+
+            // Changed on this TV: at once, whatever the age
+            served = movie.copy(name = "After")
+            HomeFreshness.changed()
+            assertTrue(vm.canKeepTab())
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertEquals("After", list.single()?.name)
+
+            // A failed check leaves the cards, and the next showing tries again
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } throws IllegalStateException("offline")
+            HomeFreshness.changed()
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertSame(list, vm.state.value.items.successValue)
+            served = movie.copy(name = "Again")
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } coAnswers { successQueryResult(listOf(served)) }
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertEquals("Again", list.single()?.name)
+        }
+
+    @Test
+    fun `a kept Library tab the member lost access to stops showing its titles`() =
+        runTest(testDispatcher) {
+            val movie = BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.MOVIE)
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } returns successQueryResult(listOf(movie))
+            val vm = moviesTab(BaseItemKind.MOVIE)
+            advanceUntilIdle()
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } throws InvalidStatusException(403)
+            HomeFreshness.changed()
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.items is DataLoadingState.Error)
+        }
+
+    @Test
+    fun `a kept Collections tab picks up newer marks even for a card edited here`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin")
+            val card = boxIn("Sports")
+            // Not a favourite, on this and every later reply
+            val marks = watched(card.id)
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } coAnswers {
+                successQueryResult(listOf(card.copy(userData = marks.takeIf { secondArg<GetItemsRequest>().enableUserData != false })))
+            }
+            val vm = moviesTab(BaseItemKind.BOX_SET)
+            advanceUntilIdle()
+            coEvery { mockUserLibraryApi.getItem(card.id) } returns
+                successResponse(card.copy(userData = marks.copy(isFavorite = true)))
+            vm.setFavorite(0, card.id, true)
+            advanceUntilIdle()
+
+            fun favorite() =
+                vm.state.value.items.successValue
+                    ?.single()
+                    ?.data
+                    ?.userData
+                    ?.isFavorite
+            assertEquals(true, favorite())
+
+            // Taken off the favourites on another device. The whole list is asked for again after five minutes
+            vm.refreshIfStale(System.nanoTime() + TimeUnit.MINUTES.toNanos(4))
+            advanceUntilIdle()
+            assertEquals(true, favorite())
+            vm.refreshIfStale(System.nanoTime() + TimeUnit.SECONDS.toNanos(301))
+            assertTrue(vm.state.value.items is DataLoadingState.Success)
+            advanceUntilIdle()
+            assertEquals(false, favorite())
         }
 
     private fun watched(id: UUID) =
@@ -764,6 +888,52 @@ class CollectionFolderViewModelTest {
                     ?.single()
                     ?.id,
             )
+        }
+
+    @Test
+    fun `a group a filter leaves empty comes back when the filter is cleared`() =
+        runTest(testDispatcher) {
+            eligibleFolder()
+            val sports = boxIn("Sports")
+            val other = boxIn(CollectionGroups.firstGroup)
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                val wanted = request.ids
+                val tags = request.tags
+                successQueryResult(
+                    listOf(other, sports).filter { box ->
+                        (request.isFavorite != true || box == other) && (wanted == null || box.id in wanted) &&
+                            (tags.isNullOrEmpty() || box.tags.orEmpty().any { it in tags })
+                    },
+                )
+            }
+            val vm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+
+            fun shown() =
+                vm.state.value.items.successValue
+                    ?.map { it?.id }
+            vm.onCollectionGroupChange("Sports")
+            advanceUntilIdle()
+            assertEquals(listOf(sports.id), shown())
+
+            vm.onFilterChange(GetItemsFilter(favorite = true), recursive = false)
+            advanceUntilIdle()
+            assertNull(vm.state.value.collectionGroup)
+            assertEquals(listOf(other.id), shown())
+            vm.onFilterChange(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertEquals("Sports", vm.state.value.collectionGroup)
+            assertEquals(listOf(sports.id), shown())
+
+            // Choosing ALL under the filter is a choice of its own
+            vm.onFilterChange(GetItemsFilter(favorite = true), recursive = false)
+            advanceUntilIdle()
+            vm.onCollectionGroupChange(null)
+            vm.onFilterChange(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertNull(vm.state.value.collectionGroup)
+            assertEquals(2, shown()?.size)
         }
 
     @Test
@@ -1509,6 +1679,22 @@ class CollectionFolderViewModelTest {
         }
 
     @Test
+    fun `thumb cards also ask for the backdrop they fall back to`() =
+        runTest(testDispatcher) {
+            Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.collections)
+            menuLibrary()
+            val calls = mutableListOf<GetItemsRequest>()
+            coEvery { GetItemsRequestHandler.execute(mockApi, capture(calls)) } returns successQueryResult(listOf(boxIn("Sports")))
+            createViewModel(
+                GetItemsFilter(),
+                recursive = false,
+                defaultViewOptions = ViewOptionsPoster.copy(imageType = ViewOptionImageType.THUMB),
+            )
+            advanceUntilIdle()
+            assertEquals(listOf(ImageType.THUMB, ImageType.BACKDROP), calls.first().enableImageTypes)
+        }
+
+    @Test
     fun `chunked status pass fetches viewport first reuses StreamingServicesCache and chunks remaining IDs`() =
         runTest(testDispatcher) {
             Assume.assumeTrue(BuildConfig.FLAVOR == "weaselfin" && PerfFeatures.collections)
@@ -1589,22 +1775,26 @@ class CollectionFolderViewModelTest {
             val netflixCard = cards.single { it.id == streaming.id }
             assertEquals(2299, netflixCard.countBadge)
             assertTrue(netflixCard.canDelete)
+            assertTrue(netflixCard.played)
             val huluCard = cards.single { it.id == uncachedStreaming.id }
             assertEquals(555, huluCard.countBadge)
             assertFalse(huluCard.canDelete)
-            // Streaming BoxSets are never queried with enableUserData = true.
+            assertTrue(huluCard.played)
+            // Marks of streaming BoxSets are slow for the server: one query, sent when everything else is in.
             val idQueries = calls.filter { !it.ids.isNullOrEmpty() }
             assertTrue(idQueries.isNotEmpty())
-            assertTrue(
-                idQueries.none {
+            val streamingMarks =
+                idQueries.single {
                     (streaming.id in it.ids.orEmpty() || uncachedStreaming.id in it.ids.orEmpty()) &&
                         it.enableUserData != false
-                },
-            )
+                }
+            assertSame(calls.last(), streamingMarks)
+            assertEquals(setOf(streaming.id, uncachedStreaming.id), streamingMarks.ids.orEmpty().toSet())
+            assertNull(streamingMarks.fields)
             // Cached streaming BoxSet only fetches CAN_DELETE (never slow CHILD_COUNT); uncached falls back to both.
-            val netflixQuery = idQueries.single { streaming.id in it.ids.orEmpty() }
+            val netflixQuery = idQueries.single { it !== streamingMarks && streaming.id in it.ids.orEmpty() }
             assertEquals(listOf(ItemFields.CAN_DELETE), netflixQuery.fields)
-            val huluQuery = idQueries.single { uncachedStreaming.id in it.ids.orEmpty() }
+            val huluQuery = idQueries.single { it !== streamingMarks && uncachedStreaming.id in it.ids.orEmpty() }
             assertEquals(listOf(ItemFields.CHILD_COUNT, ItemFields.CAN_DELETE), huluQuery.fields)
             // Viewport top-28 splits into 2×14 micro-batches and remaining regular chunks stay <= 48.
             val regularIdQueries = idQueries.filter { it.enableUserData == true }

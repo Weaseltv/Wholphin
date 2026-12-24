@@ -30,6 +30,7 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -84,17 +85,29 @@ class GenreViewModel
         /** The card width the tab was last loaded for; see [init] */
         private var loadedFor: Int? = null
 
+        /** What the genres showing were read for, and when; only an adult's are asked for again while they show */
+        private var loadedKey: GenreTabCacheKey? = null
+
+        @Volatile
+        private var loadedAtMs = 0L
+        private var loadJob: Job? = null
+
         /**
          * Load the tab.
          *
          * Speed plan 18f (2026-11): a tab's content leaves the screen when another tab is chosen, and coming back to it
          * ran this again: the loading picture and every request once more. What is already loaded (or loading) for
          * this card width is now kept. A failed load still loads again.
+         *
+         * Kept and remembered genres show at once and are checked in the background once they are 30 s old.
          */
-        fun init(cardWidthPx: Int) {
+        fun init(
+            cardWidthPx: Int,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
             val item = state.value.item
-            if (loadedFor == cardWidthPx && (item is DataLoadingState.Success || item is DataLoadingState.Loading)) return
-            loadedFor = cardWidthPx
+            val kept = loadedFor == cardWidthPx && item is DataLoadingState.Success
+            if (loadedFor == cardWidthPx && item is DataLoadingState.Loading) return
 
             val epoch = serverRepository.sessionEpoch.value
             val user = serverRepository.currentUser
@@ -111,116 +124,183 @@ class GenreViewModel
                 } else {
                     null
                 }
+            if (kept) {
+                if (cacheKey != null && cacheKey == loadedKey) refreshQuietly(epoch, user, cacheKey, nowMs)
+                return
+            }
+            loadedFor = cardWidthPx
+            loadedKey = cacheKey
+            loadJob?.cancel()
             if (cacheKey != null) {
                 val cached = genreTabCache[cacheKey]
-                if (cached != null && System.currentTimeMillis() - cached.savedAtMs < GENRE_TAB_CACHE_TTL_MS) {
+                if (cached != null && nowMs - cached.savedAtMs < GENRE_TAB_CACHE_TTL_MS) {
                     _state.value = GenreGridState(DataLoadingState.Success(cached.item), cached.genres)
+                    loadedAtMs = cached.savedAtMs
+                    refreshQuietly(epoch, user, cacheKey, nowMs)
                     return
                 }
             }
 
             _state.update { it.copy(item = DataLoadingState.Loading) }
-            viewModelScope.launchIO {
-                try {
-                    val kidSession = isKidOrUnknown(user) || kidContentGuard.currentPolicy() != null
-                    val cachedLibrary =
-                        navDrawerService.state.value.allLibraries
-                            .firstOrNull { it.itemId == itemId }
-                            ?.let { lib ->
-                                BaseItem(
-                                    BaseItemDto(
-                                        id = lib.itemId,
-                                        name = lib.name,
-                                        type = lib.type,
-                                        collectionType = lib.collectionType,
-                                    ),
-                                    false,
-                                )
-                            }
-                    val (resolvedItem, genres) =
-                        coroutineScope {
-                            val itemDeferred =
-                                if (cachedLibrary == null) {
-                                    async {
-                                        api.userLibraryApi.getItem(itemId = itemId).content.let {
-                                            BaseItem(it, false)
+            load(epoch, user, cacheKey, cardWidthPx, shown = null)
+        }
+
+        private fun refreshQuietly(
+            epoch: Long,
+            user: JellyfinUser?,
+            cacheKey: GenreTabCacheKey,
+            nowMs: Long,
+        ) {
+            if (loadJob?.isActive == true || nowMs - loadedAtMs < GENRE_TAB_REFRESH_AFTER_MS) return
+            load(epoch, user, cacheKey, cacheKey.cardWidthPx, shown = state.value.genres)
+        }
+
+        private fun remember(
+            cacheKey: GenreTabCacheKey,
+            item: BaseItem,
+            genres: List<Genre>,
+        ) {
+            if (!genreTabCache.containsKey(cacheKey) && genreTabCache.size >= MAX_TAB_CACHE_ENTRIES) {
+                genreTabCache.keys.firstOrNull()?.let(genreTabCache::remove)
+            }
+            loadedAtMs = System.currentTimeMillis()
+            genreTabCache[cacheKey] = CachedGenreTab(item, genres, loadedAtMs)
+        }
+
+        /** With [shown], a background check of the genres showing: they change only if the server's list did */
+        private fun load(
+            epoch: Long,
+            user: JellyfinUser?,
+            cacheKey: GenreTabCacheKey?,
+            cardWidthPx: Int,
+            shown: List<Genre>?,
+        ) {
+            loadJob =
+                viewModelScope.launchIO {
+                    try {
+                        val kidSession = isKidOrUnknown(user) || kidContentGuard.currentPolicy() != null
+                        if (shown != null && kidSession) return@launchIO
+                        val cachedLibrary =
+                            navDrawerService.state.value.allLibraries
+                                .firstOrNull { it.itemId == itemId }
+                                ?.let { lib ->
+                                    BaseItem(
+                                        BaseItemDto(
+                                            id = lib.itemId,
+                                            name = lib.name,
+                                            type = lib.type,
+                                            collectionType = lib.collectionType,
+                                        ),
+                                        false,
+                                    )
+                                }
+                        val (resolvedItem, genres) =
+                            coroutineScope {
+                                val itemDeferred =
+                                    if (cachedLibrary == null) {
+                                        async {
+                                            api.userLibraryApi.getItem(itemId = itemId).content.let {
+                                                BaseItem(it, false)
+                                            }
                                         }
+                                    } else {
+                                        null
                                     }
+                                val request =
+                                    GetGenresRequest(
+                                        userId = user?.id,
+                                        parentId = itemId,
+                                        fields = SlimItemFields,
+                                        includeItemTypes = includeItemTypes,
+                                    )
+                                val loadedGenres =
+                                    GetGenresRequestHandler
+                                        .execute(api, request)
+                                        .content.items
+                                        .map {
+                                            Genre(
+                                                id = it.id,
+                                                name = it.name ?: "",
+                                                imageUrl = null,
+                                                sortName = it.alphabetSortName,
+                                            )
+                                        }
+                                val finalItem = cachedLibrary ?: itemDeferred!!.await()
+                                finalItem to loadedGenres
+                            }
+                        if (epoch != serverRepository.sessionEpoch.value) return@launchIO
+                        if (shown != null && cacheKey != null) {
+                            val same = genres.map { it.id to it.name } == shown.map { it.id to it.name }
+                            val pictures = shown.associate { it.id to it.imageUrl }
+                            val added = genres.map { it.id }.filterNot { it in pictures }
+                            val addedPictures: Map<UUID, String?> =
+                                if (added.isEmpty()) {
+                                    emptyMap()
                                 } else {
-                                    null
+                                    getGenreImageMap(
+                                        api = api,
+                                        userId = user?.id,
+                                        scope = viewModelScope,
+                                        imageUrlService = imageUrlService,
+                                        genres = added,
+                                        parentId = itemId,
+                                        includeItemTypes = includeItemTypes,
+                                        cardWidthPx = cardWidthPx,
+                                        useCache = false,
+                                    )
                                 }
-                            val request =
-                                GetGenresRequest(
-                                    userId = user?.id,
-                                    parentId = itemId,
-                                    fields = SlimItemFields,
-                                    includeItemTypes = includeItemTypes,
-                                )
-                            val loadedGenres =
-                                GetGenresRequestHandler
-                                    .execute(api, request)
-                                    .content.items
-                                    .map {
-                                        Genre(
-                                            id = it.id,
-                                            name = it.name ?: "",
-                                            imageUrl = null,
-                                            sortName = it.alphabetSortName,
-                                        )
-                                    }
-                            val finalItem = cachedLibrary ?: itemDeferred!!.await()
-                            finalItem to loadedGenres
+                            if (epoch != serverRepository.sessionEpoch.value) return@launchIO
+                            val current = if (same) shown else genres.map { it.copy(imageUrl = pictures[it.id] ?: addedPictures[it.id]) }
+                            if (!same) _state.update { it.copy(genres = current) }
+                            remember(cacheKey, resolvedItem, current)
+                            return@launchIO
                         }
-                    if (epoch != serverRepository.sessionEpoch.value) return@launchIO
-                    _state.update {
-                        it.copy(
-                            item = DataLoadingState.Success(resolvedItem),
-                            genres = genres,
-                        )
-                    }
-                    val genreToUrl =
-                        getGenreImageMap(
-                            api = api,
-                            userId = user?.id,
-                            scope = viewModelScope,
-                            imageUrlService = imageUrlService,
-                            genres = genres.map { it.id },
-                            parentId = itemId,
-                            includeItemTypes = includeItemTypes,
-                            cardWidthPx = cardWidthPx,
-                            kidSession = kidSession,
-                            onProgress = { partial ->
-                                if (epoch == serverRepository.sessionEpoch.value) {
-                                    val updated = genres.map { it.copy(imageUrl = partial[it.id]) }
-                                    _state.update { it.copy(genres = updated) }
-                                }
-                            },
-                        )
-                    if (epoch != serverRepository.sessionEpoch.value) return@launchIO
-                    val genresWithImages =
-                        genres.map {
+                        _state.update {
                             it.copy(
-                                imageUrl = genreToUrl[it.id],
+                                item = DataLoadingState.Success(resolvedItem),
+                                genres = genres,
                             )
                         }
-                    _state.update {
-                        it.copy(
-                            genres = genresWithImages,
-                        )
-                    }
-                    if (cacheKey != null && !kidSession && epoch == serverRepository.sessionEpoch.value) {
-                        if (genreTabCache.size >= MAX_TAB_CACHE_ENTRIES) {
-                            genreTabCache.keys.firstOrNull()?.let(genreTabCache::remove)
+                        val genreToUrl =
+                            getGenreImageMap(
+                                api = api,
+                                userId = user?.id,
+                                scope = viewModelScope,
+                                imageUrlService = imageUrlService,
+                                genres = genres.map { it.id },
+                                parentId = itemId,
+                                includeItemTypes = includeItemTypes,
+                                cardWidthPx = cardWidthPx,
+                                kidSession = kidSession,
+                                onProgress = { partial ->
+                                    if (epoch == serverRepository.sessionEpoch.value) {
+                                        val updated = genres.map { it.copy(imageUrl = partial[it.id]) }
+                                        _state.update { it.copy(genres = updated) }
+                                    }
+                                },
+                            )
+                        if (epoch != serverRepository.sessionEpoch.value) return@launchIO
+                        val genresWithImages =
+                            genres.map {
+                                it.copy(
+                                    imageUrl = genreToUrl[it.id],
+                                )
+                            }
+                        _state.update {
+                            it.copy(
+                                genres = genresWithImages,
+                            )
                         }
-                        genreTabCache[cacheKey] = CachedGenreTab(resolvedItem, genresWithImages, System.currentTimeMillis())
+                        if (cacheKey != null && !kidSession && epoch == serverRepository.sessionEpoch.value) {
+                            remember(cacheKey, resolvedItem, genresWithImages)
+                        }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error fetching genres")
+                        if (shown == null) _state.update { it.copy(item = DataLoadingState.Error(ex)) }
                     }
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Error fetching genres")
-                    _state.update { it.copy(item = DataLoadingState.Error(ex)) }
                 }
-            }
         }
 
         fun positionOfLetter(letter: Char): Int = state.value.genres.loadedLetterPosition(letter)
@@ -259,6 +339,7 @@ private class CachedGenreTab(
 
 private val genreTabCache = ConcurrentHashMap<GenreTabCacheKey, CachedGenreTab>()
 private val GENRE_TAB_CACHE_TTL_MS = 2.hours.inWholeMilliseconds
+private const val GENRE_TAB_REFRESH_AFTER_MS = 30_000L
 private const val MAX_TAB_CACHE_ENTRIES = 8
 private const val VISIBLE_GENRE_BATCH = 8
 
@@ -345,7 +426,8 @@ suspend fun getGenreImageMap(
         onProgress?.invoke(HashMap(genreToUrl))
         fetchBatch(remainder)
     }
-    if (!kidSession) genreCache.put(key, genreToUrl)
+    // Asked for some genres only (useCache = false): keep the pictures already known for the others
+    if (!kidSession) genreCache.put(key, genreCache.getIfAvailable(key).orEmpty() + genreToUrl)
     return genreToUrl
 }
 

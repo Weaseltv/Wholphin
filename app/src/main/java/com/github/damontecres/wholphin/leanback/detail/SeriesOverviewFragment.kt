@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -63,8 +64,11 @@ import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.DataLoadingState
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import org.jellyfin.sdk.model.api.PersonKind
 import org.jellyfin.sdk.model.api.UserDto
@@ -113,6 +117,9 @@ class SeriesOverviewFragment : DetailPageFragment() {
     /** The season tab chosen: focus its first episode once its episodes load (`requestFocusAfterSeason`) */
     private var requestFocusAfterSeason = false
 
+    /** No key pressed on the page yet, so its episode still takes focus from whatever had it while the episodes loaded */
+    private var untouched = true
+
     private val position: SeriesOverviewPosition get() = viewModel.position.value
 
     private fun episodes(): List<BaseItem?>? = (viewModel.state.value.episodes as? EpisodeList.Success)?.episodes
@@ -145,6 +152,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
     override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun onViewCreated(
         view: View,
         savedInstanceState: Bundle?,
@@ -156,10 +164,16 @@ class SeriesOverviewFragment : DetailPageFragment() {
         viewModel.state.renderWhileVisible { render(it) }
         viewModel.position.renderWhileVisible { render(viewModel.state.value) }
         // The focused episode's chosen tracks and (adults) cast, whenever the episode or the list changes
-        // (identity comparisons: comparing pagers by content would read, and so load, every page)
-        combine(viewModel.position, viewModel.state.map { it.episodes }.distinctUntilChanged { a, b -> a === b }) { pos, eps ->
+        // (identity comparisons: comparing pagers by content would read, and so load, every page), and when its page loads
+        val episodeLists =
+            viewModel.state
+                .map { it.episodes }
+                .distinctUntilChanged { a, b -> a === b }
+                .flatMapLatest { eps -> (eps as? EpisodeList.Success)?.episodes?.changes?.map { eps } ?: flowOf(eps) }
+        combine(viewModel.position, episodeLists) { pos, eps ->
+            viewModel.readAhead(pos.episodeRowIndex)
             (eps as? EpisodeList.Success)?.episodes?.getOrNull(pos.episodeRowIndex)
-        }.collectWhileStarted { ep ->
+        }.distinctUntilChanged { a, b -> a === b }.collectWhileStarted { ep ->
             if (ep != null) {
                 viewModel.lookUpChosenTracks(ep.id, ep)
                 // A kid's page has no cast rows (owner 2026-10-23)
@@ -188,7 +202,12 @@ class SeriesOverviewFragment : DetailPageFragment() {
         if (cameBackFromPage) {
             cameBackFromPage = false
             page?.forgetClickedEpisode()
+            // The player may have saved another audio or subtitle language
+            focusedEpisode()?.let { viewModel.lookUpChosenTracks(it.id, it) }
             viewModel.onBackFromPage(position.seasonTabIndex)
+        } else {
+            // The TV or the app coming back with the page still open
+            viewModel.refreshEpisodes()
         }
         if (viewModel.state.value.verified && viewModel.state.value.series is DataLoadingState.Success) {
             resumedPage = true
@@ -202,6 +221,12 @@ class SeriesOverviewFragment : DetailPageFragment() {
             resumedPage = false
             viewModel.release()
         }
+    }
+
+    override fun onPreviewKeyEvent(event: KeyEvent): Boolean {
+        // Not the end or the repeats of the press that opened the page
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) untouched = false
+        return super.onPreviewKeyEvent(event)
     }
 
     override fun onPageStyleChanged(style: PageStyle) {
@@ -354,6 +379,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
             }.apply { clipChildren = false }
         private val loadingView = LoadingPageView(context, focusEnabled = false)
         private var errorView: View? = null
+        private var shownError: EpisodeList.Error? = null
         val strip =
             CardStripView(context).apply {
                 scrollMode = RowScrollMode.forDetailPage()
@@ -542,7 +568,20 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
         fun firstFocus(): View? {
             if (strip.visibility == View.VISIBLE && strip.adapter?.itemCount ?: 0 > 0) return strip
+            // Without episodes their buttons are hidden
+            errorView?.let { return tabs.tabAt(selectedTab.coerceAtLeast(0)) ?: it }
             return footer?.restoreTarget ?: kidFooter?.firstFocusView ?: tabs.tabAt(selectedTab.coerceAtLeast(0))
+        }
+
+        /** The episodes failed after focus had gone to their card or a button of theirs, which don't show: take it from there */
+        private fun focusAfterError() {
+            if (page !== this || errorView == null || !isTopScreen || activity?.currentFocus?.isShown == true) return
+            firstFocus()?.requestFocus()
+        }
+
+        private fun retryEpisodes() {
+            requestFocusAfterSeason = true
+            viewModel.retryEpisodes()
         }
 
         private fun onTab(index: Int) {
@@ -559,7 +598,8 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 // The season shown: focus its episode at once
                 strip.requestFocus()
             } else {
-                requestFocusAfterSeason = true
+                // Still loading, or asked for again after an error
+                retryEpisodes()
             }
         }
 
@@ -728,11 +768,21 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 is EpisodeList.Error -> {
                     loadingView.visibility = View.GONE
                     strip.visibility = View.GONE
-                    errorView?.let { episodeSlot.removeView(it) }
-                    errorView =
-                        ErrorView(requireContext(), eps.message, eps.exception, onSendLogs = errorViewModel::sendLogs).also {
-                            episodeSlot.addView(it, FrameLayout.LayoutParams(MATCH, WRAP))
-                        }
+                    if (errorView == null || shownError !== eps) {
+                        errorView?.let { episodeSlot.removeView(it) }
+                        shownError = eps
+                        errorView =
+                            ErrorView(
+                                requireContext(),
+                                eps.message,
+                                eps.exception,
+                                onSendLogs = errorViewModel::sendLogs,
+                                onRetry = if (state.seasons.isEmpty()) null else ::retryEpisodes,
+                            ).also {
+                                episodeSlot.addView(it, FrameLayout.LayoutParams(MATCH, WRAP))
+                            }
+                        content.afterLayout { focusAfterError() }
+                    }
                 }
 
                 is EpisodeList.Success -> {
@@ -748,7 +798,12 @@ class SeriesOverviewFragment : DetailPageFragment() {
                         adapter.setItems(eps.episodes)
                         if (!newList) {
                             strip.doOnPreDraw {
-                                if (isTopScreen && !content.viewport.hasFocus()) requestInitialFocus(strip)
+                                if (isTopScreen && content.viewport.hasFocus() && untouched) {
+                                    // The season page showed before its episodes: focus went to Play or a tab meanwhile
+                                    strip.requestFocus()
+                                } else if (isTopScreen && !content.viewport.hasFocus()) {
+                                    requestInitialFocus(strip)
+                                }
                             }
                         }
                         // Select the page's episode with the new list, so the page's first focus (which can come before

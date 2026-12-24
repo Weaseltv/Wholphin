@@ -406,10 +406,30 @@ class HomeRowsView(
             if (position.row < 0) firstFocused = false
         }
         followKidFocus()
+        followService(old)
         leaveEmptiedRow()
         bindHeader()
         takeFirstFocus()
         checkTour()
+    }
+
+    /**
+     * Streaming Services can gain, lose or move services while one of them has focus. The highlight stays on its card, so
+     * the header, the long-press menu and the remembered card have to follow it to its new place.
+     */
+    private fun followService(old: List<HomeRowLoadingState>) {
+        if (keyed || reorder != null) return
+        val before = old.getOrNull(position.row) as? HomeRowLoadingState.Success ?: return
+        val now = rows.getOrNull(position.row) as? HomeRowLoadingState.Success ?: return
+        if (before.items === now.items || now.items.isEmpty()) return
+        if (!isStreamingRow(before.rowType) || !isStreamingRow(now.rowType)) return
+        val id = before.items.getOrNull(position.column)?.id ?: return
+        val column =
+            now.items.indexOfFirst { it?.id == id }.takeIf { it >= 0 }
+                ?: position.column.coerceAtMost(now.items.lastIndex)
+        if (column == position.column) return
+        selectedCards[rowKey(position.row)] = column
+        setPosition(RowColumn(position.row, column))
     }
 
     /**
@@ -1186,7 +1206,9 @@ class HomeRowsView(
         const val TYPE_EMPTY = 2
         const val TYPE_PENDING = 3
         const val SERVICE_DWELL_MS = 220L
-        const val SERVICE_PREVALIDATE_DWELL_MS = 380L
+
+        /** Resting on a service's tile this long asks the server about it (two requests); reading its saved list is free */
+        const val SERVICE_PREVALIDATE_DWELL_MS = 800L
         const val MAX_PRESEED_CARDS = 6
     }
 }

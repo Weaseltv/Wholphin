@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer. The Requests sign-in cookie stays on this device. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="seerr_session_cookies.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="seerr_session_cookies.xml" />
+    </device-transfer>
+</data-extraction-rules>

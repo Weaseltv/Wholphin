@@ -349,8 +349,12 @@ class ExpandablePlayButtonsView(
 ) : ActionButtonRow(context, spacingDp = 16f, glowRoomDp = BUTTON_GLOW_ROOM_DP) {
     private var state: PlayButtonsState? = null
 
+    /** Restart was pressed last, not Play */
+    private var restarting = false
+
     val playButton: ExpandableButton =
         DetailButtons.play(context, R.string.play, R.drawable.lb_widget_ctl_ic_play_arrow) {
+            restarting = false
             actions.playOnClick(state?.resumePosition ?: Duration.ZERO)
         }
     private var restartButton: ExpandableButton? = null
@@ -400,6 +404,7 @@ class ExpandablePlayButtonsView(
     private fun ensureRestartButton(): ExpandableButton =
         restartButton ?: DetailButtons
             .play(context, R.string.restart, R.drawable.lb_widget_ctl_ic_refresh, mirror = true) {
+                restarting = true
                 actions.playOnClick(Duration.ZERO)
             }.also { button ->
                 restartButton = button
@@ -437,6 +442,13 @@ class ExpandablePlayButtonsView(
         ViewGroup.MarginLayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = -context.dp(BUTTON_GLOW_ROOM_DP)
         }
+
+    /** The pressed Play or Restart hasn't started the player yet: a spinner on it */
+    fun showWaiting(waiting: Boolean) {
+        playButton.isBusy = waiting && !restarting
+        restartButton?.isBusy = waiting && restarting
+        if (!waiting) restarting = false
+    }
 
     fun bind(new: PlayButtonsState) {
         state = new

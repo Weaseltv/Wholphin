@@ -14,6 +14,7 @@ import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
@@ -65,6 +66,7 @@ import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.LoadingState
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
+import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemSortBy
 import java.lang.ref.WeakReference
@@ -91,6 +93,9 @@ class CollectionDetailsFragment : DetailPageFragment() {
     )
 
     private var page: CollectionPage? = null
+
+    /** "Try again" was pressed: focus leaves with the error */
+    private var retried = false
 
     private val isAdmin: Boolean get() =
         viewModel.serverRepository.currentUserDto
@@ -177,7 +182,12 @@ class CollectionDetailsFragment : DetailPageFragment() {
         val loading = state.loadingState
         when {
             loading is LoadingState.Error -> {
-                showError(loading)
+                retried = false
+                val retry: () -> Unit = {
+                    retried = true
+                    viewModel.retry()
+                }
+                showError(loading.message, loading.exception, onRetry = retry.takeIf { state.canRetry })
             }
 
             // Keep tagged collection controls during reloads so D-pad focus stays on the chosen filter / sort
@@ -193,6 +203,8 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     }
                 page?.bind(state)
                 if (first) created?.let { c -> c.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
+                if (!first && retried) page?.let { p -> p.afterLayout { p.firstFocus()?.let(::requestInitialFocus) } }
+                retried = false
             }
 
             else -> {
@@ -253,22 +265,10 @@ class CollectionDetailsFragment : DetailPageFragment() {
         // on Frame 1 with zero postOnAnimation delay, 80ms fade, or 2nd layout pass.
         private val deterministicBudget: Pair<Float, Float>? =
             if (AppTheme.isNeon && !initialState.viewOptions.separateTypes) {
-                val options = initialState.viewOptions.cardViewOptions
                 val widthPx =
                     root.width.takeIf { it > 0 }
                         ?: (context.resources.displayMetrics.widthPixels - context.dp(104))
-                val rowHeightPx =
-                    CardGridView.rowHeightPx(
-                        context,
-                        widthPx,
-                        options.columns,
-                        options.spacing.toFloat(),
-                        options.aspectRatio.ratio,
-                        options.showTitles,
-                        collectionGridTopPaddingDp(),
-                    )
-                val firstRowDp = rowHeightPx / context.resources.displayMetrics.density
-                (COLLECTION_ACTION_BAR_DP + 32f) to firstRowDp
+                (COLLECTION_ACTION_BAR_DP + 32f) to gridRowHeightDp(initialState.viewOptions, widthPx)
             } else {
                 null
             }
@@ -298,7 +298,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     onClickViewOptions = { showViewOptions() },
                     favoriteOnClick = { state?.collection?.let { viewModel.setFavorite(it.id, !it.favorite, null) } },
                     onConfirmDelete = { state?.collection?.let { viewModel.deleteItem(it, null) } },
-                    moreOnClick = { showMore() },
+                    moreOnClick = { openMore() },
                 ),
             )
         private val collectionBlock =
@@ -542,6 +542,25 @@ class CollectionDetailsFragment : DetailPageFragment() {
             viewModel.updateBackdrop(item)
         }
 
+        private fun gridRowHeightDp(
+            viewOptions: CollectionViewOptions,
+            widthPx: Int,
+        ): Float {
+            val ctx = requireContext()
+            val options = viewOptions.cardViewOptions
+            val heightPx =
+                CardGridView.rowHeightPx(
+                    ctx,
+                    widthPx,
+                    options.columns,
+                    options.spacing.toFloat(),
+                    options.aspectRatio.ratio,
+                    options.showTitles,
+                    collectionGridTopPaddingDp(),
+                )
+            return heightPx / ctx.resources.displayMetrics.density
+        }
+
         private fun reportGridRow() {
             val s = state ?: return
             if (s.viewOptions.separateTypes) return
@@ -711,7 +730,16 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     }
                 }
             }
-            if (deterministicBudget == null && old?.viewOptions != state.viewOptions) reportGridRow()
+            if (old?.viewOptions != state.viewOptions) {
+                if (deterministicBudget == null) {
+                    reportGridRow()
+                } else if (old != null) {
+                    // The saved view options arrived, or were changed: fit the header above cards of that size
+                    val widthPx = viewport.width.takeIf { it > 0 } ?: (ctx.resources.displayMetrics.widthPixels - ctx.dp(104))
+                    collectionFitted.firstRowHeightDp =
+                        if (state.viewOptions.separateTypes) null else gridRowHeightDp(state.viewOptions, widthPx)
+                }
+            }
         }
 
         private fun gridConfigFor(state: CollectionState): CardGridConfig {
@@ -961,8 +989,29 @@ class CollectionDetailsFragment : DetailPageFragment() {
             )
         }
 
+        private var openingMore = false
+
+        /** The menu names the opposite of the collection's state, so it waits a moment when that isn't known yet */
+        private fun openMore() {
+            if (viewModel.state.value.statusKnown) {
+                showMore()
+                return
+            }
+            if (openingMore) return
+            openingMore = true
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    viewModel.awaitCollectionStatus()
+                } finally {
+                    openingMore = false
+                }
+                if (isTopScreen && !released) showMore()
+            }
+        }
+
         private fun showMore() {
-            val collection = state?.collection ?: return
+            val current = viewModel.state.value
+            val collection = current.collection ?: return
             showContextMenu(
                 ContextMenu.ForBaseItem(
                     fromLongClick = false,
@@ -973,6 +1022,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     canDelete = viewModel.canDelete(collection, preferences.appPreferences),
                     canRemoveContinueWatching = false,
                     canRemoveNextUp = false,
+                    showWatchedAndFavorite = current.statusKnown,
                     actions = contextActionsFor(null),
                 ),
                 kidPage = false,

@@ -24,6 +24,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.theme.dp
 import org.xmlpull.v1.XmlPullParser
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 
 /**
  * What a [SettingsListFragment] needs from the fragment that hosts it: a settings page ([SettingsPageFragment]) or a
@@ -443,10 +445,11 @@ internal class SettingsThemeContext(
     }
 
     companion object {
-        private val byActivity = java.util.WeakHashMap<Context, SettingsThemeContext>()
+        // The value is weak too: it holds its activity, so a strong one would keep a closed activity in memory
+        private val byActivity = WeakHashMap<Context, WeakReference<SettingsThemeContext>>()
 
         fun forActivity(activity: Context): SettingsThemeContext =
-            byActivity[activity] ?: SettingsThemeContext(activity).also { byActivity[activity] = it }
+            byActivity[activity]?.get() ?: SettingsThemeContext(activity).also { byActivity[activity] = WeakReference(it) }
     }
 }
 

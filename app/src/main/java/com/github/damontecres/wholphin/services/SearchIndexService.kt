@@ -1,10 +1,13 @@
 package com.github.damontecres.wholphin.services
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.services.hilt.IoCoroutineScope
+import com.github.damontecres.wholphin.util.DeviceMemory
 import com.github.damontecres.wholphin.util.FuzzySearch
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
 import com.github.damontecres.wholphin.util.WholphinDispatchers
@@ -56,6 +59,7 @@ class SearchIndexService
     ) {
         private val json = Json { ignoreUnknownKeys = true }
         private val lock = Mutex()
+        internal var deviceMemory: () -> DeviceMemory = { DeviceMemory.of(context) }
 
         /** A member's titles of [types], fetched at [savedAt]. */
         class Index(
@@ -148,6 +152,35 @@ class SearchIndexService
                     lock.withLock { discardExpiredSession() }
                 }
             }
+            // A unit test's bare context has no callbacks
+            runCatching {
+                context.registerComponentCallbacks(
+                    object : ComponentCallbacks2 {
+                        override fun onTrimMemory(level: Int) {
+                            // Leaving the app for a moment is not memory pressure
+                            if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) releasePrepared()
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onLowMemory() = releasePrepared()
+
+                        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+                    },
+                )
+            }
+        }
+
+        /** The system wants memory back: Search reads the saved file itself if it is opened later. */
+        private fun releasePrepared() {
+            scope.launch {
+                lock.withLock {
+                    // With a member, Search is already taking the copy over
+                    if (member == null) {
+                        prepared?.read?.cancel()
+                        prepared = null
+                    }
+                }
+            }
         }
 
         /** Called under lock. Read the latest epoch after waiting, since emissions may coalesce. */
@@ -178,12 +211,15 @@ class SearchIndexService
                 (policy.enableAllFolders || !policy.enabledFolders.isNullOrEmpty())
         }
 
-        /** After the first adult Home refresh, prepare one saved copy privately. Only Search may publish or refresh it. */
+        /**
+         * After the first adult Home refresh, prepare one saved copy privately. Only Search may publish or refresh it.
+         * Not on 2 GB boxes, where a list Search may never need is worth less than the memory.
+         */
         internal suspend fun prepare(
             profile: SearchProfile,
             policy: UserPolicy,
         ) {
-            if (!PerfFeatures.search) return
+            if (!PerfFeatures.search || deviceMemory() != DeviceMemory.ROOMY) return
             lock.withLock {
                 discardExpiredSession()
                 if (member != null || prepared?.profile == profile || !eligible(profile, policy)) return

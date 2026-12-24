@@ -63,7 +63,8 @@ object HeaderDimens {
 /**
  * The measured budget of a detail page's header (`DetailViewportState`): the page's size, the first row's height and
  * the action bar's height, reported by those views. Once the page is revealed ([lock]) the header keeps the sizes it
- * was first shown with, so rows loading below never resize it. Listeners are told about every change.
+ * was first shown with, so rows loading below never resize it. Only a first row that comes just after a page stopped
+ * waiting for it still counts ([DetailPageLayout]). Listeners are told about every change.
  */
 class DetailViewport(
     heightPx: Int,
@@ -220,7 +221,19 @@ class DetailPageLayout(
     /** Exists from the start (Neon only), so the header and rows inside find it when they attach */
     private val viewport: DetailViewport? =
         if (neon) DetailViewport(0, 0, context.resources.displayMetrics.density) else null
-    private val revealCheck: () -> Unit = { if (!revealed && viewport?.measurementsReady == true) reveal() }
+    private val lock = Runnable { viewport?.lock() }
+    private val revealCheck: () -> Unit = {
+        val vp = viewport
+        if (vp?.measurementsReady == true) {
+            if (!revealed) {
+                reveal()
+            } else if (!vp.isLocked) {
+                // The row came after the page: let its size settle for a frame, then fix the header's
+                removeCallbacks(lock)
+                postOnAnimation(lock)
+            }
+        }
+    }
     private val timeout = Runnable { reveal() }
     private var revealed = !neon
 
@@ -234,7 +247,11 @@ class DetailPageLayout(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!revealed) postDelayed(timeout, HEADER_MEASURE_TIMEOUT_MS)
+        if (!revealed) {
+            postDelayed(timeout, HEADER_MEASURE_TIMEOUT_MS)
+        } else if (viewport?.isLocked == false) {
+            post(lock)
+        }
     }
 
     override fun onMeasure(
@@ -307,7 +324,8 @@ class DetailPageLayout(
         removeCallbacks(timeout)
         // Let the reported sizes settle for a frame before fixing the header's size
         postOnAnimation {
-            viewport?.lock()
+            // Shown without waiting longer for its first row: a row that comes soon still sizes the header
+            if (viewport?.measurementsReady == false) postDelayed(lock, LATE_ROW_MS) else lock.run()
             NavTiming.mark("page revealed", once = true)
             ValueAnimator.ofFloat(alpha, 1f).apply {
                 duration = 80
@@ -319,12 +337,16 @@ class DetailPageLayout(
 
     override fun onDetachedFromWindow() {
         removeCallbacks(timeout)
+        removeCallbacks(lock)
         super.onDetachedFromWindow()
     }
 
     companion object {
         /** How long a page waits for its first row and action bar to be measured before showing */
         const val HEADER_MEASURE_TIMEOUT_MS = 100L
+
+        /** How long after that a row still sizes the header; later rows leave it as it is shown */
+        const val LATE_ROW_MS = 200L
     }
 }
 
@@ -341,8 +363,16 @@ class DetailPageLayout(
 class FittedDetailHeaderLayout(
     context: Context,
     private val reservedHeightDp: Float? = null,
-    private val firstRowHeightDp: Float? = null,
+    firstRowHeightDp: Float? = null,
 ) : ViewGroup(context) {
+    /** Changes when the page learns the real size of its first row after it was built; null for the measured one */
+    var firstRowHeightDp: Float? = firstRowHeightDp
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
     private var viewport: DetailViewport? = null
     private val onViewportChanged: () -> Unit = { requestLayout() }
 

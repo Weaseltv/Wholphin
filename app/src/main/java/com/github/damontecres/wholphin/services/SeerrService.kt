@@ -24,6 +24,7 @@ import com.github.damontecres.wholphin.ui.formatBytes
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import com.github.damontecres.wholphin.ui.toLocalDate
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
@@ -32,6 +33,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 typealias SeerrSearchResult = SearchGet200ResponseResultsInner
+
+/** How long a search waits for Requests to finish signing in again */
+private const val SIGN_IN_WAIT_MS = 10_000L
 
 /**
  * Main access for the current Seerr server (if any)
@@ -49,6 +53,20 @@ class SeerrService
         val api: SeerrApiClient get() = seerApi.api
 
         val active get() = seerrServerRepository.active
+
+        /**
+         * The signed-in client of the profile [jellyfinUserRowId], waiting for a sign-in that is under way. Null if it
+         * fails or takes too long; never another profile's client.
+         */
+        internal suspend fun awaitClient(jellyfinUserRowId: Int): SeerrApiClient? =
+            withTimeoutOrNull(SIGN_IN_WAIT_MS) {
+                val status =
+                    seerrServerRepository.connection.first {
+                        it is SeerrConnectionStatus.Error ||
+                            (it as? SeerrConnectionStatus.Success)?.current?.user?.jellyfinUserRowId == jellyfinUserRowId
+                    }
+                if (status is SeerrConnectionStatus.Success) api else null
+            }
 
         suspend fun search(
             query: String,

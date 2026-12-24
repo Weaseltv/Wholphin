@@ -5,8 +5,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.JellyfinUser
@@ -18,9 +20,8 @@ import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -70,6 +71,9 @@ class UserSwitchListener
                         }
                     },
                 )
+                context.lifecycleScope.launch {
+                    context.repeatOnLifecycle(Lifecycle.State.STARTED) { seerrServerRepository.retryWhenDue() }
+                }
             }
             if (BuildConfig.KID_PROFILES_ENABLED) {
                 context.lifecycleScope.launchDefault { rebuildOnCeilingChange() }
@@ -110,14 +114,11 @@ class UserSwitchListener
                     }
             }
             context.lifecycleScope.launchDefault {
+                // Per profile: a profile without a language must reset the one the last profile chose
                 serverRepository.currentUserFlow
-                    .map { it?.uiLanguage }
-                    .distinctUntilChanged()
-                    .collect { uiLanguage ->
-                        if (serverRepository.currentUser != null) {
-                            applyLocaleIfChanged(uiLanguage)
-                        }
-                    }
+                    .filterNotNull()
+                    .distinctUntilChangedBy { Triple(it.serverId, it.id, it.uiLanguage) }
+                    .collect { applyLocaleIfChanged(it.uiLanguage) }
             }
         }
 

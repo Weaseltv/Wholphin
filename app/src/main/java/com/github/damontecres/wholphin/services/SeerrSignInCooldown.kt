@@ -46,6 +46,30 @@ class SeerrSignInCooldown
                 true
             }
 
+        /** When the wait [begin] last refused for ends, or null without one */
+        suspend fun waitEndsAt(
+            serverId: Int,
+            userId: Int,
+        ): Long? =
+            withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis()
+                listOf("server.$serverId", "server.$serverId.user.$userId")
+                    .map { preferences.getLong(it, 0) }
+                    .filterNot { SeerrReconnectPolicy.mayRetry(it, now) }
+                    .maxOrNull()
+            }
+
+        /** This TV stopped waiting for an attempt that the server may still count */
+        suspend fun cancelled(
+            serverId: Int,
+            userId: Int,
+        ) = withContext(NonCancellable + Dispatchers.IO) {
+            preferences
+                .edit()
+                .putLong("server.$serverId.user.$userId", System.currentTimeMillis() + SeerrReconnectPolicy.CANCELLED_COOLDOWN_MS)
+                .persist()
+        }
+
         suspend fun finish(
             serverId: Int,
             userId: Int,

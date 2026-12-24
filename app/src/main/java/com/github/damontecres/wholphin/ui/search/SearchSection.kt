@@ -174,7 +174,8 @@ internal class SearchPhaseCoordinator(
                     throw ex
                 } catch (_: Exception) {
                     PerfTrace.stage("search_ids_failed", trace)
-                    phase1Done.complete(idSet to emptyMap())
+                    // Nothing was checked: each section asks for its own titles again
+                    phase1Done.complete(emptySet<UUID>() to emptyMap())
                 }
             } catch (ex: CancellationException) {
                 rankingReady.cancel(ex)
@@ -251,6 +252,7 @@ internal class SearchSection(
     private val verified = mutableMapOf<UUID, BaseItem>()
     private var server: List<BaseItem>? = null
     private var error: SearchResult.Error? = null
+    private var lookupFailed = false
     private var pending = 0
     private var awaitingIndex = false
 
@@ -342,6 +344,7 @@ internal class SearchSection(
             }
         pending = 1
         launch {
+            var checked = emptySet<UUID>()
             try {
                 val page =
                     lookups.items(
@@ -357,6 +360,7 @@ internal class SearchSection(
                     )
                 ensureActive()
                 page.items.forEach { if (it.type in indexedTypes && it.id in phase1Set) verified[it.id] = it }
+                checked = phase1Set
             } catch (ex: CancellationException) {
                 throw ex
             } catch (_: Exception) {
@@ -366,7 +370,8 @@ internal class SearchSection(
                 phase2Gate.complete(Unit)
             }
             ensureActive()
-            verifyMissing(alreadyChecked = phase1Set)
+            // After a failure nothing was checked: ask again, one request per type
+            verifyMissing(alreadyChecked = checked)
         }
         launch {
             phase2Gate.await()
@@ -433,6 +438,7 @@ internal class SearchSection(
                     throw ex
                 } catch (_: Exception) {
                     // One unavailable type mustn't suppress the others or overwrite a server match.
+                    lookupFailed = true
                     PerfTrace.stage("search_ids_failed", trace)
                 }
                 ensureActive()
@@ -443,17 +449,17 @@ internal class SearchSection(
     }
 
     private fun emit() {
-        // A saved name alone is never a result. Even the first partial list uses freshly checked DTOs.
+        // A saved name alone is never a result. Even the first partial list uses freshly checked DTOs, so an item
+        // renamed since the index was saved is found by its former title and shows the new one.
         val permitted =
             ranked.mapNotNull { entry ->
-                // A stale index may still have a former title for a renamed item.
-                verified[entry.id]?.takeIf { it.type == entry.type && it.name == entry.name }
+                verified[entry.id]?.takeIf { it.type == entry.type }
             }
         val merged = FuzzySearch.merge(permitted, server.orEmpty()) { it.id }
         when {
-            merged.isNotEmpty() -> publish(SearchResult.Success(merged))
+            merged.isNotEmpty() -> publish(SearchResult.Success(merged, incomplete = error != null || lookupFailed))
             pending != 0 -> return
-            server != null -> publish(SearchResult.Success(emptyList(), awaitingIndex))
+            server != null -> publish(SearchResult.Success(emptyList(), awaitingIndex, incomplete = lookupFailed))
             else -> error?.let(publish)
         }
     }

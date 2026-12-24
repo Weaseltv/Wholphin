@@ -1,5 +1,7 @@
 package com.github.damontecres.wholphin.services
 
+import android.content.ComponentCallbacks
+import android.content.ComponentCallbacks2
 import android.content.Context
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
@@ -7,9 +9,12 @@ import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -20,17 +25,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.Response
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
+import org.jellyfin.sdk.api.client.exception.SecureConnectionException
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.operations.ItemsApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFields
+import org.jellyfin.sdk.model.api.SyncPlayUserAccessType
 import org.jellyfin.sdk.model.api.UserDto
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.UserPolicy
@@ -55,6 +63,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * A streaming collection's list follows the server's members (owner, 2026-12-07: Fox Nation said "166 items" over the
@@ -230,6 +239,74 @@ class StreamingQuickListServiceTest {
             every { sessionEpoch } returns MutableStateFlow(adult.epoch)
         }
     }
+
+    private val policy =
+        UserPolicy(
+            isAdministrator = false,
+            isHidden = false,
+            isDisabled = false,
+            maxParentalRating = null,
+            enableUserPreferenceAccess = true,
+            enableRemoteControlOfOtherUsers = false,
+            enableSharedDeviceControl = false,
+            enableRemoteAccess = true,
+            enableLiveTvManagement = false,
+            enableLiveTvAccess = false,
+            enableMediaPlayback = true,
+            enableAudioPlaybackTranscoding = true,
+            enableVideoPlaybackTranscoding = true,
+            enablePlaybackRemuxing = true,
+            forceRemoteSourceTranscoding = false,
+            enableContentDeletion = false,
+            enableContentDownloading = false,
+            enableSyncTranscoding = false,
+            enableMediaConversion = false,
+            enableAllDevices = true,
+            enableAllChannels = true,
+            enableAllFolders = true,
+            invalidLoginAttemptCount = 0,
+            loginAttemptsBeforeLockout = 3,
+            maxActiveSessions = 0,
+            enablePublicSharing = false,
+            remoteClientBitrateLimit = 0,
+            authenticationProviderId = "default",
+            passwordResetProviderId = "default",
+            syncPlayAccess = SyncPlayUserAccessType.NONE,
+        )
+    private val serverId = UUID.randomUUID()
+
+    /** The verified adult, signed in on [server] under [access] */
+    private fun signedIn(
+        server: UUID = serverId,
+        access: UserPolicy = policy,
+    ): ServerRepository {
+        val user = JellyfinUser(1, userId, "Viewer", server, "fixture", policyState = PolicyState.ADULT)
+        val dto =
+            mockk<UserDto> {
+                every { id } returns userId
+                every { policy } returns access
+            }
+        return mockk {
+            every { currentUser } returns user
+            every { currentUserDto } returns dto
+            every { sessionEpoch } returns MutableStateFlow(adult.epoch)
+        }
+    }
+
+    /** The adult's list as an earlier start of the app saved it */
+    private suspend fun saveForAdult(): File {
+        kid = KidContentGuard.Session("adult", userId, null, adult.epoch)
+        open(service(serverRepository = signedIn()))
+        val target = File(tmp.root, "streaming-collections/${userId}_$collectionId.json")
+        withTimeout(5_000) { while (!target.exists()) delay(5) }
+        assertTrue("\"owner\"" in target.readText())
+        fetches.set(0)
+        counts.set(0)
+        return target
+    }
+
+    private fun impatient(repository: ServerRepository = signedIn()) =
+        service(serverRepository = repository).apply { checkWait = 50.milliseconds }
 
     private suspend fun seedAdultTile(): File {
         open(service())
@@ -448,7 +525,7 @@ class StreamingQuickListServiceTest {
         runBlocking {
             val calls = AtomicInteger()
             val other = UUID.randomUUID()
-            for (failure in listOf(InvalidStatusException(401), InvalidStatusException(429), java.io.IOException("fixture"))) {
+            for (failure in listOf(InvalidStatusException(401), InvalidStatusException(403), InvalidStatusException(429))) {
                 calls.set(0)
                 coEvery { itemsApi.getItems(any<GetItemsRequest>()) } coAnswers {
                     calls.incrementAndGet()
@@ -462,6 +539,107 @@ class StreamingQuickListServiceTest {
                 }
                 assertEquals(1, calls.get())
             }
+        }
+
+    @Test
+    fun `One service that fails does not keep the others from loading ahead`() =
+        runBlocking {
+            val asked = mutableListOf<UUID?>()
+            val others = List(2) { UUID.randomUUID() }
+            coEvery { itemsApi.getItems(any<GetItemsRequest>()) } coAnswers {
+                val parent = firstArg<GetItemsRequest>().parentId
+                asked += parent
+                if (parent == others[0]) throw java.io.IOException("fixture")
+                Response(
+                    content = BaseItemDtoQueryResult(items = members, totalRecordCount = members.size, startIndex = 0),
+                    status = 200,
+                    headers = emptyMap(),
+                )
+            }
+            val service = service()
+            val services = listOf(collectionId, others[0], others[1])
+            // The next Home load doesn't start over at once
+            repeat(2) {
+                withTimeout(5_000) { service.schedulePrefetch(userId, services, Duration.ZERO, Duration.ZERO).join() }
+            }
+            assertEquals(services, asked)
+        }
+
+    @Test
+    fun `A tile count the list can never match is fetched for once, not on every Home load`() =
+        runBlocking {
+            // The tile also counts linked episodes, which the list leaves out
+            suspend fun homeLoad(tileCount: Int) =
+                withTimeout(5_000) {
+                    service()
+                        .schedulePrefetch(
+                            userId,
+                            listOf(collectionId),
+                            Duration.ZERO,
+                            Duration.ZERO,
+                            mapOf(collectionId to tileCount),
+                        ).join()
+                    val saved = File(tmp.root, "streaming-collections/${userId}_$collectionId.json")
+                    while (!saved.exists() || "\"childCount\":$tileCount" !in saved.readText()) delay(5)
+                }
+            homeLoad(members.size + 5)
+            assertEquals(1, fetches.get())
+            homeLoad(members.size + 5)
+            assertEquals(1, fetches.get())
+            // A change on the server moves the tile's count, and the list is fetched for it
+            homeLoad(members.size + 6)
+            assertEquals(2, fetches.get())
+        }
+
+    @Test
+    fun `Focusing a tile again soon after its answer expired asks nothing`() =
+        runBlocking {
+            seedAdultTile()
+            var clockNanos = 1_000_000_000L
+            val service = service(serverRepository = repository()).apply { nanoTime = { clockNanos } }
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(1, headerFetches.get())
+            clockNanos += 20_000_000_000L
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(1, headerFetches.get())
+            clockNanos += 11_000_000_000L
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(2, headerFetches.get())
+        }
+
+    @Test
+    fun `When memory runs short only the list used last stays`() =
+        runBlocking {
+            val callbacks = slot<ComponentCallbacks>()
+            val context =
+                mockk<Context> {
+                    every { cacheDir } returns tmp.root
+                    every { registerComponentCallbacks(capture(callbacks)) } just Runs
+                }
+            val service = StreamingQuickListService(context, api, mockk(), mockk(), guard, emptyRepository())
+            newest(service)
+            val other = UUID.randomUUID()
+            coEvery { itemsApi.getItems(match<GetItemsRequest> { it.parentId == other }) } returns
+                Response(
+                    content = BaseItemDtoQueryResult(items = members, totalRecordCount = members.size, startIndex = 0),
+                    status = 200,
+                    headers = emptyMap(),
+                )
+            withTimeout(5_000) {
+                val saved = File(tmp.root, "streaming-collections/${userId}_$collectionId.json")
+                while (!saved.exists()) delay(5)
+                service.newest(userId, other).last()
+                service.awaitLoaded(userId, other)
+                assertEquals(2, service.listsInMemory())
+                (callbacks.captured as ComponentCallbacks2).onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                while (service.listsInMemory() != 1) delay(5)
+            }
+            // The list dropped comes back from disk
+            assertEquals(members.map { it.id }, newest(service))
+            assertEquals(1, fetches.get())
         }
 
     @Test
@@ -953,17 +1131,17 @@ class StreamingQuickListServiceTest {
             onCount = {
                 started.complete(Unit)
                 release.await()
-                throw InvalidStatusException(429)
+                throw InvalidStatusException(403)
             }
             val original = async { runCatching { open(service) }.exceptionOrNull() }
             try {
                 withTimeout(5_000) { started.await() }
                 val handle = service.opening(userId, collectionId)
                 release.complete(Unit)
-                assertEquals(429, (original.await() as? InvalidStatusException)?.status)
+                assertEquals(403, (original.await() as? InvalidStatusException)?.status)
                 val failure = runCatching { newest(service) }.exceptionOrNull()
                 handle.close()
-                assertEquals(429, (failure as? InvalidStatusException)?.status)
+                assertEquals(403, (failure as? InvalidStatusException)?.status)
                 assertEquals(1, counts.get())
                 assertEquals(1, fetches.get())
             } finally {
@@ -1050,9 +1228,9 @@ class StreamingQuickListServiceTest {
         }
 
     @Test
-    fun `Denied or limited checks never serve saved titles or fall through to a second request`() =
+    fun `Denied checks never serve saved titles or fall through to a second request`() =
         runBlocking {
-            for (status in listOf(401, 403, 404, 429)) {
+            for (status in listOf(401, 403, 404)) {
                 val service = service()
                 members = titles(members.size + 1)
                 onCount = {}
@@ -1079,15 +1257,172 @@ class StreamingQuickListServiceTest {
         }
 
     @Test
-    fun `A server outage can reuse an adult snapshot but a TLS failure cannot`() =
+    fun `Only a refusal takes a list away from an adult, not a busy server or a dropped connection`() =
         runBlocking {
             val service = service()
             val before = open(service)
-            onCount = { throw InvalidStatusException(503) }
-            assertEquals(before, open(service))
-            onCount = { throw javax.net.ssl.SSLException("fixture") }
-            assertTrue(runCatching { open(service) }.exceptionOrNull() is javax.net.ssl.SSLException)
+            val failures =
+                listOf(
+                    InvalidStatusException(503),
+                    InvalidStatusException(429),
+                    InvalidStatusException(400),
+                    javax.net.ssl.SSLException("fixture"),
+                    SecureConnectionException("fixture", javax.net.ssl.SSLException("fixture")),
+                )
+            failures.forEach { failure ->
+                onCount = { throw failure }
+                assertEquals(before, open(service))
+            }
+            assertEquals(failures.size, counts.get())
+            assertEquals(1, fetches.get())
+        }
+
+    @Test
+    fun `A kid session still gets no list when its count is turned away`() =
+        runBlocking {
+            kid = KidContentGuard.Session("kid", userId, "rules", 7)
+            val service = service()
+            open(service)
+            val saved = File(tmp.root, "streaming-collections/${userId}_$collectionId.json")
+            withTimeout(5_000) { while (!saved.exists()) delay(5) }
+            for (failure in listOf(InvalidStatusException(429), javax.net.ssl.SSLException("fixture"))) {
+                onCount = { throw failure }
+                assertTrue(runCatching { open(service) }.isFailure)
+            }
             assertEquals(2, counts.get())
+            assertEquals(1, fetches.get())
+        }
+
+    @Test
+    fun `A slow count shows the saved list first and confirms it afterwards`() =
+        runBlocking {
+            saveForAdult()
+            val service = impatient()
+            val answer = CompletableDeferred<Unit>()
+            onCount = { answer.await() }
+            service.opening(userId, collectionId)
+            val shown =
+                withTimeout(5_000) {
+                    service
+                        .newest(userId, collectionId)
+                        .onEach { if (it.complete) answer.complete(Unit) }
+                        .toList()
+                        .filter { it.complete }
+                }
+            assertEquals(2, shown.size)
+            shown.forEach { list -> assertEquals(members.map { it.id }, list.items.map { it.id }) }
+            // No button may build on it before the server has answered
+            assertNull(shown.first().reusable)
+            assertTrue(requireNotNull(shown.last().reusable)())
+            assertEquals(1, counts.get())
+            assertEquals(0, fetches.get())
+        }
+
+    @Test
+    fun `A late count that differs replaces the list on screen`() =
+        runBlocking {
+            saveForAdult()
+            val old = members.map { it.id }
+            members = members + titles(1)
+            val service = impatient()
+            val answer = CompletableDeferred<Unit>()
+            onCount = { answer.await() }
+            service.opening(userId, collectionId)
+            val shown =
+                withTimeout(5_000) {
+                    service
+                        .newest(userId, collectionId)
+                        .onEach { if (it.complete) answer.complete(Unit) }
+                        .toList()
+                        .filter { it.complete }
+                }
+            assertEquals(listOf(old, members.map { it.id }), shown.map { list -> list.items.map { it.id } })
+            assertEquals(members.map { it.id }, newest(service))
+            assertEquals(1, counts.get())
+            assertEquals(1, fetches.get())
+        }
+
+    @Test
+    fun `A late refusal takes the list away for good`() =
+        runBlocking {
+            for (status in listOf(401, 403)) {
+                val file = saveForAdult()
+                val service = impatient()
+                val answer = CompletableDeferred<Unit>()
+                onCount = {
+                    answer.await()
+                    throw InvalidStatusException(status)
+                }
+                service.opening(userId, collectionId)
+                var shown = 0
+                val failure =
+                    runCatching {
+                        withTimeout(5_000) {
+                            service
+                                .newest(userId, collectionId)
+                                .onEach {
+                                    if (it.complete) {
+                                        shown++
+                                        answer.complete(Unit)
+                                    }
+                                }.last()
+                        }
+                    }.exceptionOrNull()
+                assertEquals(status, (failure as? InvalidStatusException)?.status)
+                assertEquals(1, shown)
+                assertEquals(0, service.listsInMemory())
+                assertFalse(file.exists())
+                assertEquals(0, fetches.get())
+                onCount = {}
+            }
+        }
+
+    @Test
+    fun `A list saved on another server or under another policy waits for the server`() =
+        runBlocking {
+            saveForAdult()
+            for (repository in listOf(signedIn(server = UUID.randomUUID()), signedIn(access = policy.copy(enableAllChannels = false)))) {
+                val service = impatient(repository)
+                val answer = CompletableDeferred<Unit>()
+                onCount = { answer.await() }
+                service.opening(userId, collectionId)
+                val complete = AtomicInteger()
+                val page =
+                    async {
+                        service
+                            .newest(userId, collectionId)
+                            .onEach { if (it.complete) complete.incrementAndGet() }
+                            .last()
+                    }
+                delay(400)
+                assertEquals(0, complete.get())
+                answer.complete(Unit)
+                assertEquals(members.map { it.id }, withTimeout(5_000) { page.await() }.items.map { it.id })
+                service.awaitLoaded(userId, collectionId)
+            }
+        }
+
+    @Test
+    fun `A ranking the server would not give is a failure, not an empty list`() =
+        runBlocking {
+            val rows = mockk<JustWatchRowService>()
+            val service = service(rows)
+            open(service)
+            val netflix = requireNotNull(StreamingCollections.justWatch("Netflix"))
+            // Nothing else can rank this one
+            val serverOnly = StreamingCollections.JustWatchLists("fbo", emptyList())
+            for ((lists, failure) in listOf(
+                netflix to InvalidStatusException(429),
+                netflix to InvalidStatusException(403),
+                serverOnly to java.io.IOException("fixture"),
+            )) {
+                coEvery { rows.serviceRanking(userId, lists.code, any()) } throws failure
+                val thrown =
+                    runCatching {
+                        service.rankedProgress(userId, collectionId, lists, StreamingQuickList.POPULAR, GetItemsFilter())
+                    }.exceptionOrNull()
+                assertEquals(failure::class, thrown?.let { it::class })
+            }
             assertEquals(1, fetches.get())
         }
 

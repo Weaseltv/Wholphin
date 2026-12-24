@@ -4,6 +4,7 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.JustWatchHomeList
 import com.github.damontecres.wholphin.ui.HomeItemFields
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -62,8 +63,14 @@ class JustWatchRowService
             val prefs: PrefsEntry,
             val freshness: Long,
             val startedAt: Long,
-            val items: Deferred<Map<UUID, BaseItem>>,
+            val items: Deferred<HomeBatchItems>,
             val failed: AtomicBoolean,
+        )
+
+        /** The titles found, and why the ones in a failed request aren't among them */
+        private class HomeBatchItems(
+            val found: Map<UUID, BaseItem>,
+            val failures: Map<UUID, Exception>,
         )
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -74,6 +81,7 @@ class JustWatchRowService
          * The first [JustWatchHomeList.size] titles ranked by [list] that the member can watch.
          * Merges all 4 [JustWatchHomeList] rows into parallel `GetItems(ids = chunk)` requests.
          * [STREAMING_PREFS_ID] is prefetched after Home finishes refreshing via [prefetchStreamingLists].
+         * A failed request fails only the lists that need one of its titles.
          */
         suspend fun items(
             userId: UUID,
@@ -81,11 +89,16 @@ class JustWatchRowService
         ): List<BaseItem> {
             val prefsEntry = prefsEntry(userId, PREFS_ID)
             val batch = homeBatch(userId, prefsEntry)
-            val itemsById = batch.items.await()
+            val batchItems = batch.items.await()
             val prefs = prefsEntry.deferred.await()
             val ids = parsedIds(prefsEntry, prefs, list.name.lowercase())
-            if (ids.isEmpty()) return emptyList()
-            return ids.mapNotNull { itemsById[it] }.take(list.size)
+            val items = mutableListOf<BaseItem>()
+            for (id in ids) {
+                if (items.size >= list.size) break
+                batchItems.failures[id]?.let { throw it }
+                batchItems.found[id]?.let(items::add)
+            }
+            return items
         }
 
         /** Start reading [STREAMING_PREFS_ID] alongside Home so opening a streaming service skips an RTT. */
@@ -106,10 +119,19 @@ class JustWatchRowService
             movies: Boolean,
         ): List<BaseItem> = ranked(userId, "top_10_${if (movies) "movies" else "shows"}_$code", 10)
 
-        /** Parsed [SERVICE_CODES] map for [userId], cached for the lifetime of the [PREFS_ID] read. */
+        /** Parsed [SERVICE_CODES] map for [userId], or null when it can't be read; cached for the lifetime of the [PREFS_ID] read. */
         internal suspend fun serviceCodes(userId: UUID): Map<String, String>? {
             val entry = prefsEntry(userId, PREFS_ID)
-            val prefs = entry.deferred.await()
+            val prefs =
+                try {
+                    entry.deferred.await()
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    // Not kept as parsed: the next call reads them again
+                    Timber.w(ex, "Couldn't read the streaming service codes")
+                    return null
+                }
             if (entry.serviceCodesParsed) return entry.serviceCodes
             val parsed =
                 runCatching { StreamingCollections.parseServiceCodes(prefs[SERVICE_CODES]) }
@@ -202,24 +224,33 @@ class JustWatchRowService
                                     JustWatchHomeList.entries
                                         .flatMap { parsedIds(prefsEntry, prefs, it.name.lowercase()) }
                                         .distinct()
-                                if (distinctIds.isEmpty()) return@async emptyMap()
+                                val failures = ConcurrentHashMap<UUID, Exception>()
                                 val chunks =
                                     coroutineScope {
                                         distinctIds
                                             .chunked(BATCH_CHUNK_SIZE)
                                             .map { chunk ->
                                                 async {
-                                                    GetItemsRequestHandler
-                                                        .execute(
-                                                            api,
-                                                            GetItemsRequest(
-                                                                userId = userId,
-                                                                ids = chunk,
-                                                                fields = HomeItemFields,
-                                                                imageTypeLimit = 1,
-                                                                enableTotalRecordCount = false,
-                                                            ),
-                                                        ).content.items
+                                                    try {
+                                                        GetItemsRequestHandler
+                                                            .execute(
+                                                                api,
+                                                                GetItemsRequest(
+                                                                    userId = userId,
+                                                                    ids = chunk,
+                                                                    fields = HomeItemFields,
+                                                                    imageTypeLimit = 1,
+                                                                    enableTotalRecordCount = false,
+                                                                ),
+                                                            ).content.items
+                                                    } catch (ex: CancellationException) {
+                                                        throw ex
+                                                    } catch (ex: Exception) {
+                                                        // The next load, or the row's own retry, asks again
+                                                        failed.set(true)
+                                                        chunk.forEach { failures[it] = ex }
+                                                        emptyList()
+                                                    }
                                                 }
                                             }.awaitAll()
                                     }
@@ -229,7 +260,7 @@ class JustWatchRowService
                                         fetched[dto.id] = BaseItem(dto, true)
                                     }
                                 }
-                                fetched
+                                HomeBatchItems(fetched, failures)
                             } catch (ex: Throwable) {
                                 failed.set(true)
                                 throw ex

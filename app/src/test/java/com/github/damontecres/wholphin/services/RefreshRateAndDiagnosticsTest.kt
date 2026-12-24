@@ -48,6 +48,44 @@ class RefreshRateAndDiagnosticsTest {
         assertEquals(3, picked?.modeId)
     }
 
+    private fun pickWithoutResolutionSwitch(vararg modes: DisplayMode) =
+        RefreshRateService.findDisplayMode(
+            displayModes = modes.toList(),
+            streamWidth = 1920,
+            streamHeight = 1080,
+            targetFrameRate = 23.976025f,
+            refreshRateSwitch = true,
+            resolutionSwitch = false,
+        )
+
+    @Test
+    fun `an even multiple or a near rate at a lower resolution never beats the highest resolution`() {
+        val uhd = DisplayMode(modeId = 1, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 59.940f)
+        assertEquals(1, pickWithoutResolutionSwitch(uhd, DisplayMode(2, 1920, 1080, 119.880f))?.modeId)
+        assertEquals(1, pickWithoutResolutionSwitch(uhd, DisplayMode(2, 1920, 1080, 24.000f))?.modeId)
+        // At the highest resolution itself, the even multiple is still the better choice
+        assertEquals(2, pickWithoutResolutionSwitch(uhd, DisplayMode(2, 3840, 2160, 119.880f))?.modeId)
+    }
+
+    @Test
+    fun `an exact rate is still worth a lower resolution`() {
+        val uhd = DisplayMode(modeId = 1, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 59.940f)
+        assertEquals(2, pickWithoutResolutionSwitch(uhd, DisplayMode(2, 1920, 1080, 23.976f))?.modeId)
+    }
+
+    @Test
+    fun `a log that is too long loses its oldest lines, never the header or the newest ones`() {
+        val head = "Send App Logs\n\n=== Playback Diagnostics ===\n"
+        val lines = List(2_000) { "line $it " + "x".repeat(200) }
+        val body = ServerReportService.boundedLogBody(head, lines.joinToString("\n"))
+        assertTrue(body.startsWith(head))
+        assertTrue(body.endsWith(lines.last()))
+        assertTrue(body.length <= ServerReportService.MAX_LOG_UPLOAD_CHARS + 100)
+        val kept = body.removePrefix(head).lines().drop(1)
+        assertEquals(lines.takeLast(kept.size), kept)
+        assertEquals("${head}short", ServerReportService.boundedLogBody(head, "short"))
+    }
+
     @Test
     fun `collapseRepetitiveLines summarizes VideoRenderQualityTracker spam without dropping startup lines`() {
         val input =

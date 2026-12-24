@@ -3,9 +3,11 @@ package com.github.damontecres.wholphin.ui.detail
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
+import com.github.damontecres.wholphin.kids.isStaleSession
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
@@ -39,7 +41,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,11 +49,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.model.api.BaseItemKind
 import timber.log.Timber
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /*
  * The More (MoreHomeRow) page's ViewModel and state, Compose-free (moved unchanged from HomeRowGrid.kt for the
@@ -153,127 +157,193 @@ class HomeRowGridViewModel
                 }
         }
 
-        private val expand = Channel<Unit>(Channel.CONFLATED)
         private val combined = rowConfig is HomeRowConfig.RecentlyAddedCombined || rowConfig is HomeRowConfig.ContinueWatchingCombined
 
+        /** The whole list didn't load. The cards showing stay, and moving near their end tries again. */
+        @Volatile
+        private var failed = false
+
+        /** The viewer was told since the last list that loaded */
+        @Volatile
+        private var told = false
+
+        /** While the server is down, not every move near the end asks it again */
+        @Volatile
+        private var retryPause: Job? = null
+
+        @Volatile
+        private var position = 0
+
+        @Volatile
+        private var loadJob: Job? = null
+        private var randomJob: Job? = null
+        private val _randomWaiting = MutableStateFlow(false)
+
+        /** Random was pressed and waits for the whole list */
+        val randomWaiting: StateFlow<Boolean> = _randomWaiting
+
         fun onPosition(index: Int) {
-            if (!combined || state.value.opening) return
-            val row = state.value.loading as? HomeRowLoadingState.Success ?: return
-            if (index >= row.items.size - 20) expand.trySend(Unit)
+            position = index
+            if (nearEnd()) retry()
+        }
+
+        private fun nearEnd(): Boolean {
+            val row = _state.value.loading as? HomeRowLoadingState.Success ?: return false
+            return position >= row.items.size - RETRY_WITHIN
+        }
+
+        private fun retry() {
+            if (!failed || retryPause?.isActive == true) return
+            failed = false
+            load(from = (_state.value.loading as? HomeRowLoadingState.Success)?.items?.size ?: 0)
         }
 
         init {
-            viewModelScope.launchDefault {
-                when (rowConfig) {
-                    is HomeRowConfig.Genres,
-                    is HomeRowConfig.Studios,
-                    -> {
-                        // Genres & Studios will be looked up by another ViewModel, so just return
+            when (rowConfig) {
+                is HomeRowConfig.Genres,
+                is HomeRowConfig.Studios,
+                -> {
+                    // Genres & Studios will be looked up by another ViewModel
+                    _state.update {
+                        it.copy(
+                            loading =
+                                HomeRowLoadingState.Success(
+                                    title,
+                                    emptyList(),
+                                    rowConfig.viewOptions,
+                                ),
+                        )
+                    }
+                }
+
+                else -> {
+                    load(from = opening?.initialPosition ?: 0)
+                }
+            }
+        }
+
+        /** Whether there are cards to keep after a failed load; tells the viewer the list isn't complete */
+        private suspend fun keepCards(tell: Boolean): Boolean {
+            if (_state.value.loading !is HomeRowLoadingState.Success) return false
+            // A failure behind the first titles may be tried again at once, when the viewer reaches their end
+            retryPause = if (tell) viewModelScope.launch { delay(RETRY_PAUSE) } else null
+            failed = true
+            if (tell && !told) {
+                told = true
+                showToast(context, context.getString(R.string.pinned_server_error))
+            }
+            return true
+        }
+
+        private fun load(from: Int) {
+            loadJob =
+                viewModelScope.launchDefault {
+                    // The rest failing behind the first titles is told only to a viewer who has reached their end
+                    var quiet = false
+                    try {
+                        val preferences = userPreferencesService.getCurrent()
+                        val prefs = preferences.appPreferences.homePagePreferences
+                        serverRepository.currentUserDto?.let { userDto ->
+                            val epoch = serverRepository.sessionEpoch.value
+                            // Latest and combined Next Up do not support stable offsets: the first titles show at once,
+                            // then one request for the whole list adds the rest behind them.
+                            var limit =
+                                if (combined && !_state.value.partial) (from + 36).coerceIn(60, WHOLE_LIST) else WHOLE_LIST
+                            val libraries =
+                                if (combined) {
+                                    emptyList()
+                                } else {
+                                    navDrawerService.state.value.allLibraries
+                                        .ifEmpty { navDrawerService.getAllUserLibraries(userDto.id) }
+                                }
+                            var labels: Job? = null
+                            while (epoch == serverRepository.sessionEpoch.value) {
+                                val whole = limit == WHOLE_LIST
+                                val result =
+                                    homeSettingsService.fetchDataForRow(
+                                        row = rowConfig,
+                                        scope = viewModelScope,
+                                        prefs = prefs,
+                                        userDto = userDto,
+                                        libraries = libraries,
+                                        isRefresh = true,
+                                        limit = limit,
+                                        usePaging = true,
+                                        deferLabels = combined,
+                                    )
+                                if (epoch != serverRepository.sessionEpoch.value) return@launchDefault
+                                if (result is HomeRowLoadingState.Error && keepCards(tell = !quiet || nearEnd())) return@launchDefault
+                                if (!whole && result is HomeRowLoadingState.Success && result.items.isEmpty()) {
+                                    // Dismissed or hidden titles are taken out after the server's limit: more may follow
+                                    limit = WHOLE_LIST
+                                    continue
+                                }
+                                told = false
+                                labels?.cancel()
+                                val shown =
+                                    _state
+                                        .updateAndGet {
+                                            it.copy(
+                                                loading = if (it.partial) it.loading.withRest(result) else result,
+                                                opening = false,
+                                                partial = !whole && result is HomeRowLoadingState.Success,
+                                            )
+                                        }.loading
+                                if (rowConfig is HomeRowConfig.ContinueWatchingCombined && shown is HomeRowLoadingState.Success) {
+                                    labels = loadLabels(shown, userDto.id, epoch)
+                                }
+                                if (whole || result !is HomeRowLoadingState.Success) break
+                                quiet = true
+                                // The first cards draw before the long list arrives
+                                delay(REST_AFTER)
+                                limit = WHOLE_LIST
+                            }
+                        }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error fetching: %s", rowConfig)
+                        if (keepCards(tell = !ex.isStaleSession() && (!quiet || nearEnd()))) return@launchDefault
                         _state.update {
                             it.copy(
                                 loading =
-                                    HomeRowLoadingState.Success(
+                                    HomeRowLoadingState.Error(
                                         title,
-                                        emptyList(),
-                                        rowConfig.viewOptions,
+                                        null,
+                                        ex,
                                     ),
                             )
                         }
-                        return@launchDefault
                     }
-
-                    else -> {}
                 }
+        }
+
+        /** Fill in the library names on [shown]'s cards, unless another list has taken its place by then */
+        private fun loadLabels(
+            shown: HomeRowLoadingState.Success,
+            userId: UUID,
+            epoch: Long,
+        ): Job =
+            viewModelScope.launchIO {
                 try {
-                    val preferences = userPreferencesService.getCurrent()
-                    val prefs = preferences.appPreferences.homePagePreferences
-                    serverRepository.currentUserDto?.let { userDto ->
-                        val epoch = serverRepository.sessionEpoch.value
-                        val from = opening?.initialPosition ?: 0
-                        // Latest and combined Next Up do not support stable offsets. Grow the globally sorted
-                        // prefix as the viewer reaches it, keeping the current grid usable during expansion.
-                        var limit = if (combined) (from + 36).coerceIn(60, 1000) else 1000
-                        val libraries =
-                            if (combined) {
-                                emptyList()
-                            } else {
-                                navDrawerService.state.value.allLibraries
-                                    .ifEmpty { navDrawerService.getAllUserLibraries(userDto.id) }
-                            }
-                        var labels: Job? = null
-                        while (epoch == serverRepository.sessionEpoch.value) {
-                            val result =
-                                homeSettingsService.fetchDataForRow(
-                                    row = rowConfig,
-                                    scope = viewModelScope,
-                                    prefs = prefs,
-                                    userDto = userDto,
-                                    libraries = libraries,
-                                    isRefresh = true,
-                                    limit = limit,
-                                    usePaging = true,
-                                    deferLabels = combined,
-                                )
-                            if (epoch != serverRepository.sessionEpoch.value) return@launchDefault
-                            val previous = (_state.value.loading as? HomeRowLoadingState.Success)?.items
-                            if (combined && previous != null && !_state.value.opening &&
-                                (result !is HomeRowLoadingState.Success || result.items.size < previous.size)
-                            ) {
-                                break
-                            }
-                            _state.update { it.copy(loading = result, opening = false) }
-                            if (rowConfig is HomeRowConfig.ContinueWatchingCombined && result is HomeRowLoadingState.Success) {
-                                labels?.cancel()
-                                labels =
-                                    launch(WholphinDispatchers.IO) {
-                                        try {
-                                            val available =
-                                                navDrawerService.state.value.allLibraries.ifEmpty {
-                                                    navDrawerService.getAllUserLibraries(userDto.id)
-                                                }
-                                            val cards =
-                                                homeSettingsService.resolveItemLibraries(
-                                                    result.items.filterNotNull(),
-                                                    userDto.id,
-                                                    available,
-                                                )
-                                            _state.update {
-                                                if (it.loading !== result || epoch != serverRepository.sessionEpoch.value) {
-                                                    it
-                                                } else {
-                                                    it.copy(loading = result.copy(items = cards))
-                                                }
-                                            }
-                                        } catch (ex: CancellationException) {
-                                            throw ex
-                                        } catch (ex: Exception) {
-                                            Timber.w(ex, "More library labels unavailable")
-                                        }
-                                    }
-                            }
-                            if (!combined || limit == 1000 || result !is HomeRowLoadingState.Success || result.items.size < limit) break
-                            expand.receive()
-                            limit = (limit * 2).coerceAtMost(1000)
+                    val available =
+                        navDrawerService.state.value.allLibraries.ifEmpty {
+                            navDrawerService.getAllUserLibraries(userId)
+                        }
+                    val cards = homeSettingsService.resolveItemLibraries(shown.items.filterNotNull(), userId, available)
+                    _state.update {
+                        if (it.loading !== shown || epoch != serverRepository.sessionEpoch.value) {
+                            it
+                        } else {
+                            it.copy(loading = shown.copy(items = cards))
                         }
                     }
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
-                    Timber.e(ex, "Error fetching: %s", rowConfig)
-                    if (_state.value.loading is HomeRowLoadingState.Success) return@launchDefault
-                    _state.update {
-                        it.copy(
-                            loading =
-                                HomeRowLoadingState.Error(
-                                    title,
-                                    null,
-                                    ex,
-                                ),
-                        )
-                    }
+                    Timber.w(ex, "More library labels unavailable")
                 }
             }
-        }
 
         override fun setWatched(
             position: Int,
@@ -310,26 +380,41 @@ class HomeRowGridViewModel
         }
 
         /**
-         * Navigate to a random item from this row
+         * Navigate to a random item from this row. The first titles alone are only its newest: while the rest is on its
+         * way the pick waits for it, up to [RANDOM_WAIT].
          */
         fun onClickRandom() {
-            viewModelScope.launchIO {
-                try {
-                    val items = (state.value.loading as? HomeRowLoadingState.Success)?.items ?: return@launchIO
+            if (randomJob?.isActive == true) return
+            val page = navigationManager.backStack.lastOrNull()
+            val epoch = serverRepository.sessionEpoch.value
+            randomJob =
+                viewModelScope.launchIO {
+                    try {
+                        if (_state.value.incomplete) {
+                            _randomWaiting.value = true
+                            retry()
+                            withTimeoutOrNull(RANDOM_WAIT) { loadJob?.join() }
+                            _randomWaiting.value = false
+                            // Another page or profile since the press
+                            if (navigationManager.backStack.lastOrNull() !== page || epoch != serverRepository.sessionEpoch.value) {
+                                return@launchIO
+                            }
+                        }
+                        val items = (_state.value.loading as? HomeRowLoadingState.Success)?.items ?: return@launchIO
 
-                    @Suppress("UNCHECKED_CAST")
-                    val random =
-                        (items as? BlockingList<BaseItem?>)?.randomBlocking()
-                            ?: items.filterNotNull().randomOrNull()
-                    Timber.d("Got random item: %s", random?.id)
-                    random?.let { navigateTo(stampDestination(it.destination())) }
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Error getting random")
-                    showToast(context, "Error: ${ex.localizedMessage}")
+                        @Suppress("UNCHECKED_CAST")
+                        val random =
+                            (items as? BlockingList<BaseItem?>)?.randomBlocking()
+                                ?: items.filterNotNull().randomOrNull()
+                        Timber.d("Got random item: %s", random?.id)
+                        random?.let { navigateTo(stampDestination(it.destination())) }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error getting random")
+                        showToast(context, "Error: ${ex.localizedMessage}")
+                    }
                 }
-            }
         }
 
         fun stampDestination(destination: Destination): Destination {
@@ -372,7 +457,40 @@ private val COUNT_AFTER = 300.milliseconds
 /** At most this many cards counted per stop: a screenful and the rows bound beside it */
 private const val MAX_COUNTED = 48
 
+/** This close to the last card (two rows of posters) a list that didn't load is asked for again */
+private const val RETRY_WITHIN = 12
+private val RETRY_PAUSE = 5.seconds
+
+/** The longest list shown */
+private const val WHOLE_LIST = 1_000
+
+/** The whole list is asked for this long after the first titles show */
+private val REST_AFTER = 500.milliseconds
+
+/** How long Random waits for the whole list before it picks from the titles showing */
+private val RANDOM_WAIT = 10.seconds
+
 data class HomeRowGridState(
     val loading: HomeRowLoadingState = HomeRowLoadingState.Pending(StringStringProvider("")),
     val opening: Boolean = false,
-)
+    /** Only the first titles of a longer list, whose rest is still loading (or didn't load) */
+    val partial: Boolean = false,
+) {
+    /** The number of cards isn't the list's total yet */
+    val incomplete: Boolean get() = opening || partial
+}
+
+/**
+ * These cards where they are, then the titles of the whole list ([rest]) that aren't among them: the viewer may already
+ * be moving through them. A show whose card is another one in the whole list (its newest episode, then its season) keeps
+ * the card it has.
+ */
+private fun HomeRowLoadingState.withRest(rest: HomeRowLoadingState): HomeRowLoadingState {
+    if (this !is HomeRowLoadingState.Success || rest !is HomeRowLoadingState.Success) return rest
+    val shownIds = items.mapNotNullTo(HashSet<UUID>()) { it?.id }
+    val restIds = rest.items.mapNotNullTo(HashSet<UUID>()) { it?.id }
+    val replaced = items.filterNotNull().filter { it.id !in restIds }.mapTo(HashSet<UUID>()) { it.data.seriesId ?: it.id }
+    return rest.copy(
+        items = items + rest.items.filter { it != null && it.id !in shownIds && (it.data.seriesId ?: it.id) !in replaced },
+    )
+}

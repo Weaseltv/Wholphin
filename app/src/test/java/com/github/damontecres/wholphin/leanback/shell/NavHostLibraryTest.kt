@@ -13,6 +13,7 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.BackdropResult
 import com.github.damontecres.wholphin.ui.nav.Destination
+import com.github.damontecres.wholphin.util.DeviceMemory
 import io.mockk.mockk
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
@@ -103,7 +104,18 @@ class NavHostLibraryTest {
 
     @Before
     fun setup() {
-        val activity = controller.setup().get()
+        controller.setup()
+        start(DeviceMemory.ROOMY)
+    }
+
+    /** Replaces the host with one for a box of [memory] */
+    private fun restart(memory: DeviceMemory) {
+        host.deactivate()
+        start(memory)
+    }
+
+    private fun start(memory: DeviceMemory) {
+        val activity = controller.get()
         val container = PageContainer(activity)
         activity.setContentView(container)
         val callback =
@@ -149,7 +161,7 @@ class NavHostLibraryTest {
                 ) {}
             }
         host =
-            NavHost(activity.supportFragmentManager, container, callback) { destination, _ ->
+            NavHost(activity.supportFragmentManager, container, callback, memory) { destination, _ ->
                 if (destination is Destination.MediaItem &&
                     (destination.type == BaseItemKind.BOX_SET || destination.type == BaseItemKind.MOVIE)
                 ) {
@@ -224,6 +236,57 @@ class NavHostLibraryTest {
         assertTrue(created[1].isAdded)
         assertSame(created[1], open(libs[1]))
         assertNotSame(created[0], open(libs[0]))
+    }
+
+    @Test
+    fun twoGigabyteBoxKeepsTwoMenuPagesForAMinute() {
+        restart(DeviceMemory.COMPACT)
+        val libs = List(4) { Destination.MediaItem(UUID.randomUUID(), BaseItemKind.COLLECTION_FOLDER, CollectionType.MOVIES) }
+        val created = libs.map { open(it) }
+        assertFalse(created[0].isAdded)
+        assertTrue(created[1].isAdded)
+        assertTrue(created[2].isAdded)
+        assertSame(created[2], open(libs[2]))
+        main.idleFor(Duration.ofSeconds(61))
+        assertFalse(created[1].isAdded)
+        assertFalse(created[3].isAdded)
+        assertSame(created[2], host.top)
+    }
+
+    @Test
+    fun twoGigabyteBoxKeepsEitherACollectionOrAMovie() {
+        restart(DeviceMemory.COMPACT)
+        menuOnlyCollections = true
+        host.apply(listOf(home, collection))
+        advance()
+        val firstCollection = host.top as PopRetainedDetail
+        host.apply(listOf(home, collection, movie))
+        advance()
+        val firstMovie = host.top as PopRetainedDetail
+        host.apply(listOf(home, collection))
+        advance()
+        assertTrue(firstMovie.isAdded)
+        assertTrue(firstMovie.isHidden)
+
+        host.apply(listOf(home))
+        advance()
+        assertTrue(firstCollection.isAdded)
+        assertFalse(firstMovie.isAdded)
+    }
+
+    @Test
+    fun lowMemoryBoxKeepsNoPages() {
+        restart(DeviceMemory.LOW)
+        val first = open(movies)
+        open(shows)
+        assertFalse(first.isAdded)
+        menuOnlyCollections = true
+        host.apply(listOf(home, movie))
+        advance()
+        val firstMovie = host.top
+        host.apply(listOf(home))
+        advance()
+        assertFalse(firstMovie!!.isAdded)
     }
 
     @Test

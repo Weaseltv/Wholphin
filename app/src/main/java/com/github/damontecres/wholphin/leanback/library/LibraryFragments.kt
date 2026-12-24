@@ -669,6 +669,7 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                     content.traceTabSwitch(switchTrace)
                 }
                 viewModel.onResumePage()
+                viewModel.refreshIfStale()
                 // The old tab content was composed again: once its items are there, focus goes into them
                 if (!firstTime && isTopScreen) {
                     val items = (viewModel.state.value.items as? DataLoadingState.Success)?.data
@@ -677,13 +678,15 @@ abstract class TabbedLibraryFragment : LibraryFragment() {
                 foldersByTab.forEach { (i, vm) -> if (i != index) vm.release() }
             }
 
+            override fun onPageShownAgain() = viewModel.refreshIfStale()
+
             override fun onBackPressed(): Boolean = content.onBackPressed()
 
             override fun onPageStyleChanged() {
                 content.pageStyle = pageStyle
             }
 
-            override fun canReuseFromMenu(): Boolean = PerfFeatures.navigation && viewModel.state.value.items is DataLoadingState.Success
+            override fun canReuseFromMenu(): Boolean = PerfFeatures.navigation && viewModel.canKeepTab()
         }
     }
 

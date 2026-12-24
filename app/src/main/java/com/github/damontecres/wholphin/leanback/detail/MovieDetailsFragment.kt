@@ -174,6 +174,7 @@ class MovieDetailsFragment : DetailPageFragment() {
             page = MoviePage(requireContext(), kid = false, kidAccent = pageStyle.accentFor(null))
         }
         viewModel.state.renderWhileVisible { render(it) }
+        viewModel.playWaiting.collectWhileStarted { page?.showPlayWaiting(it) }
     }
 
     override fun onDestroyView() {
@@ -212,10 +213,22 @@ class MovieDetailsFragment : DetailPageFragment() {
 
     override fun onScreenFocus(restoring: Boolean) {
         if (!viewModel.currentSession) return
-        if (!restoring) {
-            page?.firstFocus()?.let {
+        val p = page
+        if (!restoring && p != null) {
+            p.firstFocus()?.let {
                 if (it.isAttachedToWindow && it.requestFocus()) {
-                    page?.checkPlayFocused()
+                    p.checkPlayFocused()
+                    return
+                }
+                if (!it.isAttachedToWindow && p.content.list.isLaidOut) {
+                    // Reopened after Back from a lower row: Play comes back with the next layout ([MoviePage.prepareForReopen]).
+                    // The default focus would take that row, and keep the page scrolled to it
+                    p.content.afterLayout {
+                        if (page === p && isTopScreen && viewModel.currentSession && view?.hasFocus() != true) {
+                            val play = p.firstFocus()
+                            if (play?.isAttachedToWindow != true || !play.requestFocus()) super.onScreenFocus(false)
+                        }
+                    }
                     return
                 }
             }
@@ -280,6 +293,9 @@ class MovieDetailsFragment : DetailPageFragment() {
         private var measuredPlay = false
         private var pendingRowSpecs: List<DetailRowSpec>? = null
         private var rowStaggerRunnable: Runnable? = null
+
+        /** The page was left before all its rows were in: the next [bind] submits them again */
+        private var rowsDropped = false
 
         val header = MovieHeaderView(context, kid).also { if (!kid) showMonitoredTitle(it) }
         private val fitted =
@@ -383,6 +399,11 @@ class MovieDetailsFragment : DetailPageFragment() {
 
         fun firstFocus(): View? = buttons?.restoreTarget ?: kidButtons?.firstFocusView
 
+        fun showPlayWaiting(waiting: Boolean) {
+            buttons?.showWaiting(waiting)
+            kidButtons?.showWaiting(waiting)
+        }
+
         fun prepareForReopen() {
             measuredPlay = false
             cancelPendingRowInsertions()
@@ -391,6 +412,7 @@ class MovieDetailsFragment : DetailPageFragment() {
         }
 
         fun cancelPendingRowInsertions() {
+            if (pendingRowSpecs != null) rowsDropped = true
             rowStaggerRunnable?.let { content.list.removeCallbacks(it) }
             rowStaggerRunnable = null
             pendingRowSpecs = null
@@ -442,7 +464,7 @@ class MovieDetailsFragment : DetailPageFragment() {
             }
             if (deferRows) {
                 if (old == null) content.list.listAdapter.submit(listOf(DetailRowSpec("header", { headerBlock })))
-            } else if (styleChanged || old == null || old.people !== state.people || old.chapters !== state.chapters ||
+            } else if (rowsDropped || styleChanged || old == null || old.people !== state.people || old.chapters !== state.chapters ||
                 old.extras !== state.extras || old.similar !== state.similar || old.discovered !== state.discovered
             ) {
                 bindRows(movie, state, accent, staggerFirst = justVerified)
@@ -558,6 +580,7 @@ class MovieDetailsFragment : DetailPageFragment() {
                 }
             }
             submitRows(rows, staggerFirst)
+            rowsDropped = false
         }
 
         /**
@@ -592,8 +615,7 @@ class MovieDetailsFragment : DetailPageFragment() {
                     override fun run() {
                         val target = pendingRowSpecs ?: return
                         if (page !== this@MoviePage || !isTopScreen || !viewModel.currentSession) {
-                            pendingRowSpecs = null
-                            rowStaggerRunnable = null
+                            cancelPendingRowInsertions()
                             return
                         }
                         val shown =

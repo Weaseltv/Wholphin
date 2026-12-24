@@ -25,6 +25,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.GenreCardView
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.StudioCardView
 import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
+import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
 import com.github.damontecres.wholphin.leanback.widget.dialog.ContextMenuHelper
@@ -67,6 +68,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private lateinit var title: GridTitleView
     private lateinit var content: FrameLayout
     private var grid: CardGridView? = null
+    private var random: AppButton? = null
     private var contentKind = 0
     private var showingOpeningRow = false
     private var moved = false
@@ -114,10 +116,11 @@ class HomeRowGridFragment : DestinationFragment() {
         super.onViewCreated(view, savedInstanceState)
         applyStyle()
         viewModel.navigationLibraries.collectWhileStarted { applyStyle() }
+        viewModel.randomWaiting.collectWhileStarted { random?.isBusy = it }
         viewModel.state.renderWhileVisible {
             val extend = showingOpeningRow && !it.opening && !moved && grid?.grid?.hasFocus() == true
             showingOpeningRow = it.opening
-            render(it.loading, extend)
+            render(it.loading, extend, it.incomplete)
         }
     }
 
@@ -130,6 +133,7 @@ class HomeRowGridFragment : DestinationFragment() {
 
     override fun onDestroyView() {
         grid = null
+        random = null
         contentKind = 0
         shownItems = null
         changesJob?.cancel()
@@ -147,6 +151,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private fun render(
         state: HomeRowLoadingState,
         extend: Boolean,
+        partial: Boolean,
     ) {
         when (state) {
             is HomeRowLoadingState.Error -> {
@@ -161,7 +166,7 @@ class HomeRowGridFragment : DestinationFragment() {
                 when (val config = dest.config) {
                     is HomeRowConfig.Genres -> show(KIND_GENRES) { genreGrid(config.parentId) }
                     is HomeRowConfig.Studios -> show(KIND_STUDIOS) { studioGrid(config.parentId) }
-                    else -> showItems(state, extend)
+                    else -> showItems(state, extend, partial)
                 }
             }
         }
@@ -219,6 +224,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private fun showItems(
         state: HomeRowLoadingState.Success,
         extend: Boolean,
+        partial: Boolean,
     ) {
         val created = contentKind != KIND_ITEMS
         if (created) {
@@ -240,6 +246,7 @@ class HomeRowGridFragment : DestinationFragment() {
                 buttons.addView(
                     faButton(context, R.string.sort_by_random, R.string.fa_dice) { viewModel.onClickRandom() }.also {
                         it.isActionEnabled = state.items.isNotEmpty()
+                        random = it
                     },
                 )
                 column.addView(
@@ -279,6 +286,7 @@ class HomeRowGridFragment : DestinationFragment() {
                     initialPosition = dest.initialPosition,
                 ),
             pageStyle = style,
+            partial = partial,
         )
         if (shownItems !== state.items) {
             shownItems = state.items

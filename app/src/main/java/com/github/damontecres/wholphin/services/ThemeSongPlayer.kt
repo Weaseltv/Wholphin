@@ -58,23 +58,35 @@ class ThemeSongPlayer
         private val state = MutableStateFlow(ThemeSongState())
         private val playRequested = AtomicBoolean(false)
 
-        private val playerLazy =
-            lazy {
-                ExoPlayer
-                    .Builder(context)
-                    .setMediaSourceFactory(
-                        DefaultMediaSourceFactory(
-                            OkHttpDataSource.Factory(authOkHttpClient),
-                        ),
-                    ).build()
-            }
+        internal var createPlayer: () -> Player = {
+            ExoPlayer
+                .Builder(context)
+                .setMediaSourceFactory(
+                    DefaultMediaSourceFactory(
+                        OkHttpDataSource.Factory(authOkHttpClient),
+                    ),
+                ).build()
+        }
+        private val playerLazy = lazy { createPlayer() }
         private val player: Player get() = playerLazy.value
 
-        fun playThemeFor(itemId: UUID) {
+        /** Play the theme song of [itemId] for [owner], the page showing it (see [stop]) */
+        fun playThemeFor(
+            itemId: UUID,
+            owner: Any? = null,
+        ) {
             playRequested.set(true)
             scope.launch {
                 mutex.withLock {
-                    state.value.job?.join()
+                    val previous = state.value
+                    if (previous.job != null && previous.owner !== owner) {
+                        // The page before may not have stopped its song yet, and can't once this one is the owner
+                        previous.job.cancelAndJoin()
+                        stopPlayer()
+                        state.update { ThemeSongState() }
+                    } else {
+                        previous.job?.join()
+                    }
                     val volumeLevel =
                         when (
                             preferences.data
@@ -143,30 +155,34 @@ class ThemeSongPlayer
                         it.copy(
                             itemId = itemId,
                             job = job,
+                            owner = owner,
                         )
                     }
                 }
             }
         }
 
-        fun stop() {
+        /**
+         * Stop the theme song. A page passes itself as [owner] and stops only the song it asked for: a page kept after
+         * Back is destroyed up to 30 s later, when the song playing is another page's. Null stops any song.
+         */
+        fun stop(owner: Any? = null) {
             if (!playRequested.get() && !playerLazy.isInitialized()) return
             scope.launch {
                 mutex.withLock {
+                    if (owner != null && state.value.owner !== owner) return@withLock
                     state.value.job?.cancelAndJoin()
-                    if (playerLazy.isInitialized()) {
-                        withContext(WholphinDispatchers.Main) {
-                            Timber.v("Stopping theme song")
-                            player.stop()
-                        }
-                    }
-                    state.update {
-                        it.copy(
-                            itemId = null,
-                            job = null,
-                        )
-                    }
+                    stopPlayer()
+                    state.update { ThemeSongState() }
                 }
+            }
+        }
+
+        private suspend fun stopPlayer() {
+            if (!playerLazy.isInitialized()) return
+            withContext(WholphinDispatchers.Main) {
+                Timber.v("Stopping theme song")
+                player.stop()
             }
         }
     }
@@ -174,4 +190,6 @@ class ThemeSongPlayer
 data class ThemeSongState(
     val itemId: UUID? = null,
     val job: Job? = null,
+    /** The page the song was asked for by, compared by identity */
+    val owner: Any? = null,
 )

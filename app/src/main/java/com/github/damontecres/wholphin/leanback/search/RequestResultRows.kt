@@ -16,6 +16,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
 import com.github.damontecres.wholphin.leanback.widget.card.DiscoverItemCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
 import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
+import com.github.damontecres.wholphin.ui.discover.RequestsSessionChanged
 import com.github.damontecres.wholphin.ui.search.SearchResult
 
 /** Requests and Search share the same two strips and one progress batch for the original search page. */
@@ -100,6 +101,7 @@ internal class RequestResultRows(
 
         val message =
             when {
+                result is SearchResult.Error && result.ex is RequestsSessionChanged -> context.getString(R.string.unavailable)
                 result is SearchResult.Error -> result.ex.localizedMessage ?: "Error occurred during search"
                 result == SearchResult.Searching -> context.getString(R.string.searching)
                 standalone && result is SearchResult.SuccessSeerr -> context.noResultsText(query, screen.pageStyle.sectionAccent)

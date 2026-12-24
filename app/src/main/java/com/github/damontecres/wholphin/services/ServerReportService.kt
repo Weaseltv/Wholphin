@@ -106,19 +106,23 @@ class ServerReportService
             val header = buildLogHeader("Send App Logs")
             val playbackDiagnostics = playbackDiagnosticsRecorder.formatReport()
             Timber.w(header)
-            val fullBody = header + "\n\n" + playbackDiagnostics + "\n" + logcat
-            val boundedBody =
-                if (fullBody.length > MAX_LOG_UPLOAD_CHARS) {
-                    fullBody.take(MAX_LOG_UPLOAD_CHARS) + "\n... [truncated]"
-                } else {
-                    fullBody
-                }
-            val response by api.clientLogApi.logFile(boundedBody)
+            val body = boundedLogBody(header + "\n\n" + playbackDiagnostics + "\n", logcat)
+            val response by api.clientLogApi.logFile(body)
             showToast(context, "Sent! Filename=${response.fileName}")
         }
 
-        private companion object {
+        internal companion object {
             const val MAX_LOG_UPLOAD_CHARS = 256 * 1024
+
+            /** [head] whole, then as much of [logcat] (oldest line first) as fits, keeping its newest lines */
+            fun boundedLogBody(
+                head: String,
+                logcat: String,
+            ): String {
+                val room = (MAX_LOG_UPLOAD_CHARS - head.length).coerceAtLeast(0)
+                if (logcat.length <= room) return head + logcat
+                return head + "... [older lines truncated]\n" + logcat.takeLast(room).substringAfter('\n')
+            }
         }
     }
 

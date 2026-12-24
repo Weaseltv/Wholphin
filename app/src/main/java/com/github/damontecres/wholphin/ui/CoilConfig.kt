@@ -50,6 +50,8 @@ object CoilConfig {
     @Volatile
     private var installed = false
 
+    val isInstalled: Boolean get() = installed
+
     private fun resolveDiskCacheSizeBytes(configuredBytes: Long): Long =
         if (configuredBytes < AppPreference.ImageDiskCacheSize.min * AppPreference.MEGA_BIT) {
             AppPreference.ImageDiskCacheSize.defaultValue * AppPreference.MEGA_BIT
@@ -60,6 +62,9 @@ object CoilConfig {
     /**
      * Register Coil's singleton factory early during Application.onCreate so DiskLruCache journal
      * warmup can start on IO before MainActivity inflates. Safe to follow with [install].
+     *
+     * Does nothing until [install] has saved the disk cache size once (a new install, or the first start after an
+     * update): guessing the default there would trim a larger cache the user chose.
      */
     fun installEarly(
         context: Context,
@@ -68,9 +73,10 @@ object CoilConfig {
         enableCache: Boolean = true,
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val diskCacheSizeBytes = resolveDiskCacheSizeBytes(prefs.getLong(KEY_DISK_CACHE_SIZE_BYTES, -1L))
+        val savedBytes = prefs.getLong(KEY_DISK_CACHE_SIZE_BYTES, -1L)
+        if (savedBytes < 0L) return
         installInternal(
-            diskCacheSizeBytes = diskCacheSizeBytes,
+            diskCacheSizeBytes = resolveDiskCacheSizeBytes(savedBytes),
             okHttpClientProvider = okHttpClientProvider,
             debugLogging = debugLogging,
             enableCache = enableCache,

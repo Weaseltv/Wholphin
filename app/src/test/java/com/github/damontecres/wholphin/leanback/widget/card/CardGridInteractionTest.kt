@@ -353,6 +353,23 @@ class CardGridInteractionTest {
     }
 
     @Test
+    fun theRestWithARedrawnCardKeepsTheOthersAndFocus() {
+        cards.setCards(all.take(6), presenter, callbacks, partial = true)
+        settle()
+        val selected = card(2)
+        assertTrue(selected.frame.requestFocus())
+        settle()
+        val events = adapterEvents()
+        val updated = all[0].copy(data = all[0].data.copy(name = "Updated"))
+        cards.setCards(listOf(updated) + all.drop(1), presenter, callbacks)
+        settle()
+        assertEquals(listOf("insert 6 6", "change 0 1"), events)
+        assertSame(selected, card(2))
+        assertClickable(2, all[2])
+        assertEquals("Updated", card(0).frame.contentDescription)
+    }
+
+    @Test
     fun aStatusUpdateBeforeThePendingAppendUsesTheNewestCardsAfterScrolling() {
         cards.setCards(all.take(6), presenter, callbacks, partial = true)
         settle()

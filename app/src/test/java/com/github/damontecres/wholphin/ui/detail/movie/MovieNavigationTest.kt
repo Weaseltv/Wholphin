@@ -19,6 +19,7 @@ import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.PeopleFavorites
 import com.github.damontecres.wholphin.services.PerfFeatures
+import com.github.damontecres.wholphin.services.ThemeSongPlayer
 import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -93,6 +94,7 @@ class MovieNavigationTest {
     private var now = 1_000L
     private val memory = MovieDetailsMemory().also { it.nanoTime = { now } }
     private val media = mockk<MediaManagementService>(relaxed = true)
+    private val theme = mockk<ThemeSongPlayer>(relaxed = true)
     private val adult =
         mockk<UserPolicy> {
             every { isDisabled } returns false
@@ -145,7 +147,7 @@ class MovieNavigationTest {
             itemPlaybackRepository = playback,
             streamChoiceService = mockk { coEvery { getPlaybackLanguageChoice(any()) } returns null },
             serverReportService = mockk(),
-            themeSongPlayer = mockk(relaxed = true),
+            themeSongPlayer = theme,
             favoriteWatchManager = favorites,
             peopleFavorites = cast,
             trailerService = trailers,
@@ -275,6 +277,44 @@ class MovieNavigationTest {
         }
 
     @Test
+    fun `a waiting Play says so and survives the page loading again`() =
+        runTest(dispatcher) {
+            val model = open()
+            advanceUntilIdle()
+            val wait = CompletableDeferred<Unit>()
+            beforeFetch = { wait.await() }
+            model.onResume()
+            model.play(0L)
+            runCurrent()
+            assertTrue(model.playWaiting.value)
+            movie = resumeAt(810_000_000L)
+            model.onResume()
+            runCurrent()
+            assertTrue(model.playWaiting.value)
+            verify(exactly = 0) { navigation.navigateTo(any()) }
+            wait.complete(Unit)
+            advanceUntilIdle()
+            // Restart was pressed, so it starts over even though the new read has a resume point
+            verify(exactly = 1) { navigation.navigateTo(any()) }
+            verify(exactly = 1) { navigation.navigateTo(Destination.Playback(id, 0L)) }
+            assertFalse(model.playWaiting.value)
+
+            val again = CompletableDeferred<Unit>()
+            beforeFetch = { again.await() }
+            model.onResume()
+            model.play()
+            runCurrent()
+            assertTrue(model.playWaiting.value)
+            model.cancelPlay()
+            model.onResume()
+            runCurrent()
+            assertFalse(model.playWaiting.value)
+            again.complete(Unit)
+            advanceUntilIdle()
+            verify(exactly = 1) { navigation.navigateTo(any()) }
+        }
+
+    @Test
     fun `Play waits for a version save and Back cancels a waiting click`() =
         runTest(dispatcher) {
             val model = open()
@@ -342,6 +382,20 @@ class MovieNavigationTest {
             assertNull(model.state.value.movie)
             coVerify(exactly = 0) { extras.getExtras(id) }
             verify(exactly = 0) { navigation.navigateTo(any()) }
+        }
+
+    @Test
+    fun `a destroyed page stops only the theme song it asked for`() =
+        runTest(dispatcher) {
+            val model = open()
+            advanceUntilIdle()
+            model.maybePlayThemeSong(id)
+            advanceUntilIdle()
+            model.onKeptOnPop()
+            store.clear()
+            verify(exactly = 1) { theme.playThemeFor(id, model) }
+            verify(atLeast = 1) { theme.stop(model) }
+            verify(exactly = 0) { theme.stop(null) }
         }
 
     @Test

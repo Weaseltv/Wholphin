@@ -162,7 +162,7 @@ class SearchSectionTest {
     }
 
     @Test
-    fun `renamed or unreturned titles in a prepared row never show and a slower term can still supply a match`() =
+    fun `a renamed title in a prepared row shows its new name and titles the server did not return never show`() =
         runTest(dispatcher) {
             val snapshot = titles()
             index.value = snapshot
@@ -176,12 +176,19 @@ class SearchSectionTest {
             }
             launch { section(listOf(BaseItemKind.MOVIE)).run(prepared) }
             runCurrent()
-            assertTrue(results.isEmpty())
+            // Not [show] or [current], which the row's ID check did not ask for
+            assertEquals(listOf(renamed), visible())
+            assertEquals("Changed", visible().single()?.name)
             coVerify(exactly = 1) { lookups.items(profile, match { it.ids == listOf(movie.id) }) }
             server.complete(SearchPage(listOf(current), 1))
             runCurrent()
-            assertEquals(listOf(current), visible())
-            assertEquals(1, results.size)
+            assertEquals(listOf(renamed, current), visible())
+            assertEquals(2, results.size)
+
+            results.clear()
+            coEvery { lookups.items(profile, any()) } returns SearchPage(emptyList(), 0)
+            section(listOf(BaseItemKind.MOVIE)).run(prepared)
+            assertTrue(visible().isEmpty())
         }
 
     @Test
@@ -272,6 +279,34 @@ class SearchSectionTest {
             }
             section().run()
             assertEquals(listOf(movie), visible())
+            // The page can say that the server's own matches are missing
+            assertTrue((results.last() as SearchResult.Success).incomplete)
+        }
+
+    @Test
+    fun `a failed combined ID check asks again for each type instead of hiding fuzzy matches`() =
+        runTest(dispatcher) {
+            index.value = titles()
+            coEvery { lookups.items(profile, any()) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                val ids = request.ids.orEmpty()
+                when {
+                    request.searchTerm != null -> SearchPage(emptyList(), 0)
+                    ids.size == 3 -> error("unavailable")
+                    else -> SearchPage(listOf(movie, show).filter { it.id in ids }, 1)
+                }
+            }
+            section().run()
+            assertEquals(listOf(show, movie), visible())
+
+            // Separate rows share one combined check: each then asks for its own type
+            for ((kind, expected) in listOf(BaseItemKind.MOVIE to movie, BaseItemKind.SERIES to show)) {
+                results.clear()
+                val shared = SearchPhaseCoordinator(profile, "example", types, index.value, null, true, lookups)
+                shared.start(this)
+                section(listOf(kind)).run(coordinator = shared)
+                assertEquals(listOf(expected), visible())
+            }
         }
 
     @Test

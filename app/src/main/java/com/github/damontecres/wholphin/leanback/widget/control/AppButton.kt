@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -92,6 +93,8 @@ open class AppButton
 
         private var glyphColor: Int? = null
         private var iconTint: Int? = null
+        private var busyView: ProgressBar? = null
+        private var busyIcon: View? = null
 
         /** Content height in dp (the old `contentHeight`, `MinButtonSize` 40dp by default) */
         var contentHeightDp: Float = 40f
@@ -191,6 +194,32 @@ open class AppButton
                 surface.actionEnabled = value
             }
 
+        /** True while the button's action is waiting: a small spinner takes its icon's place, at the same size */
+        var isBusy: Boolean
+            get() = busyIcon != null
+            set(value) {
+                if (value == isBusy) return
+                if (value) {
+                    val icon: View = if (glyphView.visibility == View.VISIBLE) glyphView else iconView
+                    val spinner =
+                        busyView ?: ProgressBar(context).also {
+                            busyView = it
+                            it.isIndeterminate = true
+                            it.isFocusable = false
+                            addView(it, indexOfChild(iconView))
+                        }
+                    spinner.layoutParams = LayoutParams(icon.layoutParams as LayoutParams)
+                    spinner.visibility = View.VISIBLE
+                    icon.visibility = View.GONE
+                    busyIcon = icon
+                    applyContentColor(surface.contentColor)
+                } else {
+                    busyView?.visibility = View.GONE
+                    busyIcon?.visibility = View.VISIBLE
+                    busyIcon = null
+                }
+            }
+
         /** The selected state of a [ButtonVariant.CHIP] */
         var isChipSelected: Boolean
             get() = surface.selected
@@ -275,6 +304,7 @@ open class AppButton
             labelView.setTextColor(color)
             iconView.imageTintList = ColorStateList.valueOf(iconTint ?: color)
             glyphView.setTextColor(glyphColor ?: color)
+            busyView?.indeterminateTintList = ColorStateList.valueOf(color)
             onContentColor?.invoke(color)
         }
 

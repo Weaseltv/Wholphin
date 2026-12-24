@@ -35,6 +35,7 @@ import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
+import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.ui.toBaseItems
 import com.github.damontecres.wholphin.ui.util.ResArgStringProvider
 import com.github.damontecres.wholphin.ui.util.ResStringProvider
@@ -142,6 +143,9 @@ class RecommendedViewModel
             var servicesAttached = false
             var services: List<Pair<String, String>> = emptyList()
             val keptRows = mutableSetOf<Int>()
+
+            /** The viewer was told these are saved rows because the server didn't answer */
+            var told = false
             val verified = mutableMapOf<Int, RecommendedRowsMemory.VerifiedRow>()
         }
 
@@ -566,11 +570,12 @@ class RecommendedViewModel
             synchronized(this) {
                 val old = state.value.rows
                 if (!currentSession || refresh !== load || index !in old.indices || old[index].title != result.title) return
-                if (result is HomeRowLoadingState.Error &&
-                    generateSequence(result.exception) { it.cause }.any {
-                        it is InvalidStatusException && (it.status == 401 || it.status == 403)
+                val status =
+                    (result as? HomeRowLoadingState.Error)?.exception?.let { error ->
+                        generateSequence(error) { it.cause }.filterIsInstance<InvalidStatusException>().firstOrNull()?.status
                     }
-                ) {
+                // Signed out: nothing on the page can load
+                if (result is HomeRowLoadingState.Error && status == 401) {
                     memoryKey?.let(rowsMemory::forget)
                     memoryKey = null
                     refresh = null
@@ -579,7 +584,16 @@ class RecommendedViewModel
                     _state.value = RecommendedState(LoadingState.Error(result.localizedMessage))
                     return
                 }
-                if (result !is HomeRowLoadingState.Success && index in load.keptRows) return
+                val refused = status == 403
+                // The titles it had before go too, here and from the page kept for the next visit
+                if (refused) memoryKey?.let(rowsMemory::forget)
+                if (result !is HomeRowLoadingState.Success && index in load.keptRows && !refused) {
+                    if (result is HomeRowLoadingState.Error && serviceCode == null && !load.told) {
+                        load.told = true
+                        viewModelScope.launch { showToast(context, context.getString(R.string.pinned_server_error)) }
+                    }
+                    return
+                }
                 load.keptRows.remove(index)
                 if (PerfFeatures.navigation && verified && result is HomeRowLoadingState.Success) {
                     load.verified[index] = RecommendedRowsMemory.VerifiedRow(load.started, load.changes, serviceCode)

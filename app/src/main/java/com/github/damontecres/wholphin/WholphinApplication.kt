@@ -21,6 +21,7 @@ import com.github.damontecres.wholphin.services.hilt.StandardOkHttpClient
 import com.github.damontecres.wholphin.services.preload.PreloadManager
 import com.github.damontecres.wholphin.ui.CoilConfig
 import com.github.damontecres.wholphin.util.CrashReportSenderFactory
+import com.github.damontecres.wholphin.util.EarlyCrashHandler
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -102,6 +103,12 @@ class WholphinApplication :
             // Overlap DNS resolution with Hilt injection and MainActivity.onCreate with zero OkHttp/Hilt contention.
             startEarlyDnsWarmup()
         }
+        // ACRA itself starts once Home is up. A crash before that starts it on the spot, at no cost to a normal start.
+        if (shouldWarm && BuildConfig.BUILD_TYPE != "benchmark") {
+            Thread.setDefaultUncaughtExceptionHandler(
+                EarlyCrashHandler(Thread.getDefaultUncaughtExceptionHandler(), ::startCrashReporter),
+            )
+        }
         super.onCreate()
         PerfTrace.applicationInjected()
         if (BuildConfig.DEBUG) {
@@ -149,71 +156,83 @@ class WholphinApplication :
             }
         }
         PerfTrace.preloadScheduled()
-        // Product name for the user-visible crash dialog, read from app_name so EVERY
-        // flavor is correct automatically: upstream flavors keep their own name, the
-        // rebranded flavor gets its own. This was hardcoded to "Wholphin", which meant a
-        // rebranded build told the user a product name they had never heard of at the
-        // worst possible moment. Captured out here because the initAcra lambda has its
-        // own receiver and getString would not resolve against the Application inside it.
         if (BuildConfig.BUILD_TYPE == "benchmark") return
-        val productName = getString(R.string.app_name)
         if (!robolectric) {
             // Initialize ACRA off the main thread after cold-start first frame, TLS handshake,
             // and initial Home paint so it never competes with startup CPU/IO.
             applicationIO.launch {
                 delay(ACRA_INIT_DELAY_MS)
-                initAcra {
-                    buildConfigClass = BuildConfig::class.java
-                    reportFormat = StringFormat.JSON
-                    excludeMatchingSharedPreferencesKeys = listOf()
-                    pluginLoader =
-                        SimplePluginLoader(
-                            SimpleValuesCollector::class.java,
-                            PackageManagerCollector::class.java,
-                            CustomDataCollector::class.java,
-                            LogCatCollector::class.java,
-                            SharedPreferencesCollector::class.java,
-                            StacktraceCollector::class.java,
-                            TimeCollector::class.java,
-                            DialogInteraction::class.java,
-                            LimitingReportAdministrator::class.java,
-                            LimiterStartupProcessor::class.java,
-                            UnapprovedStartupProcessor::class.java,
-                            CrashReportSenderFactory::class.java,
-                        )
-                    reportContent =
-                        listOf(
-                            ReportField.ANDROID_VERSION,
-                            ReportField.APP_VERSION_CODE,
-                            ReportField.APP_VERSION_NAME,
-                            ReportField.BRAND,
-                            // ReportField.BUILD_CONFIG,
-                            // ReportField.BUILD,
-                            ReportField.CUSTOM_DATA,
-                            ReportField.LOGCAT,
-                            ReportField.PHONE_MODEL,
-                            ReportField.PRODUCT,
-                            ReportField.REPORT_ID,
-                            ReportField.SHARED_PREFERENCES,
-                            ReportField.STACK_TRACE,
-                            ReportField.USER_COMMENT,
-                            ReportField.USER_CRASH_DATE,
-                        )
-                    dialog {
-                        text =
-                            "$productName has crashed! Would you like to attempt to " +
-                            "send a crash report to your Jellyfin server?"
-                        title = "$productName Crash Report"
-                        positiveButtonText = "Send"
-                        negativeButtonText = "Do not send"
-                    }
-                    reportSendFailureToast = "Crash report failed to send"
-                    reportSendSuccessToast = "Sent crash report!"
-                }
-                ACRA.errorReporter.putCustomData("SDK_INT", Build.VERSION.SDK_INT.toString())
+                startCrashReporter()
             }
         }
         PerfTrace.applicationReady()
+    }
+
+    private val crashReporterLock = Any()
+    private var crashReporterStarted = false
+
+    /** Starts ACRA once: after start-up, or from [EarlyCrashHandler] if the app crashes before that. */
+    private fun startCrashReporter() {
+        synchronized(crashReporterLock) {
+            if (crashReporterStarted) return
+            crashReporterStarted = true
+            // Product name for the user-visible crash dialog, read from app_name so EVERY
+            // flavor is correct automatically: upstream flavors keep their own name, the
+            // rebranded flavor gets its own. This was hardcoded to "Wholphin", which meant a
+            // rebranded build told the user a product name they had never heard of at the
+            // worst possible moment. Captured out here because the initAcra lambda has its
+            // own receiver and getString would not resolve against the Application inside it.
+            val productName = getString(R.string.app_name)
+            initAcra {
+                buildConfigClass = BuildConfig::class.java
+                reportFormat = StringFormat.JSON
+                excludeMatchingSharedPreferencesKeys = listOf()
+                pluginLoader =
+                    SimplePluginLoader(
+                        SimpleValuesCollector::class.java,
+                        PackageManagerCollector::class.java,
+                        CustomDataCollector::class.java,
+                        LogCatCollector::class.java,
+                        SharedPreferencesCollector::class.java,
+                        StacktraceCollector::class.java,
+                        TimeCollector::class.java,
+                        DialogInteraction::class.java,
+                        LimitingReportAdministrator::class.java,
+                        LimiterStartupProcessor::class.java,
+                        UnapprovedStartupProcessor::class.java,
+                        CrashReportSenderFactory::class.java,
+                    )
+                reportContent =
+                    listOf(
+                        ReportField.ANDROID_VERSION,
+                        ReportField.APP_VERSION_CODE,
+                        ReportField.APP_VERSION_NAME,
+                        ReportField.BRAND,
+                        // ReportField.BUILD_CONFIG,
+                        // ReportField.BUILD,
+                        ReportField.CUSTOM_DATA,
+                        ReportField.LOGCAT,
+                        ReportField.PHONE_MODEL,
+                        ReportField.PRODUCT,
+                        ReportField.REPORT_ID,
+                        ReportField.SHARED_PREFERENCES,
+                        ReportField.STACK_TRACE,
+                        ReportField.USER_COMMENT,
+                        ReportField.USER_CRASH_DATE,
+                    )
+                dialog {
+                    text =
+                        "$productName has crashed! Would you like to attempt to " +
+                        "send a crash report to your Jellyfin server?"
+                    title = "$productName Crash Report"
+                    positiveButtonText = "Send"
+                    negativeButtonText = "Do not send"
+                }
+                reportSendFailureToast = "Crash report failed to send"
+                reportSendSuccessToast = "Sent crash report!"
+            }
+            ACRA.errorReporter.putCustomData("SDK_INT", Build.VERSION.SDK_INT.toString())
+        }
     }
 
     private fun startEarlyDnsWarmup() {
@@ -338,7 +357,8 @@ class WholphinApplication :
      * initialization never competes with MainActivity.onCreate() or the TLS handshake.
      */
     internal fun warmCoilDiskCacheAsync() {
-        if (!allowBackgroundWarmup || !coilWarmupStarted.compareAndSet(false, true)) return
+        // Before CoilConfig is installed this would create Coil's default loader for the whole app
+        if (!allowBackgroundWarmup || !CoilConfig.isInstalled || !coilWarmupStarted.compareAndSet(false, true)) return
         applicationIO.launch {
             runCatching {
                 SingletonImageLoader

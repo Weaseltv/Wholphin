@@ -43,6 +43,7 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -90,6 +91,8 @@ class PlaylistViewModel
 
         private val epoch = serverRepository.sessionEpoch.value
         private val fast = PerfFeatures.navigation
+        private var opening: Job? = null
+        private var pendingPlay: Job? = null
 
         init {
             openingPreview()?.let { preview ->
@@ -147,54 +150,81 @@ class PlaylistViewModel
         private fun init() {
             state.update { it.copy(loading = LoadingState.Loading) }
             val user = serverRepository.currentUser
-            viewModelScope.launchDefault {
-                // Break the 4-step serial waterfall: fetch playlist metadata, edit permission, and items in parallel at t = 0
-                val playlistDeferred =
-                    async(WholphinDispatchers.IO) {
-                        api.userLibraryApi
-                            .getItem(itemId)
-                            .content
-                            .let { BaseItem(it, false) }
+            opening =
+                viewModelScope.launchDefault {
+                    // Break the 4-step serial waterfall: fetch playlist metadata, edit permission, and items in parallel at t = 0
+                    val playlistDeferred =
+                        async(WholphinDispatchers.IO) {
+                            api.userLibraryApi
+                                .getItem(itemId)
+                                .content
+                                .let { BaseItem(it, false) }
+                        }
+                    val canEditDeferred =
+                        async(WholphinDispatchers.IO) {
+                            fetchCanEdit(user)
+                        }
+                    val itemsJob =
+                        launch(WholphinDispatchers.IO) {
+                            val libraryDisplayInfo =
+                                user?.let { u ->
+                                    libraryDisplayInfoCache.getCached(u, itemId)
+                                        ?: libraryDisplayInfoCache.getItem(u, itemId)
+                                }
+                            val filter = libraryDisplayInfo?.filter ?: GetItemsFilter()
+                            val sortAndDirection =
+                                libraryDisplayInfo?.sortAndDirection ?: SortAndDirection(
+                                    ItemSortBy.DEFAULT,
+                                    SortOrder.ASCENDING,
+                                )
+                            loadItems(filter, sortAndDirection, persist = false).join()
+                        }
+                    try {
+                        val playlist = playlistDeferred.await()
+                        state.update { it.copy(playlist = playlist, verified = true) }
+                        val canEdit = canEditDeferred.await()
+                        state.update { it.copy(canEdit = canEdit) }
+                        itemsJob.join()
+                        determineMediaType()
+                    } catch (ex: CancellationException) {
+                        playlistDeferred.cancel()
+                        canEditDeferred.cancel()
+                        itemsJob.cancel()
+                        throw ex
+                    } catch (ex: Exception) {
+                        playlistDeferred.cancel()
+                        canEditDeferred.cancel()
+                        itemsJob.cancel()
+                        Timber.e(ex, "Error fetching playlist %s", itemId)
+                        state.update { it.copy(items = emptyList(), loading = LoadingState.Error(ex), verified = false) }
                     }
-                val canEditDeferred =
-                    async(WholphinDispatchers.IO) {
-                        fetchCanEdit(user)
-                    }
-                val itemsJob =
-                    launch(WholphinDispatchers.IO) {
-                        val libraryDisplayInfo =
-                            user?.let { u ->
-                                libraryDisplayInfoCache.getCached(u, itemId)
-                                    ?: libraryDisplayInfoCache.getItem(u, itemId)
-                            }
-                        val filter = libraryDisplayInfo?.filter ?: GetItemsFilter()
-                        val sortAndDirection =
-                            libraryDisplayInfo?.sortAndDirection ?: SortAndDirection(
-                                ItemSortBy.DEFAULT,
-                                SortOrder.ASCENDING,
-                            )
-                        loadItems(filter, sortAndDirection, persist = false).join()
-                    }
-                try {
-                    val playlist = playlistDeferred.await()
-                    state.update { it.copy(playlist = playlist, verified = true) }
-                    val canEdit = canEditDeferred.await()
-                    state.update { it.copy(canEdit = canEdit) }
-                    itemsJob.join()
-                    determineMediaType()
-                } catch (ex: CancellationException) {
-                    playlistDeferred.cancel()
-                    canEditDeferred.cancel()
-                    itemsJob.cancel()
-                    throw ex
-                } catch (ex: Exception) {
-                    playlistDeferred.cancel()
-                    canEditDeferred.cancel()
-                    itemsJob.cancel()
-                    Timber.e(ex, "Error fetching playlist %s", itemId)
-                    state.update { it.copy(items = emptyList(), loading = LoadingState.Error(ex), verified = false) }
                 }
+        }
+
+        /**
+         * Play or Shuffle: at once on a confirmed playlist, else as soon as the page has finished opening (which also
+         * settles its media type and saved sort). A failed read, a changed session or leaving the page drops it.
+         */
+        fun whenVerified(action: (BaseItem) -> Unit) {
+            cancelPendingPlay()
+            val current = state.value
+            if (current.verified) {
+                current.playlist?.let(action)
+                return
             }
+            pendingPlay =
+                viewModelScope.launch {
+                    opening?.join()
+                    val opened = state.value
+                    if (!opened.verified || epoch != serverRepository.sessionEpoch.value) return@launch
+                    pendingPlay = null
+                    opened.playlist?.let(action)
+                }
+        }
+
+        fun cancelPendingPlay() {
+            pendingPlay?.cancel()
+            pendingPlay = null
         }
 
         fun loadItems(

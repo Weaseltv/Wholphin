@@ -20,6 +20,7 @@ import com.github.damontecres.wholphin.kids.onlineNetwork
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.HomePagePreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.DatePlayedService
 import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.HomePageResolvedSettings
 import com.github.damontecres.wholphin.services.HomeSettingsOwner
@@ -27,6 +28,7 @@ import com.github.damontecres.wholphin.services.HomeSettingsService
 import com.github.damontecres.wholphin.services.KidHomeCache
 import com.github.damontecres.wholphin.services.KidHomeCollections
 import com.github.damontecres.wholphin.services.KidHomeSlow
+import com.github.damontecres.wholphin.services.NavDrawerItemState
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.RecentlyAddedShows
 import com.github.damontecres.wholphin.services.SavedHome
@@ -312,6 +314,7 @@ class KidHomeViewModelTest {
 
     private fun viewModel(
         snapshots: SavedHome = mockk(relaxed = true),
+        datesPlayed: DatePlayedService = mockk(relaxed = true),
         preferences: () -> UserPreferences = { homePreferences() },
     ): HomeViewModel {
         preferencesNow = preferences
@@ -322,6 +325,7 @@ class KidHomeViewModelTest {
             serverReportService = mockk(relaxed = true),
             navDrawerService =
                 mockk(relaxed = true) {
+                    every { state } returns MutableStateFlow(NavDrawerItemState())
                     coEvery { getAllUserLibraries(any()) } coAnswers {
                         libraryFailure?.let { throw it }
                         librariesGate?.await()
@@ -330,7 +334,7 @@ class KidHomeViewModelTest {
                 },
             homeSettingsService = homeSettings,
             favoriteWatchManager = mockk(relaxed = true),
-            datePlayedService = mockk(relaxed = true),
+            datePlayedService = datesPlayed,
             backdropService = mockk(relaxed = true),
             preferences = mockk { every { data } returns flow { emit(preferencesNow().appPreferences) } },
             mediaManagementService = mockk(relaxed = true),
@@ -521,6 +525,36 @@ class KidHomeViewModelTest {
         }
 
     @Test
+    fun `Continue Watching loads again after Home only when a saved play date was out of date`() =
+        runTest(dispatcher) {
+            assumeTrue(PerfFeatures.home && BuildConfig.FLAVOR == "weaselfin")
+            withContent.add(HomeRowConfig.ContinueWatchingCombined::class)
+            var outOfDate = false
+            val datesPlayed = mockk<DatePlayedService>(relaxed = true) { coEvery { recheckSaved() } coAnswers { outOfDate } }
+            listener()
+            signIn(user("Avery", PolicyState.ADULT))
+            val vm = viewModel(datesPlayed = datesPlayed)
+            vm.init()
+            advanceUntilIdle()
+
+            fetched.clear()
+            vm.init(reload = true)
+            advanceUntilIdle()
+            val unchanged = fetched.toList()
+            assertEquals(1, unchanged.count { it is HomeRowConfig.ContinueWatchingCombined })
+
+            fetched.clear()
+            outOfDate = true
+            vm.init(reload = true)
+            advanceUntilIdle()
+            // Only that row is asked for once more, in the new order
+            assertEquals(unchanged.size + 1, fetched.size)
+            assertTrue(fetched.last() is HomeRowConfig.ContinueWatchingCombined)
+            assertEquals(LoadingState.Success, vm.state.value.refreshState)
+            vm.close()
+        }
+
+    @Test
     fun `an unchanged adult Home on Back yields to the next click but refreshes when the member stays`() =
         runTest(dispatcher) {
             assumeTrue(PerfFeatures.home && BuildConfig.FLAVOR == "weaselfin")
@@ -591,6 +625,74 @@ class KidHomeViewModelTest {
             vm.prepareService(page, service)
             vm.prepareService(vm.state.value, service)
             coVerify(exactly = 1) { quickLists.prepareFocused(any(), any(), any()) }
+        }
+
+    /** Lets the background recount of the streaming services answer */
+    private val recounted = CompletableDeferred<Unit>()
+
+    /** An adult Home showing [services]' first answer until [recounted] */
+    private fun homeWithServices(services: () -> List<BaseItemDto>): HomeViewModel {
+        coEvery {
+            homeSettings.fetchDataForRow(
+                match { StreamingCollections.isStreamingRow(it) },
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                deferLabels = any(),
+            )
+        } answers {
+            HomeRowLoadingState.Success(StringStringProvider("Streaming"), services().map { BaseItem(it) }, rowType = firstArg())
+        }
+        coEvery { homeSettings.refreshStreamingServicesChildCounts(any()) } coAnswers {
+            recounted.await()
+            services().associate { it.id to 1 }
+        }
+        listener()
+        signIn(user("Avery", PolicyState.ADULT))
+        return viewModel(mockk<SavedHome>(relaxed = true) { coEvery { adultSession() } returns true })
+    }
+
+    private fun HomeViewModel.services() =
+        (
+            state.value.homeRows
+                .single { it is HomeRowLoadingState.Success && it.rowType?.let(StreamingCollections::isStreamingRow) == true }
+                as HomeRowLoadingState.Success
+        ).items.map { it?.name }
+
+    @Test
+    fun `Home adds and drops services once the server has answered with all of them`() =
+        runTest(dispatcher) {
+            assumeTrue(BuildConfig.FLAVOR == "weaselfin")
+            var services = listOf(collection("Netflix"), collection("Emptied"))
+            val vm = homeWithServices { services }
+            vm.init()
+            advanceUntilIdle()
+            assertEquals(listOf("Netflix", "Emptied"), vm.services())
+            services = listOf(collection("New"), collection("Netflix"))
+            recounted.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf("New", "Netflix"), vm.services())
+            vm.close()
+        }
+
+    @Test
+    fun `The services stay put while the member is moving one`() =
+        runTest(dispatcher) {
+            assumeTrue(BuildConfig.FLAVOR == "weaselfin")
+            var services = listOf(collection("Netflix"), collection("Hulu"))
+            val vm = homeWithServices { services }
+            vm.init()
+            advanceUntilIdle()
+            vm.reorderingServices = true
+            services = listOf(collection("New"), collection("Netflix"), collection("Hulu"))
+            recounted.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf("Netflix", "Hulu"), vm.services())
+            vm.close()
         }
 
     @Test

@@ -125,6 +125,13 @@ class MovieViewModel
         private var backdrop: Job? = null
         private var edit: Job? = null
         private var pendingPlay: Job? = null
+
+        /** The position [pendingPlay] was pressed for, as given to [play] */
+        private var pendingPosition: Long? = null
+        private val _playWaiting = MutableStateFlow(false)
+
+        /** A pressed Play is still waiting for the server read or a stream choice being saved */
+        val playWaiting: StateFlow<Boolean> = _playWaiting
         private var pendingAction: Job? = null
         private var loadedRows: LoadedRows? = null
         private var openingConsumed = false
@@ -299,6 +306,8 @@ class MovieViewModel
                     null
                 }
             openingConsumed = true
+            // A Play pressed while the page was still reading waits for the new read instead
+            val pressed = pendingPlay?.isActive == true
             details?.cancel()
             optional?.cancel()
             backdrop?.cancel()
@@ -520,7 +529,10 @@ class MovieViewModel
                                 }
                             }
                     }
-                }.also { details = it }
+                }.also {
+                    details = it
+                    if (pressed) play(pendingPosition)
+                }
         }
 
         /** The optional rows now on the page, loaded for [movie] by requests that began at [stamp] */
@@ -623,7 +635,8 @@ class MovieViewModel
         fun play(positionMs: Long? = null) {
             if (!currentSession || pendingPlay?.isActive == true) return
             val loading = details
-            pendingPlay =
+            pendingPosition = positionMs
+            val play =
                 viewModelScope.launch {
                     if (fast) {
                         loading?.join()
@@ -641,6 +654,9 @@ class MovieViewModel
                     pendingPlay = null
                     navigateTo(Destination.Playback(movie.id, start))
                 }
+            pendingPlay = play
+            _playWaiting.value = play.isActive
+            play.invokeOnCompletion { if (pendingPlay?.isActive != true) _playWaiting.value = false }
         }
 
         /** Leaving the page drops a Play or [whenVerified] action still waiting for the server read */
@@ -777,15 +793,15 @@ class MovieViewModel
         fun maybePlayThemeSong(itemId: UUID) {
             viewModelScope.launchIO {
                 requireSession()
-                themeSongPlayer.playThemeFor(itemId)
+                themeSongPlayer.playThemeFor(itemId, owner = this@MovieViewModel)
                 addCloseable {
-                    themeSongPlayer.stop()
+                    themeSongPlayer.stop(owner = this@MovieViewModel)
                 }
             }
         }
 
         fun release() {
-            themeSongPlayer.stop()
+            themeSongPlayer.stop(owner = this)
         }
 
         fun navigateTo(destination: Destination) {

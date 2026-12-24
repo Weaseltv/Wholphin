@@ -12,6 +12,7 @@ object SeerrReconnectPolicy {
     // A refusal must outlast the server's ten-minute failed-login window.
     const val REFUSAL_COOLDOWN_MS = 15 * 60_000L
     const val FAILURE_COOLDOWN_MS = 60_000L
+    const val CANCELLED_COOLDOWN_MS = 15_000L
     const val THROTTLE_COOLDOWN_MS = 2 * 60_000L
     const val MAX_COOLDOWN_MS = 60 * 60_000L
 

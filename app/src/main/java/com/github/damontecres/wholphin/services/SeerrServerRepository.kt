@@ -25,13 +25,16 @@ import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -87,12 +90,16 @@ class SeerrServerRepository
             runCatching { context.getSharedPreferences(COOKIE_PREFS_NAME, Context.MODE_PRIVATE) }.getOrNull()
         }
 
+        /** The profile whose session [clear] or [set] last saw, whether or not Requests connected for it */
         @Volatile
-        private var lastConnectedUser: CookieScope? = null
+        private var lastSessionUser: CookieScope? = null
 
         private val _connection =
             MutableStateFlow<SeerrConnectionStatus>(SeerrConnectionStatus.NotConfigured)
         val connection: StateFlow<SeerrConnectionStatus> = _connection
+
+        /** When the one automatic retry of a failed or postponed sign-in is due ([retryWhenDue]), or null without one */
+        private val retryAt = MutableStateFlow<Long?>(null)
 
         val current: Flow<CurrentSeerr?> =
             _connection.map {
@@ -241,6 +248,24 @@ class SeerrServerRepository
             }
         }
 
+        /** Removes every saved cookie but [keep]'s; the cached public settings in the same file stay */
+        private fun clearPersistedCookiesExcept(keep: CookieScope?) {
+            runCatching {
+                val prefs = cookiePrefs ?: return
+                val kept = keep?.let { "${it.serverId}|${it.rowId}|${it.userId}|" }
+                val others =
+                    prefs.all.keys.filter { key ->
+                        key.count { it == '|' } == 3 && (kept == null || !key.startsWith(kept))
+                    }
+                if (others.isNotEmpty()) {
+                    prefs
+                        .edit()
+                        .apply { others.forEach { remove(it) } }
+                        .apply()
+                }
+            }
+        }
+
         private fun attachCookiePersistence(
             client: SeerrApiClient,
             user: JellyfinUser,
@@ -255,13 +280,15 @@ class SeerrServerRepository
         }
 
         fun clear() {
-            val previous = lastConnectedUser
-            val current = serverRepository.currentUser
-            if (previous != null && (current == null || current.id != previous.userId || current.serverId != previous.serverId)) {
-                clearPersistedCookiesFor(previous.rowId, previous.serverId)
-                lastConnectedUser = null
+            val previous = lastSessionUser
+            val current = serverRepository.currentUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
+            lastSessionUser = current
+            // No session yet at app start is not a sign-out: the saved cookie is what makes the first connect quick
+            if (current != previous) {
+                requestScope.launch(WholphinDispatchers.IO) { clearPersistedCookiesExcept(current) }
             }
             _connection.update { SeerrConnectionStatus.NotConfigured }
+            retryAt.value = null
             seerrApi.update("", null)
         }
 
@@ -329,7 +356,7 @@ class SeerrServerRepository
                 dropStale()
                 return
             }
-            lastConnectedUser = forUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
+            lastSessionUser = forUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
             _connection.update {
                 SeerrConnectionStatus.Success(
                     CurrentSeerr(server, user, userConfig, publicSettings),
@@ -474,9 +501,44 @@ class SeerrServerRepository
             }
         }
 
+        /** Asks [retryWhenDue] for one more sign-in once the wait [signInCooldown] keeps for [user] is over */
+        private suspend fun scheduleRetry(
+            server: SeerrServer,
+            user: JellyfinUser,
+        ) {
+            val due =
+                signInCooldown.waitEndsAt(server.id, user.rowId)
+                    ?: (System.currentTimeMillis() + SeerrReconnectPolicy.FAILURE_COOLDOWN_MS)
+            if (seerrAllowedFor(user)) retryAt.value = due
+        }
+
+        /**
+         * Runs while the app is in the foreground: signs in once more when the wait after a failed sign-in ends. A retry
+         * that fails too schedules nothing, so an account the server refuses is never tried over and over; the next one
+         * waits for the customer to come back to the app or to pick a profile.
+         */
+        suspend fun retryWhenDue() {
+            retryAt.collectLatest { due ->
+                if (due == null) return@collectLatest
+                delay((due - System.currentTimeMillis()).coerceIn(0L, SeerrReconnectPolicy.MAX_COOLDOWN_MS) + RETRY_MARGIN_MS)
+                // Taking the retry changes [retryAt], which would cancel a sign-in running in here
+                requestScope.launch {
+                    if (retryAt.compareAndSet(due, null)) reconnectIfNeeded(automatic = true)
+                }
+            }
+        }
+
         /** First-time provisioning, user switches and foreground retries share one sign-in gate. */
-        suspend fun connectForUser(user: JellyfinUser): Boolean =
+        suspend fun connectForUser(user: JellyfinUser): Boolean = connectForUser(user, automatic = false)
+
+        /** [automatic]: this is the retry of [retryWhenDue], which is not followed by another one */
+        private suspend fun connectForUser(
+            user: JellyfinUser,
+            automatic: Boolean,
+        ): Boolean =
             connectMutex.withLock {
+                // This sign-in takes the place of a retry still waiting
+                retryAt.value = null
                 if (!seerrAllowedFor(user)) {
                     clearPersistedCookiesFor(user.rowId, user.serverId)
                     clear()
@@ -518,18 +580,33 @@ class SeerrServerRepository
                     val savedCookie = loadPersistedCookie(user, server.url)
                     if (savedCookie != null) {
                         when (tryResumeWithCookie(user, server, account, existing, savedCookie)) {
-                            CookieResumeResult.CONNECTED -> return@withLock true
-                            CookieResumeResult.FAILED -> return@withLock false
-                            CookieResumeResult.EXPIRED -> Unit // Stale cookie cleared; fall through to cooldown-gated login.
+                            CookieResumeResult.CONNECTED -> {
+                                return@withLock true
+                            }
+
+                            CookieResumeResult.FAILED -> {
+                                if (!automatic) scheduleRetry(server, user)
+                                return@withLock false
+                            }
+
+                            CookieResumeResult.EXPIRED -> {
+                                Unit
+                            } // Stale cookie cleared; fall through to cooldown-gated login.
                         }
                     }
                 }
 
                 if (!signInCooldown.begin(server.id, user.rowId)) {
                     Timber.d("Requests sign-in deferred until the retry deadline")
+                    // Nothing was sent, so this doesn't use up the one automatic retry
+                    scheduleRetry(server, user)
                     return@withLock false
                 }
-                if (!seerrAllowedFor(user)) return@withLock false
+                if (!seerrAllowedFor(user)) {
+                    // Nothing was sent
+                    signInCooldown.finish(server.id, user.rowId, null)
+                    return@withLock false
+                }
                 try {
                     seerrApi.update(server.url, account.credential)
                     val client = seerrApi.api
@@ -556,7 +633,9 @@ class SeerrServerRepository
                         refreshPublicSettingsInBackground(client, server, account, userConfig, user, cachedSettings.settings)
                     }
                 } catch (ex: CancellationException) {
-                    // The short in-flight deadline covers an interrupted sign-in.
+                    // A profile change or the closing app stopped this sign-in. The next one need not wait the whole time,
+                    // but the server may still have counted this one. The longer deadline stays for an app that was killed.
+                    if (!currentCoroutineContext().isActive) signInCooldown.cancelled(server.id, user.rowId)
                     throw ex
                 } catch (ex: Exception) {
                     clearPersistedCookie(user, server.url)
@@ -567,6 +646,7 @@ class SeerrServerRepository
                         existing == null -> clear()
                         else -> error(server, existing, ex)
                     }
+                    if (!automatic) scheduleRetry(server, user)
                     return@withLock false
                 }
                 signInCooldown.finish(server.id, user.rowId, null)
@@ -603,7 +683,9 @@ class SeerrServerRepository
             }
         }
 
-        suspend fun reconnectIfNeeded(): Boolean {
+        suspend fun reconnectIfNeeded(): Boolean = reconnectIfNeeded(automatic = false)
+
+        private suspend fun reconnectIfNeeded(automatic: Boolean): Boolean {
             if (BuildConfig.DEFAULT_SEERR_URL.isBlank() &&
                 connection.value is SeerrConnectionStatus.NotConfigured
             ) {
@@ -619,7 +701,7 @@ class SeerrServerRepository
             }
             val user = serverRepository.currentUser ?: return false
             if (!seerrAllowedFor(user)) return false
-            return connectForUser(user)
+            return connectForUser(user, automatic)
         }
 
         suspend fun testConnection(
@@ -653,13 +735,15 @@ class SeerrServerRepository
                 }
             clearPersistedCookiesFor(user.jellyfinUserRowId, serverRepository.currentUser?.serverId)
             val rows = seerrServerDao.deleteUser(user)
-            lastConnectedUser = null
             clear()
             return rows > 0
         }
 
         companion object {
             private const val COOKIE_PREFS_NAME = "seerr_session_cookies"
+
+            /** So a retry never lands just before its own deadline */
+            private const val RETRY_MARGIN_MS = 1_000L
             private const val PUBLIC_SETTINGS_TTL_MS = 24L * 60L * 60L * 1000L
             private const val PUBLIC_SETTINGS_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L
             private const val PUBLIC_SETTINGS_BACKGROUND_DELAY_MS = 5_000L
