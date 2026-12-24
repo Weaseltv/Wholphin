@@ -110,6 +110,12 @@ private const val EPISODE_CAST_WAIT = 200L
 /** Smaller page size for season episodes (75% smaller MEDIA_SOURCES JSON payload on large seasons). */
 private const val EPISODE_PAGE_SIZE = 25
 
+/** Episode pages kept, so going back along a long season doesn't load it again (800 episodes) */
+private const val EPISODE_PAGES_KEPT = 32L
+
+/** A page of episodes is asked for when focus is this close to it, so a held LEFT or RIGHT doesn't meet empty cards */
+private const val EPISODE_READ_AHEAD = 20
+
 /** Coming back to a page reads its list again after this long even if nothing changed here: another device may have */
 private const val RETURN_REFRESH_MS = 30_000L
 
@@ -940,6 +946,7 @@ class SeriesViewModel
             seasonNum: Int?,
             episodeId: UUID?,
             episodeNumber: Int?,
+            startIndex: Int = 0,
         ): EpisodeList {
             val read = listRead()
             val request =
@@ -963,27 +970,94 @@ class SeriesViewModel
                 episodeId,
                 episodeNumber,
             )
-            val pager = ApiRequestPager(api, request, GetEpisodesRequestHandler, viewModelScope, pageSize = EPISODE_PAGE_SIZE)
-            pager.init(((episodeNumber ?: 1) - 1).coerceAtLeast(0))
+            val pager =
+                ApiRequestPager(
+                    api,
+                    request,
+                    GetEpisodesRequestHandler,
+                    viewModelScope,
+                    pageSize = EPISODE_PAGE_SIZE,
+                    cacheSize = EPISODE_PAGES_KEPT,
+                )
+            pager.init((episodeNumber?.minus(1) ?: startIndex).coerceAtLeast(0))
             val initialIndex =
                 if (episodeId != null || episodeNumber != null) {
-                    findIndexByNumberOrIdFast(
-                        targetNum = episodeNumber,
-                        targetId = episodeId,
-                        list = pager,
-                        parentId = seasonId,
-                        parentIndex = seasonNum,
-                    ).coerceAtLeast(0)
+                    findEpisodeIndex(pager, request, episodeId, episodeNumber, seasonId, seasonNum)
+                } else if (pager.isNotEmpty()) {
+                    // Force the page to be fetched
+                    startIndex.coerceIn(0, pager.lastIndex).also { pager.getBlocking(it) }
                 } else {
-                    // Force the first page to be fetched
-                    if (pager.isNotEmpty()) {
-                        pager.getBlocking(0)
-                    }
                     0
                 }
             Timber.v("Loaded ${pager.size} episodes for season $seasonId, initialIndex=$initialIndex")
             episodesRead = read
             return EpisodeList.Success(seasonId, pager, initialIndex)
+        }
+
+        /**
+         * Where an episode is in the season's [pager]. Its number is often not its position (numbers that run on through
+         * the series, missing episodes), and searching a long season page by page would load every episode's media
+         * details. So when the page loaded for its number doesn't hold it, the season's ids and numbers are asked for once.
+         */
+        private suspend fun findEpisodeIndex(
+            pager: ApiRequestPager<GetEpisodesRequest>,
+            request: GetEpisodesRequest,
+            episodeId: UUID?,
+            episodeNumber: Int?,
+            seasonId: UUID,
+            seasonNum: Int?,
+        ): Int {
+            if (pager.size > pager.pageSize) {
+                val loaded =
+                    pager.loadedIndexOf {
+                        if (episodeId !=
+                            null
+                        ) {
+                            it.id == episodeId
+                        } else {
+                            it.indexNumber == episodeNumber && checkParent(seasonId, seasonNum, it)
+                        }
+                    }
+                if (loaded >= 0) return loaded
+                val episodes =
+                    try {
+                        api.tvShowsApi
+                            .getEpisodes(
+                                request.copy(
+                                    fields = listOf(ItemFields.PARENT_ID),
+                                    enableImages = false,
+                                    enableUserData = false,
+                                ),
+                            ).content.items
+                            .map { BaseItem(it) }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Couldn't list the episodes of season %s", seasonId)
+                        emptyList()
+                    }
+                if (episodes.isNotEmpty()) {
+                    val index =
+                        findIndexByNumberOrId(episodeNumber, episodeId, BlockingList.of<BaseItem?>(episodes), seasonId, seasonNum)
+                    // The kid content rules may have left the pager with other positions: then it is searched as before
+                    if (index in pager.indices && pager.getBlocking(index)?.id == episodes[index].id) return index
+                }
+            }
+            return findIndexByNumberOrIdFast(
+                targetNum = episodeNumber,
+                targetId = episodeId,
+                list = pager,
+                parentId = seasonId,
+                parentIndex = seasonNum,
+            ).coerceAtLeast(0)
+        }
+
+        /** Load the episodes on either side of [index] before they are scrolled to */
+        fun readAhead(index: Int) {
+            val pager = (state.value.episodes as? EpisodeList.Success)?.episodes ?: return
+            // Reading a missing item loads its page
+            pager.getOrNull(index + EPISODE_READ_AHEAD)
+            pager.getOrNull(index - EPISODE_READ_AHEAD)
         }
 
         fun loadEpisodes(
@@ -1000,10 +1074,12 @@ class SeriesViewModel
                     )
                 }
             }
+            // The season shown keeps its position, so that part of it is what must be loaded
+            val startIndex = if (currentEpisodes?.seasonId == seasonId) position.value.episodeRowIndex else 0
             viewModelScope.launchIO(ExceptionHandler(true)) {
                 val episodes =
                     try {
-                        loadEpisodesInternal(seasonId, seasonNum, null, null)
+                        loadEpisodesInternal(seasonId, seasonNum, null, null, startIndex)
                     } catch (e: Exception) {
                         Timber.e(e, "Error loading episodes for $seriesId for season $seasonId")
                         EpisodeList.Error(e)

@@ -63,8 +63,11 @@ import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.util.DataLoadingState
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import org.jellyfin.sdk.model.api.PersonKind
 import org.jellyfin.sdk.model.api.UserDto
@@ -145,6 +148,7 @@ class SeriesOverviewFragment : DetailPageFragment() {
 
     override fun hasInitialContent(): Boolean = viewModel.currentSession && viewModel.state.value.series is DataLoadingState.Success
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun onViewCreated(
         view: View,
         savedInstanceState: Bundle?,
@@ -156,10 +160,16 @@ class SeriesOverviewFragment : DetailPageFragment() {
         viewModel.state.renderWhileVisible { render(it) }
         viewModel.position.renderWhileVisible { render(viewModel.state.value) }
         // The focused episode's chosen tracks and (adults) cast, whenever the episode or the list changes
-        // (identity comparisons: comparing pagers by content would read, and so load, every page)
-        combine(viewModel.position, viewModel.state.map { it.episodes }.distinctUntilChanged { a, b -> a === b }) { pos, eps ->
+        // (identity comparisons: comparing pagers by content would read, and so load, every page), and when its page loads
+        val episodeLists =
+            viewModel.state
+                .map { it.episodes }
+                .distinctUntilChanged { a, b -> a === b }
+                .flatMapLatest { eps -> (eps as? EpisodeList.Success)?.episodes?.changes?.map { eps } ?: flowOf(eps) }
+        combine(viewModel.position, episodeLists) { pos, eps ->
+            viewModel.readAhead(pos.episodeRowIndex)
             (eps as? EpisodeList.Success)?.episodes?.getOrNull(pos.episodeRowIndex)
-        }.collectWhileStarted { ep ->
+        }.distinctUntilChanged { a, b -> a === b }.collectWhileStarted { ep ->
             if (ep != null) {
                 viewModel.lookUpChosenTracks(ep.id, ep)
                 // A kid's page has no cast rows (owner 2026-10-23)

@@ -74,6 +74,16 @@ abstract class RequestPager<T>(
     /** Read the already loaded page for a visible card without triggering an adjacent page fetch. */
     internal fun loadedPageAt(index: Int): List<T> = items.let { it.pages[it.pageOf(index)].orEmpty() }
 
+    /** The position of the first already loaded item matching [predicate], without fetching anything; -1 if none does */
+    internal fun loadedIndexOf(predicate: (T) -> Boolean): Int {
+        val loaded = items
+        for ((page, data) in loaded.pages) {
+            val index = data.indexOfFirst(predicate)
+            if (index >= 0) return loaded.startOf(page) + index
+        }
+        return -1
+    }
+
     override operator fun get(index: Int): T? {
         if (index in 0..<totalCount) {
             val item = items[index]
