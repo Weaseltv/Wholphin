@@ -203,10 +203,14 @@ abstract class RequestPager<T>(
         items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
     }
 
-    suspend fun refresh() {
+    /**
+     * Read the loaded pages again, each replacing the old one once it is here, so nothing shown goes blank. Without
+     * [allPages], only the first of them.
+     */
+    suspend fun refresh(allPages: Boolean = false) {
         cachedPages.asMap().keys.toList().forEachIndexed { index, pageNum ->
             if (DEBUG) Timber.v("refresh: pageNum=%s", pageNum)
-            mutex.withLock { fetchPageNumberLocked(pageNum, index == 0) }
+            mutex.withLock { fetchPageNumberLocked(pageNum, allPages || index == 0) }
         }
     }
 

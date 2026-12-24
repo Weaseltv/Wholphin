@@ -110,6 +110,9 @@ private const val EPISODE_CAST_WAIT = 200L
 /** Smaller page size for season episodes (75% smaller MEDIA_SOURCES JSON payload on large seasons). */
 private const val EPISODE_PAGE_SIZE = 25
 
+/** Coming back to a page reads its list again after this long even if nothing changed here: another device may have */
+private const val RETURN_REFRESH_MS = 30_000L
+
 @HiltViewModel(assistedFactory = SeriesViewModel.Factory::class)
 class SeriesViewModel
     @AssistedInject
@@ -175,7 +178,26 @@ class SeriesViewModel
         /** The [TrackChoiceFreshness] mark [cachedPlc] was read at: the player saves choices too, behind this page */
         private var cachedPlcMark = -1L
         private var openedOnce = false
-        private var freshnessWhenLeft: Long = -1L
+
+        /** When a list on the page was read: the [HomeFreshness] mark and the time then */
+        private data class ListRead(
+            val changes: Long,
+            val at: Long,
+        )
+
+        /** Wall clock, as the time since boot may stop while the TV sleeps */
+        internal var now: () -> Long = System::currentTimeMillis
+
+        @Volatile private var seasonsRead: ListRead? = null
+
+        @Volatile private var episodesRead: ListRead? = null
+        private var seasonsRefresh: Job? = null
+        private var episodesRefresh: Job? = null
+
+        private fun listRead() = ListRead(HomeFreshness.mark(), now())
+
+        /** Nothing changed on this device since the list was read, and that was moments ago */
+        private fun ListRead.isRecent() = changes == HomeFreshness.mark() && now() - at in 0 until RETURN_REFRESH_MS
 
         private val memoryKey: MovieDetailsMemory.Key?
             get() {
@@ -505,6 +527,10 @@ class SeriesViewModel
                             verified = true,
                         )
                     }
+                    if (restoredRows?.seasons != null) {
+                        val age = (started - restoredRows.stamp.startedNanos) / 1_000_000L
+                        seasonsRead = ListRead(changes, now() - age)
+                    }
                     PerfTrace.stage("series_ready", token)
                     // Defer heavy 1080p backdrop fetch + Palette decode until after series + seasons are ready
                     // so it never contends with live verification HTTP/2 or first-frame layout.
@@ -716,12 +742,11 @@ class SeriesViewModel
         /** The page is going behind another page (the player, a person, ...) */
         fun onLeavePage() {
             episodeWhenLeft = activePlaybackRegistry.lastEpisode.value
-            freshnessWhenLeft = HomeFreshness.mark()
         }
 
         /**
-         * Back on the page: the season's episodes are loaded again (watched marks, progress) only when something
-         * changed or an episode played. If an episode of this series started playing meanwhile, as when the player's
+         * Back on the page: the season's episodes are read again (watched marks, progress) when something changed or
+         * after a while ([refreshEpisodes]). If an episode of this series started playing meanwhile, as when the player's
          * queue moves on, that episode is selected instead, in its own season.
          */
         fun onBackFromPage(seasonTabIndex: Int) {
@@ -730,7 +755,8 @@ class SeriesViewModel
                 activePlaybackRegistry.lastEpisode.value?.takeIf { it !== episodeWhenLeft && it.seriesId == seriesId }
             val playedSeasonId = played?.seasonId
             if (played == null || playedSeasonId == null) {
-                if (fast && !kidPage && freshnessWhenLeft == HomeFreshness.mark() && state.value.episodes is EpisodeList.Success) {
+                if (fast && !kidPage && state.value.episodes is EpisodeList.Success) {
+                    refreshEpisodes()
                     return
                 }
                 seasons.getOrNull(seasonTabIndex)?.let { loadEpisodes(it.id, it.indexNumber) }
@@ -789,18 +815,49 @@ class SeriesViewModel
                 openedOnce = true
                 return
             }
-            if (fast && !kidPage && freshnessWhenLeft == HomeFreshness.mark()) return
-            state.value.series.successValue?.let {
+            if (fast && !kidPage) {
+                // Not read yet: the page is still opening
+                val read = seasonsRead ?: return
+                if (read.isRecent()) return
+            }
+            refreshSeasons()
+        }
+
+        /** Read the seasons again behind the ones shown (their watched and favorite badges), without moving focus */
+        private fun refreshSeasons() {
+            if (state.value.series.successValue == null) return
+            seasonsRefresh?.cancel()
+            seasonsRefresh =
                 viewModelScope.launchIO {
+                    val read = listRead()
                     val currentSeasons = state.value.seasons
                     if (currentSeasons is ApiRequestPager<*>) {
-                        currentSeasons.refresh()
+                        currentSeasons.refresh(allPages = true)
+                        seasonsRead = read
                     } else {
                         val freshSeasons = getSeasons(null).await()
-                        _state.update { it.copy(seasons = freshSeasons) }
+                        _state.update { if (currentSession) it.copy(seasons = freshSeasons) else it }
                     }
                 }
-            }
+        }
+
+        /**
+         * Read the season's episodes again behind the ones shown, without moving focus, if something changed since they
+         * were read or a while has passed (progress made on another device). Adults only: a kid's page loads them anew.
+         */
+        fun refreshEpisodes() {
+            if (!fast || kidPage || !currentSession || episodesRefresh?.isActive == true) return
+            val shown = state.value.episodes as? EpisodeList.Success ?: return
+            val last = episodesRead ?: return
+            if (last.isRecent()) return
+            if (last.changes != HomeFreshness.mark()) loadSeasonExtras(shown.seasonId)
+            episodesRefresh =
+                viewModelScope.launchIO {
+                    val read = listRead()
+                    shown.episodes.refresh(allPages = true)
+                    // Not if another season was opened meanwhile
+                    if (state.value.episodes === shown) episodesRead = read
+                }
         }
 
         fun release() {
@@ -843,6 +900,7 @@ class SeriesViewModel
         private fun getSeasons(seasonNum: Int?): Deferred<List<BaseItem?>> =
             viewModelScope.async(WholphinDispatchers.IO) {
                 Timber.v("getSeasons for %s", seriesId)
+                val read = listRead()
                 val request =
                     GetItemsRequest(
                         parentId = seriesId,
@@ -873,6 +931,7 @@ class SeriesViewModel
                         viewModelScope,
                         pageSize = 20,
                     ).init(seasonNum ?: 0)
+                seasonsRead = read
                 pager
             }
 
@@ -882,6 +941,7 @@ class SeriesViewModel
             episodeId: UUID?,
             episodeNumber: Int?,
         ): EpisodeList {
+            val read = listRead()
             val request =
                 GetEpisodesRequest(
                     seriesId = seriesId,
@@ -922,6 +982,7 @@ class SeriesViewModel
                     0
                 }
             Timber.v("Loaded ${pager.size} episodes for season $seasonId, initialIndex=$initialIndex")
+            episodesRead = read
             return EpisodeList.Success(seasonId, pager, initialIndex)
         }
 
@@ -949,18 +1010,22 @@ class SeriesViewModel
                     }
                 _state.update { it.copy(episodes = episodes) }
             }
-            if (!kidPage) {
-                val season = state.value.seasons.firstOrNull { it?.id == seasonId }
-                if ((season?.data?.specialFeatureCount ?: 1) > 0) {
-                    viewModelScope.launchIO {
-                        val extras = extrasService.getExtras(seasonId)
-                        _state.update { it.copy(extras = extras) }
-                    }
-                } else if (state.value.extras.isNotEmpty()) {
-                    _state.update { it.copy(extras = emptyList()) }
+            if (!kidPage) loadSeasonExtras(seasonId)
+        }
+
+        private fun loadSeasonExtras(seasonId: UUID) {
+            val season = state.value.seasons.firstOrNull { it?.id == seasonId }
+            if ((season?.data?.specialFeatureCount ?: 1) > 0) {
+                viewModelScope.launchIO {
+                    val extras = extrasService.getExtras(seasonId)
+                    _state.update { it.copy(extras = extras) }
                 }
+            } else if (state.value.extras.isNotEmpty()) {
+                _state.update { it.copy(extras = emptyList()) }
             }
         }
+
+        private fun isSeason(itemId: UUID): Boolean = state.value.seasons.any { it?.id == itemId }
 
         fun setWatched(
             itemId: UUID,
@@ -968,8 +1033,10 @@ class SeriesViewModel
             listIndex: Int?,
         ) = viewModelScope.launch(WholphinDispatchers.IO + ExceptionHandler()) {
             favoriteWatchManager.setWatched(itemId, played)
-            listIndex?.let {
+            if (listIndex != null) {
                 refreshEpisode(itemId, listIndex)
+            } else if (isSeason(itemId)) {
+                refreshSeasons()
             }
         }
 
@@ -1015,6 +1082,8 @@ class SeriesViewModel
                 } else {
                     updateSeries()
                 }
+            } else if (fast && !kidPage && isSeason(itemId)) {
+                refreshSeasons()
             } else {
                 val current = state.value.series.successValue
                 if (fast && !kidPage && current != null) {

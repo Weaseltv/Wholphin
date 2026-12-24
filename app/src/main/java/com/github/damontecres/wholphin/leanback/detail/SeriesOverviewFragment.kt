@@ -191,6 +191,9 @@ class SeriesOverviewFragment : DetailPageFragment() {
             // The player may have saved another audio or subtitle language
             focusedEpisode()?.let { viewModel.lookUpChosenTracks(it.id, it) }
             viewModel.onBackFromPage(position.seasonTabIndex)
+        } else {
+            // The TV or the app coming back with the page still open
+            viewModel.refreshEpisodes()
         }
         if (viewModel.state.value.verified && viewModel.state.value.series is DataLoadingState.Success) {
             resumedPage = true
