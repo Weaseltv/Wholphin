@@ -39,6 +39,7 @@ import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.ui.DEFAULT_PAGE_SIZE
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.ui.collectLatestIn
+import com.github.damontecres.wholphin.ui.components.ViewOptionImageType
 import com.github.damontecres.wholphin.ui.components.ViewOptions
 import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.data.RowColumn
@@ -84,6 +85,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
@@ -140,6 +142,8 @@ class CollectionViewModel
         private var prebuildJob: Job? = null
         private var themeJob: Job? = null
         private var reopenJob: Job? = null
+        private var statusJob: Job? = null
+        private var membersJob: Job? = null
         private var openingHandle: AutoCloseable? = null
 
         @Volatile
@@ -154,6 +158,10 @@ class CollectionViewModel
         private var firstVisibleOpen = true
         private var lastSubmittedBackdropId: UUID? = null
         private var nonStreamingFreshnessMark: Long = HomeFreshness.mark()
+
+        /** The cards have been set to show wide artwork: ask for it from then on. Only the default sends posters alone. */
+        @Volatile
+        private var wideImages = false
 
         @Volatile
         private var skipInitialDataKey: DataKey? = null
@@ -258,7 +266,8 @@ class CollectionViewModel
                     rememberedNonStreamingKey = memKey
                     val restoredPager = createNonStreamingPager(initialSort, initialFilter, typesInCollection, separateTypes = false)
                     restoredPager.restore(snap.window)
-                    skipInitialDataKey = DataKey(initialSort, initialFilter, false, null)
+                    wideImages = snap.wideImages
+                    skipInitialDataKey = DataKey(initialSort, initialFilter, false, null, snap.wideImages)
                     _state.value =
                         CollectionState(
                             collection = snap.collection.copy(data = snap.collection.data.copy(canDelete = false)),
@@ -269,6 +278,7 @@ class CollectionViewModel
                             items = restoredPager,
                             loadingState = LoadingState.Success,
                             verified = false,
+                            statusKnown = false,
                         )
                     earlyMemberStarted = true
                     memberJob = listenForStateUpdates()
@@ -288,6 +298,7 @@ class CollectionViewModel
                             sortAndDirection = initialSort,
                             loadingState = LoadingState.Loading,
                             verified = false,
+                            statusKnown = false,
                         )
                     // Launch non-streaming members at t=0 in parallel with fast header verification!
                     earlyMemberStarted = true
@@ -378,6 +389,7 @@ class CollectionViewModel
                     PerfTrace.stage("collection_metadata_ready", trace)
                     val sameService = earlyService != null && confirmed
                     val sameNonStreaming = earlyNonStreaming != null && !confirmed
+                    val fastHeader = earlyNonStreaming != null && user != null && PerfFeatures.navigation
                     val keepMembers = sameService || sameNonStreaming
                     if (!keepMembers) memberJob?.cancel()
                     if (!confirmed) {
@@ -400,8 +412,21 @@ class CollectionViewModel
                             BuildConfig.FLAVOR == "weaselfin" &&
                                 StreamingCollections.isStreamingCollection(collection.data)
                         val resolvedCollection =
-                            if (sameNonStreaming && collection.data.childCount == null && it.collection?.data?.childCount != null) {
-                                collection.copy(data = collection.data.copy(childCount = it.collection.data.childCount))
+                            if (sameNonStreaming) {
+                                val shown = it.collection?.data
+                                collection.copy(
+                                    data =
+                                        collection.data.copy(
+                                            childCount = collection.data.childCount ?: shown?.childCount,
+                                            // Its watched or favourite state was changed here while the header loaded
+                                            userData =
+                                                if (it.statusKnown) {
+                                                    shown?.userData ?: collection.data.userData
+                                                } else {
+                                                    collection.data.userData
+                                                },
+                                        ),
+                                )
                             } else {
                                 collection
                             }
@@ -438,6 +463,7 @@ class CollectionViewModel
                             items = if (keepMembers) it.items else emptyList(),
                             loadingState = if (keepMembers) it.loadingState else LoadingState.Loading,
                             verified = true,
+                            statusKnown = streaming || !fastHeader || it.statusKnown,
                         )
                     }
                     // A collector released here can now update the verified header's member count.
@@ -474,10 +500,12 @@ class CollectionViewModel
                                         stamp = CollectionDetailsMemory.Stamp(headerFreshnessMark, headerStartedNanos),
                                     ),
                                 )
+                                recheckMembers()
                             }
                         } else if (sameNonStreaming) {
                             saveNonStreamingMemory(headerFreshnessMark, headerStartedNanos)
                         }
+                        if (fastHeader) loadCollectionStatus()
                         // Defer theme song lookup on non-streaming collections so it never competes with first-poster loads.
                         scheduleNonStreamingThemeSong()
                     }
@@ -569,6 +597,8 @@ class CollectionViewModel
                     logoImageUrl = current.logoImageUrl,
                     window = window,
                     stamp = CollectionDetailsMemory.Stamp(freshnessMark, startedNanos),
+                    wideImages =
+                        (pager.request as? GetItemsRequest)?.enableImageTypes?.contains(ViewOptionImageType.THUMB.imageType) == true,
                 ),
             )
         }
@@ -594,6 +624,7 @@ class CollectionViewModel
          * Fast header lookup for non-streaming BoxSets: avoids recursive `ChildCount` + `UserData`
          * scan on `GET /Items/{id}` by running a lightweight `ids` query in parallel with an
          * `isFavorite=true` probe (falling back to `getItem` only if empty or non-BoxSet).
+         * [loadCollectionStatus] asks for the watched state afterwards.
          */
         private suspend fun fastNonStreamingHeader(userId: UUID): BaseItem {
             val headerRequest =
@@ -618,12 +649,18 @@ class CollectionViewModel
                 val headerDeferred = async { GetItemsRequestHandler.execute(api, headerRequest).content.items }
                 val favDeferred =
                     async {
-                        runCatching {
+                        try {
                             GetItemsRequestHandler
                                 .execute(api, favRequest)
                                 .content.items
                                 .any { it.id == itemId }
-                        }.getOrDefault(false)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            // Unknown, which isn't the same as not a favourite
+                            Timber.w(ex, "Couldn't tell whether collection %s is a favourite", itemId)
+                            null
+                        }
                     }
                 val found = headerDeferred.await().singleOrNull { it.id == itemId && it.type == BaseItemKind.BOX_SET }
                 if (found == null) {
@@ -637,25 +674,127 @@ class CollectionViewModel
                     return@coroutineScope BaseItem(full, false)
                 }
                 val isFavorite = favDeferred.await()
+                val userData =
+                    found.userData ?: state.value.collection
+                        ?.data
+                        ?.userData
                 val resolved =
-                    if (isFavorite) {
-                        found.copy(
-                            userData =
-                                found.userData?.copy(isFavorite = true)
+                    found.copy(
+                        userData =
+                            if (isFavorite == null) {
+                                userData
+                            } else {
+                                userData?.copy(isFavorite = isFavorite)
                                     ?: UserItemDataDto(
                                         playbackPositionTicks = 0L,
                                         playCount = 0,
-                                        isFavorite = true,
+                                        isFavorite = isFavorite,
                                         played = false,
                                         key = found.id.toString(),
                                         itemId = found.id,
-                                    ),
-                        )
-                    } else {
-                        found
-                    }
+                                    )
+                            },
+                    )
                 BaseItem(resolved, false)
             }
+        }
+
+        /** The collection's own watched and favourite state, which the server counts from its members: never waited for */
+        private fun loadCollectionStatus(): Job {
+            statusJob?.takeIf { it.isActive }?.let { return it }
+            val userId = serverRepository.currentUser?.id
+            return viewModelScope
+                .launchIO {
+                    try {
+                        if (userId == null || sessionEpoch != serverRepository.sessionEpoch.value) return@launchIO
+                        val request =
+                            GetItemsRequest(
+                                userId = userId,
+                                ids = listOf(itemId),
+                                enableUserData = true,
+                                enableImages = false,
+                                enableTotalRecordCount = false,
+                            )
+                        val userData =
+                            GetItemsRequestHandler
+                                .execute(api, request)
+                                .content.items
+                                .firstOrNull { it.id == itemId }
+                                ?.userData ?: return@launchIO
+                        currentCoroutineContext().ensureActive()
+                        if (sessionEpoch != serverRepository.sessionEpoch.value || serverRepository.currentUser?.id != userId) {
+                            return@launchIO
+                        }
+                        _state.update { s ->
+                            val shown = s.collection?.takeIf { !s.isStreaming } ?: return@update s
+                            s.copy(collection = shown.withUserData(userData), statusKnown = true)
+                        }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Couldn't load the state of collection %s", itemId)
+                    }
+                }.also { statusJob = it }
+        }
+
+        /** Before the menu opens: give the collection's watched and favourite state a moment to arrive */
+        suspend fun awaitCollectionStatus() {
+            if (state.value.statusKnown) return
+            withTimeoutOrNull(STATUS_WAIT_MS) { loadCollectionStatus().join() }
+        }
+
+        /**
+         * The page came back with the titles it had: ask quietly for changes made on another device, which
+         * [HomeFreshness] can't know about, and change the cards in place only when something differs.
+         */
+        private fun recheckMembers() {
+            membersJob?.cancel()
+            val before = state.value
+            val freshness = HomeFreshness.mark()
+            val started = collectionDetailsMemory.nanoTime()
+
+            fun current(s: CollectionState) =
+                sessionEpoch == serverRepository.sessionEpoch.value && s.verified && !s.isStreaming &&
+                    s.itemFilter == before.itemFilter && s.sortAndDirection == before.sortAndDirection &&
+                    s.viewOptions.separateTypes == before.viewOptions.separateTypes
+
+            membersJob =
+                viewModelScope.launchIO {
+                    try {
+                        if (before.viewOptions.separateTypes) {
+                            before.separateItems.forEach { (type, row) ->
+                                if (row !is HomeRowLoadingState.Success) return@forEach
+                                val shown = row.items as? ApiRequestPager<*> ?: return@forEach
+                                val fresh = fetchItems(before.sortAndDirection, before.itemFilter, listOf(type))
+                                if (fresh.size == shown.size && fresh.loadedPageAt(0) == shown.loadedPageAt(0)) return@forEach
+                                _state.update {
+                                    if (current(it) && it.separateItems[type] === row) {
+                                        it.copy(separateItems = it.separateItems + (type to row.copy(items = fresh)))
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }
+                            return@launchIO
+                        }
+                        val pager = before.items as? ApiRequestPager<*> ?: return@launchIO
+                        if (!pager.refreshLoaded()) return@launchIO
+                        _state.update {
+                            val shown = it.collection
+                            if (current(it) && it.items === pager && shown != null && it.itemFilter == GetItemsFilter()) {
+                                it.copy(collection = shown.copy(data = shown.data.copy(childCount = pager.size)))
+                            } else {
+                                it
+                            }
+                        }
+                        val now = state.value
+                        if (current(now) && now.items === pager) saveNonStreamingMemory(freshness, started)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Couldn't check collection %s for changes", itemId)
+                    }
+                }
         }
 
         private suspend fun resolveNonStreamingFallback(userId: UUID): BaseItem {
@@ -715,6 +854,7 @@ class CollectionViewModel
 
         internal fun onKeptOnPop() {
             recheckJob?.cancel()
+            membersJob?.cancel()
             prebuildJob?.cancel()
             themeJob?.cancel()
             themeJob = null
@@ -760,6 +900,8 @@ class CollectionViewModel
                 firstVisibleOpen = true
                 focusedPosition = 0
                 lastSubmittedBackdropId = null
+                recheckMembers()
+                loadCollectionStatus()
                 return true
             }
 
@@ -913,11 +1055,15 @@ class CollectionViewModel
                 var firstLoad = true
                 state
                     .map {
+                        if (!it.isStreaming && it.viewOptions.cardViewOptions.imageType != ViewOptionImageType.PRIMARY) {
+                            wideImages = true
+                        }
                         DataKey(
                             it.sortAndDirection,
                             it.itemFilter,
                             it.viewOptions.separateTypes,
                             it.quickList,
+                            wideImages,
                         )
                     }.distinctUntilChanged()
                     .collectLatest { key ->
@@ -930,6 +1076,7 @@ class CollectionViewModel
                         }
                         skipInitialDataKey = null
                         recheckJob?.cancel()
+                        membersJob?.cancel()
                         try {
                             updateData(sort, filter, separateTypes, quickList, skipDebounce = isFirstLoad)
                         } catch (ex: CancellationException) {
@@ -991,6 +1138,7 @@ class CollectionViewModel
                 val ready = localSelection(selected, filter, quickList)
                 if (ready != null && sameTitles(selected.items, ready.items)) {
                     // The button already published this exact selection. Only newly visible statuses need work.
+                    _state.update { if (current(it) && it.quickListLoading != null) it.copy(quickListLoading = null) else it }
                     if (current(state.value)) recheckStatus(deferMs = RECHECK_DEFER_MS)
                     return
                 }
@@ -1392,7 +1540,15 @@ class CollectionViewModel
                     sortBy = sort?.let { listOf(sort.sort) },
                     sortOrder = sort?.let { listOf(sort.direction) },
                     fields = if (trimNonStreaming) NonStreamingGridFields else SlimItemFields,
-                    enableImageTypes = if (trimNonStreaming) listOf(ImageType.PRIMARY) else null,
+                    enableImageTypes =
+                        when {
+                            !trimNonStreaming -> null
+
+                            // A wide card falls back to the title's backdrop
+                            wideImages -> listOf(ImageType.PRIMARY, ImageType.THUMB, ImageType.BACKDROP)
+
+                            else -> listOf(ImageType.PRIMARY)
+                        },
                     imageTypeLimit = if (trimNonStreaming) 1 else null,
                 ).let {
                     val filtered = filter?.applyTo(it, false) ?: it
@@ -1730,6 +1886,8 @@ class CollectionViewModel
             val current = state.value
             if (itemId == current.collection?.id) {
                 collectionDetailsMemory.forgetItem(this.itemId)
+                // An answer from before this change must not replace it
+                statusJob?.cancel()
                 refreshCollection()
             } else if (current.items !is ApiRequestPager<*> && !current.viewOptions.separateTypes) {
                 // A streaming list (NEW, Popular, Trending, Top 10) is a plain list with no page to fetch again: show the
@@ -1763,7 +1921,7 @@ class CollectionViewModel
                         .getItem(itemId)
                         .content
                         .let { BaseItem(it, false) }
-                _state.update { it.copy(collection = collection) }
+                _state.update { it.copy(collection = collection, statusKnown = true) }
             }
         }
 
@@ -1856,6 +2014,7 @@ class CollectionViewModel
             private const val NON_STREAMING_PAGE_SIZE = 48
             private const val RECHECK_DEFER_MS = 150L
             private const val THEME_SONG_DEFER_MS = 300L
+            private const val STATUS_WAIT_MS = 3_000L
 
             private val NonStreamingHeaderFields =
                 listOf(
@@ -1898,6 +2057,8 @@ data class CollectionState(
     val justWatch: StreamingCollections.JustWatchLists? = null,
     /** True once the server header lookup has confirmed this collection for the active session. */
     val verified: Boolean = false,
+    /** Whether [collection]'s watched and favourite state is the server's answer, not a tile's or a guess. */
+    val statusKnown: Boolean = true,
 ) {
     val isStreaming: Boolean
         get() = BuildConfig.FLAVOR == "weaselfin" && collection?.data?.let(StreamingCollections::isStreamingCollection) == true
@@ -2043,6 +2204,7 @@ private data class DataKey(
     val filter: GetItemsFilter,
     val separateTypes: Boolean,
     val quickList: StreamingQuickList?,
+    val wideImages: Boolean,
 )
 
 private val StreamingDefaultSort = SortAndDirection(ItemSortBy.PREMIERE_DATE, SortOrder.DESCENDING)

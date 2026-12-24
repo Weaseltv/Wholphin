@@ -3,6 +3,8 @@ package com.github.damontecres.wholphin.ui.detail
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModelStore
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.LibraryDisplayInfoDao
@@ -44,6 +46,7 @@ import io.mockk.unmockkObject
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -96,6 +99,7 @@ class StreamingCollectionViewModelTest {
     private val store = ViewModelStore()
     private var collectionTag = StreamingCollections.TAG
     private var currentSnapshot = true
+    private var preferences: Preferences = emptyPreferences()
     private var movieId = UUID.randomUUID()
     private val collectionId = UUID.randomUUID()
     private val user =
@@ -142,7 +146,7 @@ class StreamingCollectionViewModelTest {
 
     private fun create(): CollectionViewModel {
         val dataStore = mockk<DataStore<Preferences>>()
-        every { dataStore.data } returns MutableStateFlow(emptyPreferences())
+        every { dataStore.data } returns MutableStateFlow(preferences)
         return CollectionViewModel(
             context = mockk(relaxed = true),
             api = api,
@@ -1073,6 +1077,152 @@ class StreamingCollectionViewModelTest {
             store.clear()
             val afterMutation = create()
             assertEquals(LoadingState.Loading, afterMutation.state.value.loadingState)
+        }
+
+    /** Opens an ordinary collection's page from its tile, as an adult */
+    private fun openBoxSet(tileStatus: UserItemDataDto? = null): BaseItemDto {
+        val boxSet = BaseItemDto(id = collectionId, name = "Marvel Collection", type = BaseItemKind.BOX_SET, tags = emptyList())
+        every { repository.currentUser } returns user.copy(policyState = PolicyState.ADULT)
+        every { repository.currentUserDto } returns adultUserDto()
+        every { nav.backStack } returns mutableListOf(Destination.MediaItem(BaseItem(boxSet.copy(userData = tileStatus), false)))
+        return boxSet
+    }
+
+    private fun status(
+        played: Boolean,
+        favorite: Boolean,
+    ) = UserItemDataDto(
+        playbackPositionTicks = 0L,
+        playCount = 0,
+        isFavorite = favorite,
+        played = played,
+        key = collectionId.toString(),
+        itemId = collectionId,
+    )
+
+    private fun isStatusRequest(request: GetItemsRequest) = request.ids == listOf(collectionId) && request.enableUserData == true
+
+    @Test
+    fun `an ordinary collection learns its watched state without holding up the page`() =
+        runTest(dispatcher) {
+            val boxSet = openBoxSet()
+            coEvery { GetItemsRequestHandler.execute(api, match { it.ids == listOf(collectionId) }) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                when {
+                    isStatusRequest(request) -> {
+                        delay(1_000)
+                        successQueryResult(listOf(boxSet.copy(userData = status(played = true, favorite = false))))
+                    }
+
+                    request.isFavorite == true -> {
+                        successQueryResult()
+                    }
+
+                    else -> {
+                        successQueryResult(listOf(boxSet))
+                    }
+                }
+            }
+            val vm = create()
+            testScheduler.advanceTimeBy(500)
+            assertTrue(vm.state.value.verified)
+            assertEquals(1, vm.state.value.items.size)
+            // The menu may not call it unwatched yet
+            assertFalse(vm.state.value.statusKnown)
+            vm.awaitCollectionStatus()
+            assertTrue(vm.state.value.statusKnown)
+            assertEquals(
+                true,
+                vm.state.value.collection
+                    ?.played,
+            )
+        }
+
+    @Test
+    fun `a failed favourite lookup does not read as not a favourite`() =
+        runTest(dispatcher) {
+            val boxSet = openBoxSet(tileStatus = status(played = false, favorite = true))
+            coEvery { GetItemsRequestHandler.execute(api, match { it.ids == listOf(collectionId) }) } answers {
+                val request = secondArg<GetItemsRequest>()
+                if (isStatusRequest(request) || request.isFavorite == true) error("offline")
+                successQueryResult(listOf(boxSet))
+            }
+            val vm = create()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.verified)
+            assertEquals(
+                true,
+                vm.state.value.collection
+                    ?.favorite,
+            )
+            assertFalse(vm.state.value.statusKnown)
+        }
+
+    @Test
+    fun `cards set to wide artwork ask for it`() =
+        runTest(dispatcher) {
+            val boxSet = openBoxSet()
+            preferences =
+                preferencesOf(
+                    stringPreferencesKey("${user.id}_${CollectionViewModel.VIEW_OPTIONS_KEY}") to
+                        """{"cardViewOptions":{"imageType":"THUMB"}}""",
+                )
+            coEvery { GetItemsRequestHandler.execute(api, match { it.ids == listOf(collectionId) }) } returns
+                successQueryResult(listOf(boxSet))
+            create()
+            advanceUntilIdle()
+            val members = requests.last { it.parentId == collectionId }
+            assertTrue(ImageType.THUMB in members.enableImageTypes.orEmpty())
+            assertTrue(ImageType.BACKDROP in members.enableImageTypes.orEmpty())
+
+            // A page kept with its artwork isn't loaded again when the saved options arrive
+            store.clear()
+            val before = requests.count { it.parentId == collectionId && it.limit != 1 }
+            val reopened = create()
+            assertEquals(LoadingState.Success, reopened.state.value.loadingState)
+            val kept = reopened.state.value.items
+            advanceUntilIdle()
+            assertSame(kept, reopened.state.value.items)
+            // Only the quiet check
+            assertEquals(before + 1, requests.count { it.parentId == collectionId && it.limit != 1 })
+        }
+
+    @Test
+    fun `an ordinary collection reopened from memory shows a title added on another device`() =
+        runTest(dispatcher) {
+            val boxSet = openBoxSet()
+            val titles = mutableListOf(BaseItemDto(id = movieId, name = "Test movie", type = BaseItemKind.MOVIE))
+            coEvery { GetItemsRequestHandler.execute(api, match { it.ids == listOf(collectionId) }) } returns
+                successQueryResult(listOf(boxSet))
+            coEvery { GetItemsRequestHandler.execute(api, match { it.parentId == collectionId }) } answers {
+                successQueryResult(titles.toList())
+            }
+            create()
+            advanceUntilIdle()
+            store.clear()
+
+            val added = UUID.randomUUID()
+            titles.add(BaseItemDto(id = added, name = "Added on the phone", type = BaseItemKind.MOVIE))
+            val reopened = create()
+            assertEquals(LoadingState.Success, reopened.state.value.loadingState)
+            assertEquals(
+                listOf(movieId),
+                reopened.state.value.items
+                    .map { it?.id },
+            )
+            advanceUntilIdle()
+            assertEquals(LoadingState.Success, reopened.state.value.loadingState)
+            assertEquals(
+                listOf(movieId, added),
+                reopened.state.value.items
+                    .map { it?.id },
+            )
+            assertEquals(
+                2,
+                reopened.state.value.collection
+                    ?.data
+                    ?.childCount,
+            )
         }
 
     @Test

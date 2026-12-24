@@ -77,6 +77,8 @@ class CollectionDetailsMemory
             val logoImageUrl: String?,
             val window: RequestPager.Window<BaseItem>?,
             val stamp: Stamp,
+            /** Whether [window]'s titles were asked for with their wide artwork */
+            val wideImages: Boolean = false,
         )
 
         internal var nanoTime: () -> Long = System::nanoTime

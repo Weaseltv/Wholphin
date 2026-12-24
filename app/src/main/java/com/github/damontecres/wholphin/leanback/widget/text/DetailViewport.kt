@@ -341,8 +341,16 @@ class DetailPageLayout(
 class FittedDetailHeaderLayout(
     context: Context,
     private val reservedHeightDp: Float? = null,
-    private val firstRowHeightDp: Float? = null,
+    firstRowHeightDp: Float? = null,
 ) : ViewGroup(context) {
+    /** Changes when the page learns the real size of its first row after it was built; null for the measured one */
+    var firstRowHeightDp: Float? = firstRowHeightDp
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
     private var viewport: DetailViewport? = null
     private val onViewportChanged: () -> Unit = { requestLayout() }
 
