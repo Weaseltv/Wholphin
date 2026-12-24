@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -116,6 +117,9 @@ class SeriesOverviewFragment : DetailPageFragment() {
     /** The season tab chosen: focus its first episode once its episodes load (`requestFocusAfterSeason`) */
     private var requestFocusAfterSeason = false
 
+    /** No key pressed on the page yet, so its episode still takes focus from whatever had it while the episodes loaded */
+    private var untouched = true
+
     private val position: SeriesOverviewPosition get() = viewModel.position.value
 
     private fun episodes(): List<BaseItem?>? = (viewModel.state.value.episodes as? EpisodeList.Success)?.episodes
@@ -217,6 +221,12 @@ class SeriesOverviewFragment : DetailPageFragment() {
             resumedPage = false
             viewModel.release()
         }
+    }
+
+    override fun onPreviewKeyEvent(event: KeyEvent): Boolean {
+        // Not the end or the repeats of the press that opened the page
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) untouched = false
+        return super.onPreviewKeyEvent(event)
     }
 
     override fun onPageStyleChanged(style: PageStyle) {
@@ -763,7 +773,12 @@ class SeriesOverviewFragment : DetailPageFragment() {
                         adapter.setItems(eps.episodes)
                         if (!newList) {
                             strip.doOnPreDraw {
-                                if (isTopScreen && !content.viewport.hasFocus()) requestInitialFocus(strip)
+                                if (isTopScreen && content.viewport.hasFocus() && untouched) {
+                                    // The season page showed before its episodes: focus went to Play or a tab meanwhile
+                                    strip.requestFocus()
+                                } else if (isTopScreen && !content.viewport.hasFocus()) {
+                                    requestInitialFocus(strip)
+                                }
                             }
                         }
                         // Select the page's episode with the new list, so the page's first focus (which can come before
