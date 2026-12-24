@@ -212,10 +212,19 @@ class MovieDetailsFragment : DetailPageFragment() {
 
     override fun onScreenFocus(restoring: Boolean) {
         if (!viewModel.currentSession) return
-        if (!restoring) {
-            page?.firstFocus()?.let {
+        val p = page
+        if (!restoring && p != null) {
+            p.firstFocus()?.let {
                 if (it.isAttachedToWindow && it.requestFocus()) {
-                    page?.checkPlayFocused()
+                    p.checkPlayFocused()
+                    return
+                }
+                if (!it.isAttachedToWindow && p.content.list.isLaidOut) {
+                    // Reopened after Back from a lower row: Play comes back with the next layout ([MoviePage.prepareForReopen]).
+                    // The default focus would take that row, and keep the page scrolled to it
+                    p.content.afterLayout {
+                        if (page === p && isTopScreen && viewModel.currentSession) p.firstFocus()?.let(::requestInitialFocus)
+                    }
                     return
                 }
             }
