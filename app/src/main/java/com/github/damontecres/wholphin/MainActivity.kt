@@ -40,6 +40,7 @@ import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.AppUpgradeHandler
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.DatePlayedInvalidationService
+import com.github.damontecres.wholphin.services.DeviceProfileService
 import com.github.damontecres.wholphin.services.HomeSettingsService
 import com.github.damontecres.wholphin.services.IntentResult
 import com.github.damontecres.wholphin.services.IntentService
@@ -181,6 +182,9 @@ class MainActivity :
 
     @Inject
     lateinit var keepScreenOnService: dagger.Lazy<KeepScreenOnService>
+
+    @Inject
+    lateinit var deviceProfileService: dagger.Lazy<DeviceProfileService>
 
     @Inject lateinit var requestStatusRepository: com.github.damontecres.wholphin.services.RequestStatusRepository
     private var requestStatusJob: Job? = null
@@ -390,6 +394,12 @@ class MainActivity :
         latestNextUpSchedulerService.get()
         serverEventListener.get()
         datePlayedInvalidationService.get()
+        // The first look at the TV's codecs takes a while: do it before the first Play, once Home has settled
+        lifecycleScope.launchDefault {
+            setupNavigationManager.backStackFlow.first { it.lastOrNull() is SetupDestination.AppContent }
+            delay(CODEC_CHECK_DELAY_MS)
+            deviceProfileService.get().mediaCodecCapabilitiesTest.supportsAVC()
+        }
     }
 
     /** Retained pages have already fired their per-view markers. Observe this entry independently. */
@@ -675,6 +685,7 @@ class MainActivity :
         private val UPDATE_CHECK_INTERVAL = 1.hours
         private const val INITIAL_UPDATE_CHECK_DELAY_MS = 2_000L
         private const val DEFERRED_SERVICES_DELAY_MS = 2_200L
+        private const val CODEC_CHECK_DELAY_MS = 3_000L
         private const val KEY_EXTERNAL_PLAYER = "extPlayer"
 
         /** The last preferences read in this process, so pages a recreated activity restores can read them at once */
