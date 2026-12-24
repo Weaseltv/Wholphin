@@ -18,9 +18,8 @@ import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -110,14 +109,11 @@ class UserSwitchListener
                     }
             }
             context.lifecycleScope.launchDefault {
+                // Per profile: a profile without a language must reset the one the last profile chose
                 serverRepository.currentUserFlow
-                    .map { it?.uiLanguage }
-                    .distinctUntilChanged()
-                    .collect { uiLanguage ->
-                        if (serverRepository.currentUser != null) {
-                            applyLocaleIfChanged(uiLanguage)
-                        }
-                    }
+                    .filterNotNull()
+                    .distinctUntilChangedBy { Triple(it.serverId, it.id, it.uiLanguage) }
+                    .collect { applyLocaleIfChanged(it.uiLanguage) }
             }
         }
 
