@@ -46,6 +46,19 @@ class SeerrSignInCooldown
                 true
             }
 
+        /** When the wait [begin] last refused for ends, or null without one */
+        suspend fun waitEndsAt(
+            serverId: Int,
+            userId: Int,
+        ): Long? =
+            withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis()
+                listOf("server.$serverId", "server.$serverId.user.$userId")
+                    .map { preferences.getLong(it, 0) }
+                    .filterNot { SeerrReconnectPolicy.mayRetry(it, now) }
+                    .maxOrNull()
+            }
+
         suspend fun finish(
             serverId: Int,
             userId: Int,

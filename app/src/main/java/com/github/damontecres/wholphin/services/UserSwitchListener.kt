@@ -5,8 +5,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.JellyfinUser
@@ -69,6 +71,9 @@ class UserSwitchListener
                         }
                     },
                 )
+                context.lifecycleScope.launch {
+                    context.repeatOnLifecycle(Lifecycle.State.STARTED) { seerrServerRepository.retryWhenDue() }
+                }
             }
             if (BuildConfig.KID_PROFILES_ENABLED) {
                 context.lifecycleScope.launchDefault { rebuildOnCeilingChange() }

@@ -4,6 +4,8 @@ import android.app.Application
 import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnectException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +27,7 @@ class SeerrSignInCooldownTest {
 
             assertFalse(freshGate().begin(1, 7))
             assertFalse(freshGate().begin(1, 8))
+            assertTrue(freshGate().waitEndsAt(1, 8)!! > System.currentTimeMillis() + 290_000L)
             assertTrue(freshGate().begin(2, 7))
         }
 
@@ -48,7 +51,9 @@ class SeerrSignInCooldownTest {
             val gate = freshGate()
             assertTrue(gate.begin(1, 7))
             assertFalse(freshGate().begin(1, 7))
+            assertNotNull(freshGate().waitEndsAt(1, 7))
             gate.finish(1, 7, null)
+            assertNull(freshGate().waitEndsAt(1, 7))
             assertTrue(freshGate().begin(1, 7))
         }
 }
