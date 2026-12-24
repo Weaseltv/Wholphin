@@ -117,7 +117,7 @@ class HomeRowGridFragment : DestinationFragment() {
         viewModel.state.renderWhileVisible {
             val extend = showingOpeningRow && !it.opening && !moved && grid?.grid?.hasFocus() == true
             showingOpeningRow = it.opening
-            render(it.loading, extend)
+            render(it.loading, extend, it.incomplete)
         }
     }
 
@@ -147,6 +147,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private fun render(
         state: HomeRowLoadingState,
         extend: Boolean,
+        partial: Boolean,
     ) {
         when (state) {
             is HomeRowLoadingState.Error -> {
@@ -161,7 +162,7 @@ class HomeRowGridFragment : DestinationFragment() {
                 when (val config = dest.config) {
                     is HomeRowConfig.Genres -> show(KIND_GENRES) { genreGrid(config.parentId) }
                     is HomeRowConfig.Studios -> show(KIND_STUDIOS) { studioGrid(config.parentId) }
-                    else -> showItems(state, extend)
+                    else -> showItems(state, extend, partial)
                 }
             }
         }
@@ -219,6 +220,7 @@ class HomeRowGridFragment : DestinationFragment() {
     private fun showItems(
         state: HomeRowLoadingState.Success,
         extend: Boolean,
+        partial: Boolean,
     ) {
         val created = contentKind != KIND_ITEMS
         if (created) {
@@ -279,6 +281,7 @@ class HomeRowGridFragment : DestinationFragment() {
                     initialPosition = dest.initialPosition,
                 ),
             pageStyle = style,
+            partial = partial,
         )
         if (shownItems !== state.items) {
             shownItems = state.items

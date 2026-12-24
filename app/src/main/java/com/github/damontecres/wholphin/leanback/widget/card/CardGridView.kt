@@ -265,7 +265,9 @@ class CardGridView(
             grid.adapter = typed
         }
         if (grid.width > 0) typed.cellWidthPx = grid.cellWidthFor(grid.width)
-        if (initialized && samePresenter && typed === existing && replaceChanged(typed, items, retainPrefix, rebindTop, extending)) {
+        if (initialized && samePresenter && typed === existing &&
+            replaceChanged(typed, items, retainPrefix, rebindTop, extending, advanceFromPreview)
+        ) {
             // Kept the unchanged cards and notified the adapter of the rest.
         } else if (!initialized && items.isNotEmpty()) {
             // The first time there are cards: start at the initial position
@@ -338,12 +340,24 @@ class CardGridView(
         retainPrefix: Boolean,
         rebindTop: Boolean,
         extending: Boolean,
+        advanceFromPreview: Boolean,
     ): Boolean {
         val old = adapter.items
         if (items === old || items is RequestPager<*> || old is RequestPager<*>) return false
         if (extending && old.extendedBy(items)) {
             if (!adapter.append(items)) return false
             PerfTrace.stage("grid_tail_inserted")
+            return true
+        }
+        if (extending && !advanceFromPreview && items.size > old.size && old.isNotEmpty() && old.size == adapter.itemCount &&
+            old.indices.all { old[it]?.gridId == items[it]?.gridId }
+        ) {
+            // The same cards first, some as new copies (a badge that loaded meanwhile): draw those again and insert the rest
+            val redrawn = old.indices.filter { old[it] !== items[it] }
+            adapter.replaceItems(items.subList(0, old.size))
+            if (!adapter.append(items)) return false
+            pendingChanged.addAll(redrawn)
+            if (grid.scrollState == RecyclerView.SCROLL_STATE_IDLE) refreshChanged()
             return true
         }
 
