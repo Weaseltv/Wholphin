@@ -335,7 +335,7 @@ class RecommendedNavigationTest {
             open()
             advanceUntilIdle()
             now = 31_000_000_000L
-            beforeResponse = { throw InvalidStatusException(403) }
+            beforeResponse = { throw InvalidStatusException(401) }
             val denied = open()
             advanceUntilIdle()
             assertTrue(denied.state.value.loading is LoadingState.Error)
@@ -353,6 +353,30 @@ class RecommendedNavigationTest {
             wait.complete(Unit)
             advanceUntilIdle()
             assertEquals(LoadingState.Success, retried.state.value.loading)
+        }
+
+    @Test
+    fun `one refused row loses its titles and leaves the others alone`() =
+        runTest(dispatcher) {
+            val shown = open()
+            advanceUntilIdle()
+            val rows = shown.state.value.rows.size
+            now = 31_000_000_000L
+            beforeResponse = { if (it.sortBy == listOf(ItemSortBy.DATE_CREATED)) throw InvalidStatusException(403) }
+            val reopened = open()
+            advanceUntilIdle()
+            assertEquals(LoadingState.Success, reopened.state.value.loading)
+            assertEquals(rows, reopened.state.value.rows.size)
+            assertEquals(
+                1,
+                reopened.state.value.rows
+                    .count { it is HomeRowLoadingState.Error },
+            )
+            assertEquals(
+                rows - 1,
+                reopened.state.value.rows
+                    .count { it is HomeRowLoadingState.Success },
+            )
         }
 
     @Test
