@@ -176,14 +176,15 @@ abstract class DetailPageFragment : DestinationFragment() {
     protected fun showError(
         message: String?,
         exception: Throwable?,
+        onRetry: (() -> Unit)? = null,
     ) {
         loadingView?.visibility = View.GONE
         content?.visibility = View.GONE
         errorView?.let { root.removeView(it) }
-        val view = ErrorView(requireContext(), message, exception, onSendLogs = errorViewModel::sendLogs)
+        val view = ErrorView(requireContext(), message, exception, onSendLogs = errorViewModel::sendLogs, onRetry = onRetry)
         errorView = view
         root.addView(view, FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        requestInitialFocus(view.sendLogsButton)
+        requestInitialFocus(view.retryButton ?: view.sendLogsButton)
     }
 
     /**

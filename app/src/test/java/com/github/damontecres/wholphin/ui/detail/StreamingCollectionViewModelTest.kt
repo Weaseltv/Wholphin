@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.ui.detail
 
+import android.widget.Toast
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -42,7 +43,9 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -732,6 +735,135 @@ class StreamingCollectionViewModelTest {
                 vm.state.value.items
                     .isEmpty(),
             )
+        }
+
+    /** Runs [block] with the message counted instead of shown */
+    private suspend fun countingMessages(block: suspend (Toast) -> Unit) {
+        val toast = mockk<Toast>(relaxed = true)
+        mockkStatic(Toast::class)
+        try {
+            every { Toast.makeText(any(), any<CharSequence>(), any()) } returns toast
+            block(toast)
+        } finally {
+            unmockkStatic(Toast::class)
+        }
+    }
+
+    @Test
+    fun `a whole list that fails to load falls back to the server's sorted pages`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } returns
+                successQueryResult(listOf(service))
+            every { quickLists.newest(user.id, collectionId, null) } returns flow { throw java.io.IOException("fixture") }
+            val vm = create()
+            advanceUntilIdle()
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            assertEquals(StreamingQuickList.NEW, vm.state.value.quickList)
+            assertNull(vm.state.value.quickListLoading)
+            assertEquals(1, vm.state.value.items.size)
+            assertTrue(requests.any { it.parentId == collectionId })
+        }
+
+    @Test
+    fun `Try again loads the titles of a page that ended on an error`() =
+        runTest(dispatcher) {
+            val vm = openService()
+            currentSnapshot = false
+            every { quickLists.newest(user.id, collectionId, null) } returns flow { throw InvalidStatusException(403) }
+            vm.changeFilter(movies)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.loadingState is LoadingState.Error)
+            assertTrue(vm.state.value.canRetry)
+            every { quickLists.newest(user.id, collectionId, null) } returns
+                flowOf(StreamingQuickListService.Progress(members, complete = true, memberTotal = members.size, reusable = { true }))
+            vm.retry()
+            advanceUntilIdle()
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+            assertEquals(listOf(members[0].id, members[2].id), ids(vm))
+        }
+
+    @Test
+    fun `a ranking that fails says so once and keeps the titles without another request`() =
+        runTest(dispatcher) {
+            countingMessages { toast ->
+                val vm = openService()
+                val before = requests.size
+                val list = StreamingQuickList.POPULAR
+                coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } throws InvalidStatusException(429)
+                vm.changeQuickList(list)
+                advanceUntilIdle()
+                assertEquals(LoadingState.Success, vm.state.value.loadingState)
+                assertEquals(StreamingQuickList.NEW, vm.state.value.quickList)
+                assertNull(vm.state.value.quickListLoading)
+                assertEquals(members.map { it.id }, ids(vm))
+                assertEquals(before, requests.size)
+                verify(exactly = 1) { toast.show() }
+                verify(exactly = 1) { quickLists.newest(any(), any(), any()) }
+                coVerify(exactly = 1) { quickLists.rankedProgress(any(), any(), any(), any(), any()) }
+                // The buttons go on working
+                vm.changeFilter(movies)
+                advanceUntilIdle()
+                assertEquals(listOf(members[0].id, members[2].id), ids(vm))
+            }
+        }
+
+    @Test
+    fun `a type button on an expired ranking goes back with its titles when the ranking fails`() =
+        runTest(dispatcher) {
+            countingMessages {
+                val vm = openService()
+                val list = StreamingQuickList.TRENDING
+                var fresh = true
+                coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } returns
+                    StreamingQuickListService.Progress(members, complete = true, memberTotal = members.size, reusable = { fresh })
+                vm.changeQuickList(list)
+                advanceUntilIdle()
+                fresh = false
+                coEvery { quickLists.rankedProgress(user.id, collectionId, any(), list, any()) } throws java.io.IOException("fixture")
+                vm.changeFilter(shows)
+                advanceUntilIdle()
+                assertEquals(list, vm.state.value.quickList)
+                assertEquals(GetItemsFilter(), vm.state.value.itemFilter)
+                assertEquals(members.map { it.id }, ids(vm))
+                assertEquals(LoadingState.Success, vm.state.value.loadingState)
+                assertNull(vm.state.value.quickListLoading)
+                coVerify(exactly = 2) { quickLists.rankedProgress(any(), any(), any(), any(), any()) }
+            }
+        }
+
+    @Test
+    fun `a service opened with a saved filter shows how many titles it has`() =
+        runTest(dispatcher) {
+            val service = selectService()
+            val favorites = GetItemsFilter(favorite = true)
+            every { quickLists.canFilterLocally(favorites) } returns false
+            saved.value = LibraryDisplayInfo(user, collectionId, ItemSortBy.PREMIERE_DATE, SortOrder.DESCENDING, favorites, null)
+            coEvery { GetItemsRequestHandler.execute(api, match { it.tags?.contains(StreamingCollections.TAG) == true }) } returns
+                successQueryResult(listOf(service))
+            val counted = CompletableDeferred<Unit>()
+            every { quickLists.opening(user.id, collectionId) } returns
+                StreamingQuickListService.Opening(
+                    null,
+                    {
+                        counted.await()
+                        97
+                    },
+                ) {}
+            val vm = create()
+            advanceUntilIdle()
+            assertEquals(favorites, vm.state.value.itemFilter)
+            assertEquals(LoadingState.Success, vm.state.value.loadingState)
+
+            fun shownCount() =
+                vm.state.value.collection
+                    ?.data
+                    ?.childCount
+            // The tile's count until the server's own answer is in
+            assertEquals(99, shownCount())
+            counted.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(97, shownCount())
         }
 
     @Test
