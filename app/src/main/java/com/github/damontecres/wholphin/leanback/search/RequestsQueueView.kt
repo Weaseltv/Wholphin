@@ -189,6 +189,9 @@ internal class RequestsQueueView(
         }
     }
 
+    /** The page was left for the menu: show the queue from its top next time */
+    fun startOver() = list.scrollToPosition(0)
+
     private var owner: LifecycleOwner? = null
 
     init {
@@ -885,26 +888,32 @@ internal class RequestsQueueView(
             b: Int,
         ) {
             val centerY = paddingTop + (b - t - paddingTop - paddingBottom) / 2
-            val startX = paddingLeft
+            val startX = paddingStart
+            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+
+            // Positions count from the row's start edge, so the columns mirror with their headings
+            fun place(
+                child: View,
+                start: Int,
+                top: Int,
+            ) {
+                val left = if (rtl) r - l - start - child.measuredWidth else start
+                child.layout(left, top, left + child.measuredWidth, top + child.measuredHeight)
+            }
 
             fun layoutCentered(
                 child: View,
-                left: Int,
-            ) {
-                val h = child.measuredHeight
-                val top = centerY - h / 2
-                child.layout(left, top, left + child.measuredWidth, top + h)
-            }
+                start: Int,
+            ) = place(child, start, centerY - child.measuredHeight / 2)
 
             // Column 1: poster + stacked title/year
             layoutCentered(poster, startX)
             val titleX = startX + posterWidth + posterGapPx
             val titleBlockH = title.measuredHeight + if (year.visibility != GONE) year.measuredHeight else 0
             val titleTop = centerY - titleBlockH / 2
-            title.layout(titleX, titleTop, titleX + title.measuredWidth, titleTop + title.measuredHeight)
+            place(title, titleX, titleTop)
             if (year.visibility != GONE) {
-                val yearTop = titleTop + title.measuredHeight
-                year.layout(titleX, yearTop, titleX + year.measuredWidth, yearTop + year.measuredHeight)
+                place(year, titleX, titleTop + title.measuredHeight)
             }
 
             // Column 2: type
@@ -915,17 +924,16 @@ internal class RequestsQueueView(
             val col3X = col2X + col2W
             val statusBlockH = status.measuredHeight + if (detail.visibility != GONE) detail.measuredHeight else 0
             val statusTop = centerY - statusBlockH / 2
-            status.layout(col3X, statusTop, col3X + status.measuredWidth, statusTop + status.measuredHeight)
+            place(status, col3X, statusTop)
             if (detail.visibility != GONE) {
-                val detailTop = statusTop + status.measuredHeight
-                detail.layout(col3X, detailTop, col3X + detail.measuredWidth, detailTop + detail.measuredHeight)
+                place(detail, col3X, statusTop + status.measuredHeight)
             }
 
-            // Column 4: progress (left-aligned inside its column)
+            // Column 4: progress (at the start of its column)
             val col4X = col3X + col3W
             layoutCentered(progress, col4X)
 
-            // Column 5: Watch now pill (right-aligned against the table's right edge)
+            // Column 5: Watch now pill (against the table's end edge)
             if (pill.visibility != GONE) {
                 val col5End = col4X + col4W + col5W
                 layoutCentered(pill, col5End - pill.measuredWidth)
@@ -964,7 +972,8 @@ internal class RequestsQueueView(
             if (prev == null || prev.section != visual.section) {
                 status.setTextColor(if (visual.section == ActivitySection.ACTIVE) NeonColors.TEXT else accent)
             }
-            if (prev?.detail != visual.detail) {
+            // A recycled row has no previous state but still holds the last request's text
+            if (prev == null || prev.detail != visual.detail) {
                 detail.text = visual.detail
                 val detailVis = if (visual.detail != null) VISIBLE else GONE
                 if (detail.visibility != detailVis) detail.visibility = detailVis

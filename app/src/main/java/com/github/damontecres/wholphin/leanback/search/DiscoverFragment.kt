@@ -62,6 +62,7 @@ class DiscoverFragment : DestinationFragment() {
     private var queueVisibleReported = false
     private var pendingVisibleReport = false
     private var started = false
+    private var keptFromMenu = false
     private var clearedQuery = ""
     private var clearedAt = 0L
 
@@ -253,7 +254,9 @@ class DiscoverFragment : DestinationFragment() {
         cancelPendingFocus()
         voice.stop()
         pendingVisibleReport = false
+        keptFromMenu = true
         queue.setQueueVisible(false)
+        queue.startOver()
         if (queueVisibleReported) {
             queueVisibleReported = false
             requestsViewModel.requests.setVisible(false)
@@ -285,6 +288,11 @@ class DiscoverFragment : DestinationFragment() {
             searchViewModel.leavePage()
             cancelPendingFocus()
             voice.stop()
+        } else if (keptFromMenu) {
+            // Opened again from the menu: seed it as a new page, before its first frame
+            keptFromMenu = false
+            requestsViewModel.clearActionError()
+            queue.setQueueState(requestsViewModel.currentQueueSnapshot())
         }
         updateQueueVisible()
     }
@@ -461,6 +469,8 @@ class DiscoverFragment : DestinationFragment() {
         if (visible) {
             if (queueVisibleReported || pendingVisibleReport) return
             pendingVisibleReport = true
+            // The minute clock may have stood still while the page was away
+            requestsViewModel.tick()
             queue.doOnPreDraw {
                 if (!pendingVisibleReport) return@doOnPreDraw
                 pendingVisibleReport = false

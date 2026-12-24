@@ -162,6 +162,11 @@ class SeerrRequestsViewModel
             clockFlow.value = Instant.now()
         }
 
+        /** The page is opened again from the menu: the last visit's failure no longer applies */
+        internal fun clearActionError() {
+            _actionError.value = null
+        }
+
         /** Long-press → Cancel request on an Active or Waiting row (owner 2026-11-03) */
         fun cancel(requestId: Int) {
             viewModelScope.launch {
