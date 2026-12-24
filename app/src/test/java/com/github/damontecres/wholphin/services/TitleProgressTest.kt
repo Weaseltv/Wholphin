@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.time.LocalDate
 import java.util.concurrent.ConcurrentLinkedQueue
 
 class TitleProgressTest {
@@ -111,7 +112,7 @@ class TitleProgressTest {
             val results = read(screen, detail = false)
             assertEquals("No release yet", results[movie]?.status()?.badge)
             assertNull(results[missing])
-            assertEquals("Not out yet", results[series]?.status()?.button)
+            assertEquals("Premieres Jan 6, 2027", results[series]?.status(LocalDate.of(2026, 12, 24))?.button)
             assertEquals("2027-01-06", results[series]?.releaseDate)
             now = 59_999
             assertEquals(results, read(screen, detail = false))

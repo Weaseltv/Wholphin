@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.services
 
 import com.github.damontecres.wholphin.api.seerr.model.MediaRequest
 import com.github.damontecres.wholphin.data.model.DiscoverItem
+import com.github.damontecres.wholphin.ui.discover.movieRelease
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import java.time.Instant
 import java.time.LocalDate
@@ -131,7 +132,7 @@ fun deriveRequestStage(
             }
 
             request.type == "movie" && futureRelease?.isAfter(LocalDate.now()) == true -> {
-                RequestStage(RequestStageKind.UNRELEASED, "Not out yet · Coming $futureRelease")
+                RequestStage(RequestStageKind.UNRELEASED, movieRelease(futureRelease, LocalDate.now()).label)
             }
 
             (request.status == 2 || request.status == 5) && downloadObserved -> {

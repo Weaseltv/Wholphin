@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.ui.discover
 
+import com.github.damontecres.wholphin.services.NOT_RELEASED_YET
 import com.github.damontecres.wholphin.services.RequestProgressRecord
 import com.github.damontecres.wholphin.services.RequestProgressState
 import com.github.damontecres.wholphin.services.RequestStageKind
@@ -108,7 +109,7 @@ internal fun airingRow(
     todayYear: Int = clock.atZone(zone).year,
 ): Triple<String, String, ActivityProgress>? {
     val schedule = live?.schedule ?: return null
-    if (live.availability != "partial" || live.stage != "waiting" || live.detail != "not_released_yet") return null
+    if (live.availability != "partial" || live.stage != "waiting" || live.detail != NOT_RELEASED_YET) return null
     val imported = episodes?.imported ?: return null
     val total = episodes.total ?: return null
     if (imported < total) return null
@@ -190,7 +191,7 @@ internal fun activityRow(
         }
         val rest =
             when {
-                live?.stage == "waiting" && live.detail == "not_released_yet" -> "The rest is not out yet. Added automatically."
+                live?.stage == "waiting" && live.detail == NOT_RELEASED_YET -> "The rest is not out yet. Added automatically."
                 live?.stage == "waiting" -> "The rest isn't available yet. Added automatically."
                 live?.stage == "downloading" -> "The rest is downloading."
                 else -> "The rest will be added automatically."
@@ -210,22 +211,20 @@ internal fun activityRow(
         return ActivityRow(row, ActivitySection.WAITING, row.stage.label, withStale(why), ActivityProgress.None, watchable = false)
     }
 
-    if (live?.stage == "waiting") {
-        val (status, why) =
-            when (live.detail) {
-                "not_released_yet" -> "Waiting for release" to "Not released yet. Starts when it is."
-                "no_release_found_yet" -> "Waiting for release" to "No release found yet. Starts when one appears."
-                else -> "Waiting for a download" to "No download is active yet. Updates appear automatically."
-            }
+    row.releaseStatus(live, clock, zone, today)?.let { (status, why) ->
         return ActivityRow(row, ActivitySection.WAITING, status, withStale(why), ActivityProgress.None, watchable = false)
     }
 
-    if (live == null && row.stage.kind == RequestStageKind.UNRELEASED) {
-        val why =
-            row.availabilityDate?.let {
-                "Coming ${shortDate(it, today)}. Starts when it's released."
-            } ?: "Not released yet. Starts when it is."
-        return ActivityRow(row, ActivitySection.WAITING, "Waiting for release", withStale(why), ActivityProgress.None, watchable = false)
+    if (live?.stage == "waiting") {
+        val why = "No download is active yet. Updates appear automatically."
+        return ActivityRow(
+            row,
+            ActivitySection.WAITING,
+            "Waiting for a download",
+            withStale(why),
+            ActivityProgress.None,
+            watchable = false,
+        )
     }
 
     // Everything still moving through the pipeline: accepted, searching, queued, downloading, importing…

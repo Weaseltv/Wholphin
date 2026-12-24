@@ -102,6 +102,10 @@ data class ProgressSchedule(
     val seasons: List<ProgressScheduleSeason> = emptyList(),
 )
 
+/** Why a "waiting" title waits: it isn't out, or it is out and nothing to download has appeared. */
+internal const val NOT_RELEASED_YET = "not_released_yet"
+internal const val NO_RELEASE_FOUND_YET = "no_release_found_yet"
+
 internal fun progressStageLabel(
     stage: String,
     detail: String?,
@@ -109,7 +113,7 @@ internal fun progressStageLabel(
     when (stage) {
         "pending_approval" -> "Waiting for approval"
         "approved" -> "Request accepted"
-        "waiting" -> if (detail == "not_released_yet") "Waiting for release" else "Waiting for a download"
+        "waiting" -> if (detail == NOT_RELEASED_YET) "Not out yet" else "Waiting for a download"
         "searching" -> "Searching for a release"
         "queued" -> "Queued for download"
         "downloading" -> "Downloading"
@@ -138,6 +142,8 @@ data class RequestProgressRecord(
     val detail: String? = null,
     val episodes: ProgressEpisodes? = null,
     val schedule: ProgressSchedule? = null,
+    /** The day ("YYYY-MM-DD") a movie or show that isn't out yet comes out. Null when unknown. */
+    val releaseDate: String? = null,
     val stale: Boolean = false,
     val staleSince: String? = null,
     val observedAt: String,
