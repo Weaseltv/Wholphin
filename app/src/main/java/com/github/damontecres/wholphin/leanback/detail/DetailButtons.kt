@@ -447,6 +447,7 @@ class ExpandablePlayButtonsView(
     fun showWaiting(waiting: Boolean) {
         playButton.isBusy = waiting && !restarting
         restartButton?.isBusy = waiting && restarting
+        if (!waiting) restarting = false
     }
 
     fun bind(new: PlayButtonsState) {

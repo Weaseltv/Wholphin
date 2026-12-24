@@ -598,7 +598,8 @@ class SeerrServerRepository
 
                 if (!signInCooldown.begin(server.id, user.rowId)) {
                     Timber.d("Requests sign-in deferred until the retry deadline")
-                    if (!automatic) scheduleRetry(server, user)
+                    // Nothing was sent, so this doesn't use up the one automatic retry
+                    scheduleRetry(server, user)
                     return@withLock false
                 }
                 if (!seerrAllowedFor(user)) {
@@ -632,9 +633,9 @@ class SeerrServerRepository
                         refreshPublicSettingsInBackground(client, server, account, userConfig, user, cachedSettings.settings)
                     }
                 } catch (ex: CancellationException) {
-                    // The server refused nothing when a profile change or the closing app stopped this sign-in, so the
-                    // next one need not wait. The short in-flight deadline stays for an app that was killed.
-                    if (!currentCoroutineContext().isActive) signInCooldown.finish(server.id, user.rowId, null)
+                    // A profile change or the closing app stopped this sign-in. The next one need not wait the whole time,
+                    // but the server may still have counted this one. The longer deadline stays for an app that was killed.
+                    if (!currentCoroutineContext().isActive) signInCooldown.cancelled(server.id, user.rowId)
                     throw ex
                 } catch (ex: Exception) {
                     clearPersistedCookie(user, server.url)

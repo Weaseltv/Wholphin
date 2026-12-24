@@ -1168,8 +1168,13 @@ class CollectionViewModel
                 }
             }
             if (!back || shown == null) return
-            // The next pass waits for this one to end, so it always finds this
-            skipInitialDataKey = shown
+            // The next pass waits for this one to end, so it always finds this. A list shown before its check answered
+            // gets its pass: it joins that check, which may still replace or refuse the titles.
+            val unchecked =
+                shown.quickList == StreamingQuickList.NEW && PerfFeatures.streaming && !shown.separateTypes &&
+                    quickListService.canFilterLocally(shown.filter) &&
+                    !isKidOrUnknown(serverRepository.currentUser) && StreamingQuickList.NEW !in verifiedLists.keys
+            if (!unchecked) skipInitialDataKey = shown
             if (shown.filter != failed.filter || shown.sort != failed.sort) rememberSelection()
         }
 
@@ -1260,7 +1265,14 @@ class CollectionViewModel
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
-                    if (StreamingQuickListService.isRefusal(ex) || sessionEpoch != serverRepository.sessionEpoch.value) throw ex
+                    val status = StreamingQuickListService.httpStatus(ex)
+                    // A refusal, or a list gone after it was shown from the saved copy, ends the page. A server that asked
+                    // for fewer requests doesn't get the next one at once.
+                    if (StreamingQuickListService.isRefusal(ex) || status == 429 || (shown && status == 404) ||
+                        sessionEpoch != serverRepository.sessionEpoch.value
+                    ) {
+                        throw ex
+                    }
                     // The whole list is one large request. The server's sorted list below comes in small pages.
                     Timber.w(ex, "Couldn't load the newest titles of collection %s", itemId)
                 }

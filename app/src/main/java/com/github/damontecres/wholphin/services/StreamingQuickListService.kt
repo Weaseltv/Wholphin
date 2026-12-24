@@ -1690,14 +1690,17 @@ class StreamingQuickListService
                         if (recent == true && !anyCountDrift) return@launch
                         delay(startDelay)
                         var failed = false
+                        var failedInARow = 0
 
                         suspend fun refresh(key: Key) {
                             try {
                                 fetchAndSave(key, progress = null, request = null, prefetch = true)
+                                failedInARow = 0
                             } catch (ex: CancellationException) {
                                 throw ex
                             } catch (ex: Exception) {
-                                if (isRefusal(ex) || httpStatus(ex) == 429) throw ex
+                                // Two services in a row: it's the server, which these large requests would only slow down
+                                if (isRefusal(ex) || httpStatus(ex) == 429 || ++failedInARow == 2) throw ex
                                 failed = true
                                 Timber.w(ex, "Couldn't prefetch %s", key.collectionId)
                             }

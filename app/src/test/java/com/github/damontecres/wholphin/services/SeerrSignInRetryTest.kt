@@ -164,16 +164,16 @@ class SeerrSignInRetryTest {
         }
 
     @Test
-    fun `a cancelled sign-in leaves no wait but a failed one does`() =
+    fun `a cancelled sign-in leaves a shorter wait than a failed one`() =
         runTest(dispatcher) {
             val repository = repository()
             repository.connectForUser(adult)
-            coVerify(exactly = 0) { cooldown.finish(1, adult.rowId, null) }
+            coVerify(exactly = 0) { cooldown.cancelled(any(), any()) }
 
             coEvery { usersApi.authMeGet() } coAnswers { awaitCancellation() }
             val signIn = launch { repository.connectForUser(adult) }
             runCurrent()
             signIn.cancelAndJoin()
-            coVerify(exactly = 1) { cooldown.finish(1, adult.rowId, null) }
+            coVerify(exactly = 1) { cooldown.cancelled(1, adult.rowId) }
         }
 }

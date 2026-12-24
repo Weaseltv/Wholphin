@@ -46,6 +46,16 @@ class SeerrSignInCooldownTest {
         }
 
     @Test
+    fun `a stopped sign-in leaves only a few seconds`() =
+        runBlocking {
+            val gate = freshGate()
+            assertTrue(gate.begin(1, 7))
+            gate.cancelled(1, 7)
+            assertFalse(freshGate().begin(1, 7))
+            assertTrue(freshGate().waitEndsAt(1, 7)!! <= System.currentTimeMillis() + 15_000L)
+        }
+
+    @Test
     fun `interruption leaves a short pause and successful login clears it`() =
         runBlocking {
             val gate = freshGate()

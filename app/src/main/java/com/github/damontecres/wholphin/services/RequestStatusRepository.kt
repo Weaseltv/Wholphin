@@ -1586,7 +1586,9 @@ class RequestStatusRepository
                         items.replaceAll { row ->
                             val id = row.request.id
                             val read = rowsReadDuringSync[id]
-                            if (read == null || (complete && id !in rows) || row.request.modifiedAt() > read.request.modifiedAt()) {
+                            if (read == null || (complete && id !in rows) ||
+                                (row.fresh && row.request.modifiedAt() > read.request.modifiedAt())
+                            ) {
                                 row
                             } else {
                                 detailFailures.remove(id)

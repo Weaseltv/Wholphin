@@ -252,6 +252,7 @@ internal class SearchSection(
     private val verified = mutableMapOf<UUID, BaseItem>()
     private var server: List<BaseItem>? = null
     private var error: SearchResult.Error? = null
+    private var lookupFailed = false
     private var pending = 0
     private var awaitingIndex = false
 
@@ -437,6 +438,7 @@ internal class SearchSection(
                     throw ex
                 } catch (_: Exception) {
                     // One unavailable type mustn't suppress the others or overwrite a server match.
+                    lookupFailed = true
                     PerfTrace.stage("search_ids_failed", trace)
                 }
                 ensureActive()
@@ -455,9 +457,9 @@ internal class SearchSection(
             }
         val merged = FuzzySearch.merge(permitted, server.orEmpty()) { it.id }
         when {
-            merged.isNotEmpty() -> publish(SearchResult.Success(merged, incomplete = error != null))
+            merged.isNotEmpty() -> publish(SearchResult.Success(merged, incomplete = error != null || lookupFailed))
             pending != 0 -> return
-            server != null -> publish(SearchResult.Success(emptyList(), awaitingIndex))
+            server != null -> publish(SearchResult.Success(emptyList(), awaitingIndex, incomplete = lookupFailed))
             else -> error?.let(publish)
         }
     }
