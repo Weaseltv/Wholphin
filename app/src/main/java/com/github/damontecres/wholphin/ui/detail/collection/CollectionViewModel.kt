@@ -272,9 +272,10 @@ class CollectionViewModel
                 if (snap != null && snap.window != null) {
                     rememberedNonStreaming = snap
                     rememberedNonStreamingKey = memKey
+                    // Read by the pager's request
+                    wideImages = snap.wideImages
                     val restoredPager = createNonStreamingPager(initialSort, initialFilter, typesInCollection, separateTypes = false)
                     restoredPager.restore(snap.window)
-                    wideImages = snap.wideImages
                     skipInitialDataKey = DataKey(initialSort, initialFilter, false, null, snap.wideImages)
                     _state.value =
                         CollectionState(

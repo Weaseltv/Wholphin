@@ -163,6 +163,14 @@ class HomeRowGridViewModel
         @Volatile
         private var failed = false
 
+        /** The viewer was told since the last list that loaded */
+        @Volatile
+        private var told = false
+
+        /** While the server is down, not every move near the end asks it again */
+        @Volatile
+        private var retryPause: Job? = null
+
         @Volatile
         private var position = 0
 
@@ -185,7 +193,7 @@ class HomeRowGridViewModel
         }
 
         private fun retry() {
-            if (!failed) return
+            if (!failed || retryPause?.isActive == true) return
             failed = false
             load(from = (_state.value.loading as? HomeRowLoadingState.Success)?.items?.size ?: 0)
         }
@@ -217,8 +225,13 @@ class HomeRowGridViewModel
         /** Whether there are cards to keep after a failed load; tells the viewer the list isn't complete */
         private suspend fun keepCards(tell: Boolean): Boolean {
             if (_state.value.loading !is HomeRowLoadingState.Success) return false
+            // A failure behind the first titles may be tried again at once, when the viewer reaches their end
+            retryPause = if (tell) viewModelScope.launch { delay(RETRY_PAUSE) } else null
             failed = true
-            if (tell) showToast(context, context.getString(R.string.pinned_server_error))
+            if (tell && !told) {
+                told = true
+                showToast(context, context.getString(R.string.pinned_server_error))
+            }
             return true
         }
 
@@ -265,6 +278,7 @@ class HomeRowGridViewModel
                                     limit = WHOLE_LIST
                                     continue
                                 }
+                                told = false
                                 labels?.cancel()
                                 val shown =
                                     _state
@@ -445,6 +459,7 @@ private const val MAX_COUNTED = 48
 
 /** This close to the last card (two rows of posters) a list that didn't load is asked for again */
 private const val RETRY_WITHIN = 12
+private val RETRY_PAUSE = 5.seconds
 
 /** The longest list shown */
 private const val WHOLE_LIST = 1_000

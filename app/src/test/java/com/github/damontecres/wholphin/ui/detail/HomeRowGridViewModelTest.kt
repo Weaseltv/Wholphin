@@ -254,6 +254,27 @@ class HomeRowGridViewModelTest {
         }
 
     @Test
+    fun `an unreachable server is not asked again by every move and the viewer is told once`() =
+        runTest(dispatcher) {
+            serve(cards(300), failWhole = { true })
+            val viewModel = open(preview = null, config = movies)
+            advanceUntilIdle()
+            viewModel.onPosition(55)
+            advanceTimeBy(100)
+            assertEquals(3, limits.size)
+            viewModel.onPosition(56)
+            viewModel.onPosition(57)
+            advanceTimeBy(100)
+            assertEquals(3, limits.size)
+
+            advanceTimeBy(5_000)
+            viewModel.onPosition(58)
+            advanceUntilIdle()
+            assertEquals(4, limits.size)
+            verify(exactly = 1) { toast.show() }
+        }
+
+    @Test
     fun `Random waits for the whole list`() =
         runTest(dispatcher) {
             serve(cards(300), wait = 5_000)

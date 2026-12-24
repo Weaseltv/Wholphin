@@ -838,7 +838,7 @@ class SeriesViewModel
                     val read = listRead()
                     val currentSeasons = state.value.seasons
                     if (currentSeasons is ApiRequestPager<*>) {
-                        currentSeasons.refresh(allPages = true)
+                        if (kidPage) currentSeasons.refresh(allPages = true) else currentSeasons.refreshLoaded()
                         seasonsRead = read
                     } else {
                         val freshSeasons = getSeasons(null).await()
@@ -860,7 +860,7 @@ class SeriesViewModel
             episodesRefresh =
                 viewModelScope.launchIO {
                     val read = listRead()
-                    shown.episodes.refresh(allPages = true)
+                    shown.episodes.refreshLoaded()
                     // Not if another season was opened meanwhile
                     if (state.value.episodes === shown) episodesRead = read
                 }
@@ -979,9 +979,12 @@ class SeriesViewModel
                     pageSize = EPISODE_PAGE_SIZE,
                     cacheSize = EPISODE_PAGES_KEPT,
                 )
-            pager.init((episodeNumber?.minus(1) ?: startIndex).coerceAtLeast(0))
+            // The kid content rules can shorten any page, moving the episodes after it: a kid's page needs all the earlier ones
+            pager.init(if (kidPage) 0 else (episodeNumber?.minus(1) ?: startIndex).coerceAtLeast(0))
             val initialIndex =
-                if (episodeId != null || episodeNumber != null) {
+                if (kidPage) {
+                    kidEpisodeIndex(pager, episodeId, episodeNumber, seasonId, seasonNum, startIndex)
+                } else if (episodeId != null || episodeNumber != null) {
                     findEpisodeIndex(pager, request, episodeId, episodeNumber, seasonId, seasonNum)
                 } else if (pager.isNotEmpty()) {
                     // Force the page to be fetched
@@ -992,6 +995,31 @@ class SeriesViewModel
             Timber.v("Loaded ${pager.size} episodes for season $seasonId, initialIndex=$initialIndex")
             episodesRead = read
             return EpisodeList.Success(seasonId, pager, initialIndex)
+        }
+
+        /** An episode's position once every page before it has loaded, so that it doesn't move afterwards */
+        private suspend fun kidEpisodeIndex(
+            pager: ApiRequestPager<GetEpisodesRequest>,
+            episodeId: UUID?,
+            episodeNumber: Int?,
+            seasonId: UUID,
+            seasonNum: Int?,
+            startIndex: Int,
+        ): Int {
+            if (episodeId != null || episodeNumber != null) {
+                val index = if (episodeId != null) pager.indexOfBlocking { it?.id == episodeId } else -1
+                if (index >= 0) return index
+                return pager
+                    .indexOfBlocking { checkNumberOrId(episodeNumber, null, it) && checkParent(seasonId, seasonNum, it) }
+                    .coerceAtLeast(0)
+            }
+            var index = 0
+            while (index < pager.size) {
+                pager.getBlocking(index)
+                if (index == startIndex) break
+                index++
+            }
+            return startIndex.coerceIn(0, pager.lastIndex.coerceAtLeast(0))
         }
 
         /**
@@ -1197,17 +1225,6 @@ class SeriesViewModel
                     updateSeries()
                 }
             }
-        }
-
-        fun setSeasonWatched(
-            seasonId: UUID,
-            played: Boolean,
-        ) = viewModelScope.launch(WholphinDispatchers.IO + ExceptionHandler()) {
-            if (fast) verifyJob?.join()
-            if (!currentSession || (fast && !state.value.verified)) return@launch
-            setWatched(seasonId, played, null).join()
-            val seasons = getSeasons(null).await()
-            _state.update { it.copy(seasons = seasons) }
         }
 
         fun setWatchedSeries(played: Boolean) =

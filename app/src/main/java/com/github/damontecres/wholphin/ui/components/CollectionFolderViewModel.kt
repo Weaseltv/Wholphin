@@ -171,6 +171,7 @@ private const val MARKS_CONCURRENCY = 10
 private const val STREAMING_MARKS_CHUNK = 6
 private val FRESH_MEMORY_NANOS = TimeUnit.SECONDS.toNanos(90)
 private val SKIP_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(30)
+private val COLLECTIONS_RECHECK_NANOS = TimeUnit.MINUTES.toNanos(5)
 
 // If a server returns incompatible groups, fall back to just the usual full list on later visits.
 private val unsupportedGroups =
@@ -408,11 +409,10 @@ class CollectionFolderViewModel
             if (loadJob?.isActive == true || page.openingGroup || !canRefreshInPlace(page)) return
             if (items is ApiRequestPager<*>) {
                 quietRefresh?.cancel()
-                val shownAt = position
                 quietRefresh =
                     viewModelScope.launch(WholphinDispatchers.IO) {
                         try {
-                            items.revalidate(shownAt)
+                            items.revalidate { position }
                             ensureActive()
                             if (state.value.items.successValue === items) {
                                 noteLoaded(mark, now)
@@ -430,6 +430,8 @@ class CollectionFolderViewModel
                     }
                 return
             }
+            // The whole collections list with its marks is many requests: without a change on this TV, ask less often
+            if (mark == loadedMark && now - loadedAt < COLLECTIONS_RECHECK_NANOS) return
             val job =
                 synchronized(markLock) {
                     val request = groupKey?.query ?: return

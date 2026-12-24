@@ -244,7 +244,7 @@ abstract class RequestPager<T>(
                 mutex.withLock {
                     // A page loaded or a title changed here meanwhile: this answer may be older, so ask again
                     if (_changes.value != before || cachedPages.asMap().keys.toSet() != loaded) return@withLock false
-                    if (total != totalCount || fresh.any { (page, data) -> cachedPages.getIfPresent(page) != data }) {
+                    if (total != totalCount || fresh.any { (page, data) -> page in loaded && cachedPages.getIfPresent(page) != data }) {
                         cachedPages.invalidateAll()
                         fresh.forEach { (page, data) -> cachedPages.put(page, data.toMutableList()) }
                         totalCount = total
@@ -291,22 +291,17 @@ abstract class RequestPager<T>(
     /**
      * Asks the server again for the loaded pages around [position], where the viewer is, and swaps them in only if
      * something changed, so an unchanged list isn't redrawn. Pages further away are dropped and load again when reached.
+     * [position] is read again when the answer arrives: the viewer may have moved on, and what they see must stay.
      * Ordinary, fixed-size adult pages only.
      */
-    suspend fun revalidate(position: Int) {
+    suspend fun revalidate(position: () -> Int) {
         mutex.withLock {
             if (layout != null || totalCount < 0) return
-            val page = position.coerceIn(0, (totalCount - 1).coerceAtLeast(0)) / pageSize
-            val near =
-                cachedPages
-                    .asMap()
-                    .keys
-                    .filter { it in (page - 1)..(page + 1) }
-                    .ifEmpty { listOf(page) }
+            val near = loadedPagesAround(position())
             val fresh =
                 coroutineScope {
                     near.mapIndexed { i, number -> async { number to fetchPage(number, i == 0) } }.awaitAll()
-                }
+                }.toMutableList()
             if (fresh.any { (_, result) -> result.removed != null }) return
             val total =
                 fresh
@@ -314,13 +309,28 @@ abstract class RequestPager<T>(
                     .second.totalCount
                     ?.coerceAtLeast(0) ?: totalCount
             val changed = total != totalCount || fresh.any { (number, result) -> cachedPages.getIfPresent(number) != result.items }
-            cachedPages.asMap().keys.retainAll(near.toSet())
+            if (changed) {
+                for (number in loadedPagesAround(position()) - near.toSet()) {
+                    if (number * pageSize < total) fresh += number to fetchPage(number, false)
+                }
+            }
+            cachedPages.asMap().keys.retainAll(near.toSet() + loadedPagesAround(position()))
             if (changed) {
                 fresh.forEach { (number, result) -> cachedPages.put(number, result.items.toMutableList()) }
                 totalCount = total
                 items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
             }
         }
+    }
+
+    /** The loaded pages within one of [position]'s, or that page itself if none is */
+    private fun loadedPagesAround(position: Int): List<Int> {
+        val page = position.coerceIn(0, (totalCount - 1).coerceAtLeast(0)) / pageSize
+        return cachedPages
+            .asMap()
+            .keys
+            .filter { it in (page - 1)..(page + 1) }
+            .ifEmpty { listOf(page) }
     }
 
     protected abstract suspend fun fetchPage(

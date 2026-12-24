@@ -269,7 +269,7 @@ class SearchFragment : DestinationFragment() {
                     TextView(context).apply {
                         applyTextRole(TextRole.BODY_MEDIUM)
                         setTextColor(AppTheme.palette.onSurface)
-                        setText(R.string.pinned_server_error)
+                        setText(R.string.search_partial_error)
                     },
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(12) },
                 )

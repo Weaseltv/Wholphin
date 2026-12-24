@@ -1315,8 +1315,10 @@ class StreamingCollectionViewModelTest {
             val kept = reopened.state.value.items
             advanceUntilIdle()
             assertSame(kept, reopened.state.value.items)
-            // Only the quiet check
+            // Only the quiet check, for the same artwork
             assertEquals(before + 1, requests.count { it.parentId == collectionId && it.limit != 1 })
+            val check = requests.last { it.parentId == collectionId && it.limit != 1 }
+            assertTrue(ImageType.BACKDROP in check.enableImageTypes.orEmpty())
         }
 
     @Test

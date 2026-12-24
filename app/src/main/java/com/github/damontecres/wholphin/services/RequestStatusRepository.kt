@@ -1374,7 +1374,7 @@ class RequestStatusRepository
                                 // Already attempted in Wave 1 for the same unchanged row; avoid a serial retry RTT.
                             }
 
-                            !changed && old[first.id]?.request?.media?.seasons != null -> {
+                            !changed && group.all { old[it.id]?.fresh == true } && old[first.id]?.request?.media?.seasons != null -> {
                                 tvDetails[groupKey] = old[first.id]?.request?.media?.seasons
                             }
 

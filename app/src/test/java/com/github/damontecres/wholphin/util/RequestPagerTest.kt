@@ -21,12 +21,14 @@ class RequestPagerTest {
         private val filtered: Boolean = false,
     ) : RequestPager<String>(scope, pageSize = 10, cacheSize = 19, readAheadPages = readAheadPages) {
         val fetched = mutableListOf<Int>()
+        var onFetch: () -> Unit = {}
 
         override suspend fun fetchPage(
             pageNumber: Int,
             includeTotalCount: Boolean,
         ): QueryResult<String> {
             fetched.add(pageNumber)
+            onFetch()
             val page = server.drop(pageNumber * pageSize).take(pageSize)
             // Like the server, which reports the page's length when it isn't asked to count
             return QueryResult(page, if (includeTotalCount) server.size else page.size, if (filtered) 0 else null)
@@ -85,7 +87,7 @@ class RequestPagerTest {
         pagerTest {
             val pager = FakePager(this, titles(100)).also { it.init() }
             val changes = pager.changes.value
-            pager.revalidate(3)
+            pager.revalidate { 3 }
             assertEquals(listOf(0, 0), pager.fetched)
             assertEquals(changes, pager.changes.value)
         }
@@ -98,7 +100,7 @@ class RequestPagerTest {
             pager.getBlocking(55)
             val changes = pager.changes.value
             pager.server = titles(101).toMutableList().also { it[12] = "title 12 watched" }
-            pager.revalidate(12)
+            pager.revalidate { 12 }
             assertTrue(pager.changes.value > changes)
             assertEquals(101, pager.size)
             assertEquals("title 1", pager[1])
@@ -110,11 +112,29 @@ class RequestPagerTest {
         }
 
     @Test
+    fun `the pages reached during the check stay loaded and up to date`() =
+        pagerTest {
+            val pager = FakePager(this, titles(100)).also { it.init() }
+            pager.getBlocking(55)
+            var position = 0
+            pager.onFetch = { position = 55 }
+            pager.revalidate { position }
+            assertEquals("title 55", pager[55])
+
+            position = 0
+            pager.server = titles(100).toMutableList().also { it[55] = "title 55 watched" }
+            pager.server = pager.server + "title 100"
+            pager.revalidate { position }
+            assertEquals(101, pager.size)
+            assertEquals("title 55 watched", pager[55])
+        }
+
+    @Test
     fun `a filtered list is left alone`() =
         pagerTest {
             val pager = FakePager(this, titles(30), filtered = true).also { it.init() }
             pager.server = titles(30).map { "$it changed" }
-            pager.revalidate(0)
+            pager.revalidate { 0 }
             assertEquals(listOf(0), pager.fetched)
             assertEquals("title 0", pager[0])
         }
