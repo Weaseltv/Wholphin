@@ -189,12 +189,28 @@ internal fun activityRow(
         airingRow(row, live, episodes, clock, formatTime, zone, today.year)?.let { (status, detail, progress) ->
             return ActivityRow(row, ActivitySection.WAITING, status, withStale(detail), progress, watchable = true)
         }
+        val caughtUp = episodes != null && (episodes.imported ?: 0) >= (episodes.total ?: 0)
         val rest =
             when {
-                live?.stage == "waiting" && live.detail == NOT_RELEASED_YET -> "The rest is not out yet. Added automatically."
-                live?.stage == "waiting" -> "The rest isn't available yet. Added automatically."
-                live?.stage == "downloading" -> "The rest is downloading."
-                else -> "The rest will be added automatically."
+                live?.stage == "waiting" && live.detail == NOT_RELEASED_YET && caughtUp && live.schedule?.nextAiring == null -> {
+                    "${NEXT_EPISODE_NOT_DATED.label}. Added automatically."
+                }
+
+                live?.stage == "waiting" && live.detail == NOT_RELEASED_YET -> {
+                    "The rest is not out yet. Added automatically."
+                }
+
+                live?.stage == "waiting" -> {
+                    "The rest isn't available yet. Added automatically."
+                }
+
+                live?.stage == "downloading" -> {
+                    "The rest is downloading."
+                }
+
+                else -> {
+                    "The rest will be added automatically."
+                }
             }
         val progress =
             episodes?.let { ActivityProgress.Note("${it.imported} / ${it.total} imported", emphasized = true) } ?: ActivityProgress.None

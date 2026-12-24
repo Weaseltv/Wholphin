@@ -236,6 +236,23 @@ class RequestActivityTest {
     }
 
     @Test
+    fun aShowInTheLibraryWithoutANextDateIsNotCalledUnreleased() {
+        val all = ProgressEpisodes(total = 10, imported = 10)
+        assertWaits("Next episode not dated yet", showWhy, waitingRow(waiting("tv", episodes = all)))
+        assertWaits("Not out yet", noDateWhy, waitingRow(waiting("tv", episodes = ProgressEpisodes(total = 0, imported = 0))))
+        val partial = waitingRow(waiting("tv", availability = "partial", episodes = all, schedule = ProgressSchedule()))
+        assertEquals("Some episodes ready", partial.status)
+        assertEquals("Next episode not dated yet. Added automatically.", partial.detail)
+        // Episodes are still missing, or the next one has a date: the row keeps its wording
+        for (row in listOf(
+            waiting("tv", availability = "partial", episodes = ProgressEpisodes(total = 10, imported = 8)),
+            waiting("tv", availability = "partial", episodes = all, schedule = ProgressSchedule("2026-12-24T16:30:00Z")),
+        )) {
+            assertEquals("The rest is not out yet. Added automatically.", waitingRow(row).detail)
+        }
+    }
+
+    @Test
     fun aTitleThatIsOutNeverLooksUnreleased() {
         val live = waiting(detail = "no_release_found_yet", releaseDate = "2027-12-15")
         assertWaits("No release yet", noReleaseWhy, waitingRow(live, LocalDate.of(2027, 12, 15)))

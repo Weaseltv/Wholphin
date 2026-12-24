@@ -22,6 +22,9 @@ internal val NO_RELEASE_YET =
 private val NO_DATE_YET =
     ReleaseStatus("Not out yet", "No release date yet. It will be added automatically after it's released.")
 
+internal val NEXT_EPISODE_NOT_DATED =
+    ReleaseStatus("Next episode not dated yet", "It will be added automatically as episodes come out.")
+
 /** The service's "YYYY-MM-DD" is a calendar day. Read as a UTC instant it would move to the day before in the US. */
 internal fun releaseDay(date: String?): LocalDate? = date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 
@@ -41,15 +44,16 @@ internal fun movieRelease(
 
 /**
  * A show waiting for its next episode on [date]. [season] is given when that episode starts a season; season 1 and
- * [premiere] without a season are the show's own premiere.
+ * [premiere] without a season are the show's own premiere. A show with episodes [inLibrary] is never "Not out yet".
  */
 internal fun showRelease(
     date: LocalDate?,
     today: LocalDate,
     premiere: Boolean,
     season: Int? = null,
+    inLibrary: Boolean = false,
 ): ReleaseStatus {
-    if (date == null || date.isBefore(today)) return NO_DATE_YET
+    if (date == null || date.isBefore(today)) return if (inLibrary) NEXT_EPISODE_NOT_DATED else NO_DATE_YET
     val day = shortDate(date, today)
     val label =
         when {
@@ -93,6 +97,7 @@ internal fun RequestStatusItem.releaseStatus(
                     // Season 0 holds specials, which don't premiere
                     premiere = next?.episode == 1 && next.season > 0,
                     season = next?.season,
+                    inLibrary = (live.episodes?.imported ?: 0) > 0,
                 )
             } else {
                 movieRelease(releaseDay(live.releaseDate) ?: availabilityDate, today)

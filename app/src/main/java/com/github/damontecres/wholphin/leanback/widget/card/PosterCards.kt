@@ -597,7 +597,8 @@ class DiscoverItemCardView(
     private val badge =
         NeonBadgeView(context).apply {
             isSingleLine = false
-            maxLines = 5
+            // "Next episode not dated yet · 28 of 28 episodes · Last known status"
+            maxLines = 6
             gravity = Gravity.CENTER
             setBackgroundColor(NeonColors.STAGE)
         }

@@ -8,7 +8,9 @@ import android.view.View.MeasureSpec
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.view.children
 import androidx.core.view.descendants
+import androidx.core.view.isVisible
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.api.seerr.model.MediaInfo
 import com.github.damontecres.wholphin.api.seerr.model.MediaRequest
@@ -195,8 +197,9 @@ class RequestStatusFitTest {
         val style = PageStyle(posterCountAppearance = ApprovedHomeLayout.CARD_APPEARANCE)
         val movie = TitleProgress("movie", 1090869, true, "waiting", "not_released_yet", "2027-12-15")
         val show = movie.copy(type = "tv", releaseDate = "2027-01-06")
+        val airing = ProgressEpisodes(total = 28, imported = 28)
         val titles =
-            listOf(movie, show, show.copy(episodes = ProgressEpisodes(total = 10, imported = 10)))
+            listOf(movie, show, show.copy(episodes = airing), show.copy(releaseDate = null, episodes = airing))
                 .flatMap { listOf(it, it.copy(stale = true)) }
         titles.forEach { progress ->
             val card = DiscoverItemCardView(activity)
@@ -222,5 +225,32 @@ class RequestStatusFitTest {
         assertTrue(row.status, row.status.startsWith("Premieres "))
         assertEquals(row.status, buttons.first.contentDescription)
         assertNothingCut(buttons, 824, 80)
+    }
+
+    @Test
+    fun aBlockedButtonFitsBesideTheOthers() {
+        val movie = TitleProgress("movie", 1, true, "waiting", "not_released_yet", "2027-12-15")
+        val show = movie.copy(type = "tv", releaseDate = "2027-01-13")
+        // The page is 856dp wide beside the side menu; the movie page has 32dp more at each side
+        val undated = show.copy(releaseDate = null, episodes = ProgressEpisodes(total = 10, imported = 10))
+        val airing = undated.copy(releaseDate = "2027-09-30")
+        for ((progress, width) in listOf(movie to 792, show to 856, airing to 856, undated to 856)) {
+            val buttons = DiscoverButtonsRow(activity, mockk(relaxed = true))
+            val state = DiscoverButtonsState(1, progress.type, SeerrAvailability.PROCESSING, true, false, emptyList())
+            buttons.bind(state)
+            val status = progress.status(today)!!
+            buttons.setTitleStatus(status)
+            assertEquals(status.button, buttons.first.contentDescription)
+            assertNothingCut(buttons, width, 80)
+            val last = buttons.children.last { it.isVisible }
+            val end = buttons.width - buttons.paddingEnd
+            assertTrue("${progress.type}: ${last.right} past $end", last.right <= end)
+            val natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            for (button in buttons.children.filter { it.isVisible }) {
+                val width = button.width
+                button.measure(natural, natural)
+                assertTrue("squeezed: ${button.contentDescription}", width >= button.measuredWidth)
+            }
+        }
     }
 }

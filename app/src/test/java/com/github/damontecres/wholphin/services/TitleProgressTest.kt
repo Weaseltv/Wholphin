@@ -94,7 +94,7 @@ class TitleProgressTest {
                 },
             )
             body = json
-            assertEquals("No release yet", read()[movie]?.status()?.button)
+            assertEquals("Already requested · No release yet", read()[movie]?.status()?.button)
             assertEquals("/progress/v1/title/movie/1342114", calls.last().url.encodedPath)
         }
 
@@ -112,7 +112,7 @@ class TitleProgressTest {
             val results = read(screen, detail = false)
             assertEquals("No release yet", results[movie]?.status()?.badge)
             assertNull(results[missing])
-            assertEquals("Premieres Jan 6, 2027", results[series]?.status(LocalDate.of(2026, 12, 24))?.button)
+            assertEquals("Already requested · Premieres Jan 6, 2027", results[series]?.status(LocalDate.of(2026, 12, 24))?.button)
             assertEquals("2027-01-06", results[series]?.releaseDate)
             now = 59_999
             assertEquals(results, read(screen, detail = false))
