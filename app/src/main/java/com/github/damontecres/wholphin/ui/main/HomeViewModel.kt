@@ -194,6 +194,7 @@ class HomeViewModel
         private var settingsWatch: Job? = null
         private var returnRefresh: Job? = null
         private var prewarmJob: Job? = null
+        private var watchingRecheck: Job? = null
 
         /**
          * Entering Home.
@@ -702,6 +703,7 @@ class HomeViewModel
                 val completeLayout = layout ?: SavedHome.layoutKey(completeSettings, prefs, userDto.policy)
                 saveHome(generation, completeSettings, userDto, completeLayout, libraries)
                 prefetchStreamingCollections(userDto.id)
+                recheckWatchingOrder(generation, completeSettings, prefs, userDto, libraries)
                 prewarmAfterHome(completeSettings, userDto, libraries, prefs)
             } catch (ex: CancellationException) {
                 throw ex
@@ -728,6 +730,51 @@ class HomeViewModel
                 if (deferredShows) recentlyAddedShows.setDeferLoading(false)
                 savedRowsJob?.cancel()
             }
+        }
+
+        /**
+         * After an app start, the combined Continue Watching is ordered by dates saved on this TV. Ask the server for
+         * them in the background, and load the row again, in place, only if one changed (eg played on a phone).
+         */
+        private fun recheckWatchingOrder(
+            generation: Long,
+            settings: HomePageResolvedSettings,
+            prefs: HomePagePreferences,
+            userDto: UserDto,
+            libraries: List<Library>,
+        ) {
+            val index = settings.rows.indexOfFirst { it.config is HomeRowConfig.ContinueWatchingCombined }
+            if (index < 0) return
+            watchingRecheck?.cancel()
+            watchingRecheck =
+                viewModelScope.launchIO {
+                    try {
+                        if (!datePlayedService.recheckSaved()) return@launchIO
+                        val shown = state.value.homeRows.getOrNull(index) ?: return@launchIO
+                        val row =
+                            homeSettingsService.fetchDataForRow(
+                                row = settings.rows[index].config,
+                                scope = viewModelScope,
+                                prefs = prefs,
+                                userDto = userDto,
+                                libraries = libraries,
+                                isRefresh = true,
+                            )
+                        if (row !is HomeRowLoadingState.Success) return@launchIO
+                        update(generation, settings) {
+                            // A load since then already has the new order
+                            if (it.homeRows.getOrNull(index) !== shown) {
+                                it
+                            } else {
+                                it.copy(homeRows = it.homeRows.toMutableList().apply { set(index, row) })
+                            }
+                        }
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Couldn't recheck the Continue Watching order")
+                    }
+                }
         }
 
         /**
@@ -966,6 +1013,8 @@ class HomeViewModel
             running?.cancel()
             prewarmJob?.cancel()
             prewarmJob = null
+            watchingRecheck?.cancel()
+            watchingRecheck = null
             recentlyAddedShows.setDeferLoading(false)
             kidFollowing = null
             kidJob?.cancel()
