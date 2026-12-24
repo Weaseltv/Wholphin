@@ -49,6 +49,10 @@ class RequestsForegroundTest {
     private var history = emptyList<MediaRequest>()
     private val calls = mutableListOf<String>()
 
+    /** Holds the lists' answers back, and says a request changed as the live service does */
+    private var holdLists: CompletableDeferred<Unit>? = null
+    private lateinit var changed: (Int) -> Unit
+
     private fun movie(
         id: Int,
         mediaStatus: Int,
@@ -94,13 +98,17 @@ class RequestsForegroundTest {
         val progress = mockk<RequestProgressRepository>()
         every { progress.setHasInProgressRequests(any()) } just runs
         every { progress.setVisible(any()) } just runs
-        coEvery { progress.runForeground(any(), any(), any()) } coAnswers { awaitCancellation() }
+        every { progress.refresh() } just runs
+        coEvery { progress.runForeground(any(), any(), any()) } coAnswers {
+            changed = secondArg()
+            awaitCancellation()
+        }
         val store = mockk<DataStore<Preferences>>()
         every { store.data } returns flowOf(emptyPreferences())
         coEvery { store.updateData(any()) } returns emptyPreferences()
         coEvery {
             requests.requestGet(take = any(), skip = any(), filter = any(), sort = any(), requestedBy = 6)
-        } answers {
+        } coAnswers {
             val (take, skip) = args.filterIsInstance<Int>()
             val filter = args.filterIsInstance<RequestApi.FilterRequestGet>().single()
             val sort = args.filterIsInstance<RequestApi.SortRequestGet>().single()
@@ -113,6 +121,7 @@ class RequestsForegroundTest {
                     .let { rows ->
                         if (sort == RequestApi.SortRequestGet.MODIFIED) rows.sortedByDescending { it.updatedAt } else rows
                     }
+            holdLists?.await()
             UserUserIdRequestsGet200Response(
                 pageInfo = PageInfo(page = skip / take + 1, pages = (matching.size + take - 1) / take, results = matching.size),
                 results = matching.drop(skip).take(take).map { it.copy(media = it.media?.copy(seasons = null)) },
@@ -178,6 +187,82 @@ class RequestsForegroundTest {
                 assertEquals(RequestStageKind.READY, repository.kind(5))
                 assertEquals(7, minute().size)
                 assertEquals(RequestStageKind.READY, repository.kind(5))
+                job.cancelAndJoin()
+            } finally {
+                WholphinDispatchers.reset()
+            }
+        }
+
+    @Test
+    fun aRowReadDuringTheMinuteCheckIsKeptAndDoesNotRepeatTheCheck() =
+        runTest {
+            WholphinDispatchers.configure(StandardTestDispatcher(testScheduler))
+            try {
+                history = (1..3).map { movie(it, 3) }
+                val repository = fakeRepository(backgroundScope)
+                repository.nowMillis = { testScheduler.currentTime + 1_000L }
+                val job = backgroundScope.launch { repository.runForeground() }
+                runCurrent()
+                assertTrue(repository.state.value.syncComplete)
+
+                // The check has its (older) list answer on the way while a download finishes
+                val hold = CompletableDeferred<Unit>()
+                holdLists = hold
+                calls.clear()
+                advanceTimeBy(60_000)
+                runCurrent()
+                assertEquals(listOf("ALL MODIFIED 0"), calls)
+                history = history.map { if (it.id == 1) movie(1, 5, "2026-12-10T11:00:00Z") else it }
+                changed(1)
+                advanceTimeBy(200)
+                runCurrent()
+                assertEquals(RequestStageKind.READY, repository.kind(1))
+
+                hold.complete(Unit)
+                advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(listOf("ALL MODIFIED 0", "id 1"), calls)
+                assertEquals(RequestStageKind.READY, repository.kind(1))
+                assertEquals(3, repository.state.value.items.size)
+                assertTrue(repository.state.value.syncComplete)
+                job.cancelAndJoin()
+            } finally {
+                WholphinDispatchers.reset()
+            }
+        }
+
+    @Test
+    fun aRequestAddedDuringTheCheckDiscardsItsListAndReadsAgainAfterAPause() =
+        runTest {
+            WholphinDispatchers.configure(StandardTestDispatcher(testScheduler))
+            try {
+                history = (1..3).map { movie(it, 3) }
+                val repository = fakeRepository(backgroundScope)
+                repository.nowMillis = { testScheduler.currentTime + 1_000L }
+                val job = backgroundScope.launch { repository.runForeground() }
+                runCurrent()
+
+                val hold = CompletableDeferred<Unit>()
+                holdLists = hold
+                advanceTimeBy(60_000)
+                runCurrent()
+                calls.clear()
+                history = history + movie(4, 2)
+                repository.seed(movie(4, 2), repository.state.value.scope)
+                hold.complete(Unit)
+                runCurrent()
+                // The older list, without the new request, is dropped
+                assertEquals(4, repository.state.value.items.size)
+                advanceTimeBy(999)
+                runCurrent()
+                assertEquals(emptyList<String>(), calls)
+                advanceTimeBy(1)
+                runCurrent()
+                assertEquals(listOf("ALL ADDED 0"), calls)
+                assertEquals(4, repository.state.value.items.size)
+                advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(1, calls.size)
                 job.cancelAndJoin()
             } finally {
                 WholphinDispatchers.reset()

@@ -1,15 +1,22 @@
 package com.github.damontecres.wholphin.services
 
+import android.content.ComponentCallbacks
+import android.content.ComponentCallbacks2
 import android.content.Context
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import com.github.damontecres.wholphin.util.DeviceMemory
 import com.github.damontecres.wholphin.util.WholphinDispatchers
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.runs
+import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -91,7 +98,8 @@ class SearchIndexServiceTest {
         Dispatchers.resetMain()
     }
 
-    private fun TestScope.service() = SearchIndexService(context, api, guard, repository, backgroundScope)
+    private fun TestScope.service(memory: DeviceMemory = DeviceMemory.ROOMY) =
+        SearchIndexService(context, api, guard, repository, backgroundScope).also { it.deviceMemory = { memory } }
 
     private fun save(
         name: String,
@@ -195,6 +203,70 @@ class SearchIndexServiceTest {
             runCurrent()
             assertEquals(
                 0,
+                service.index.value
+                    ?.entries
+                    ?.size,
+            )
+        }
+
+    @Test
+    fun `small boxes read the index only when Search opens`() =
+        runTest(dispatcher) {
+            save("Heat")
+            for (memory in listOf(DeviceMemory.LOW, DeviceMemory.COMPACT)) {
+                clearMocks(context, answers = false)
+                val service = service(memory)
+                service.prepare(profile, policy)
+                runCurrent()
+                verify(exactly = 0) { context.cacheDir }
+                service.warm(adult.serverId, adult.id, movies)
+                runCurrent()
+                assertEquals(
+                    "Heat",
+                    service.index.value
+                        ?.entries
+                        ?.single()
+                        ?.name,
+                )
+            }
+        }
+
+    @Test
+    fun `memory pressure releases the prepared copy and Search reads it again`() =
+        runTest(dispatcher) {
+            val callbacks = slot<ComponentCallbacks>()
+            every { context.registerComponentCallbacks(capture(callbacks)) } just runs
+            save("Heat")
+            val service = service()
+            val system = callbacks.captured as ComponentCallbacks2
+
+            fun reads(count: Int) = verify(exactly = count) { context.cacheDir }
+            service.prepare(profile, policy)
+            runCurrent()
+            // Only out of sight: kept, so Home has nothing to prepare again
+            system.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            runCurrent()
+            service.prepare(profile, policy)
+            runCurrent()
+            reads(1)
+
+            system.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+            runCurrent()
+            service.warm(adult.serverId, adult.id, movies)
+            runCurrent()
+            reads(2)
+            assertEquals(
+                "Heat",
+                service.index.value
+                    ?.entries
+                    ?.single()
+                    ?.name,
+            )
+            // Search's own copy stays
+            system.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+            runCurrent()
+            assertEquals(
+                1,
                 service.index.value
                     ?.entries
                     ?.size,

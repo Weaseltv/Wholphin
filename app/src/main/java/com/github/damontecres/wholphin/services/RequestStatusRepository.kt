@@ -192,6 +192,9 @@ private const val LIST_PAGE = 50
 /** Opening the Requests page reads everything again unless that was done this recently */
 private const val FULL_SYNC_ON_OPEN_MS = 60_000L
 
+/** Before reading the list again because a request was added or cancelled while it was read */
+private const val SUPERSEDED_SYNC_PAUSE_MS = 1_000L
+
 /** The minute check over a full-screen player, where neither the list nor a ready card can show */
 private const val PLAYBACK_CHECK_INTERVAL_MS = 5 * 60_000L
 
@@ -233,8 +236,12 @@ class RequestStatusRepository
             get() = runCatching { context.cacheDir }.getOrNull()?.takeIf { !it.path.isNullOrEmpty() }
         private val mutex = Mutex()
 
-        // Incremented under mutex on a canonical request change. Metadata and read receipts are merged at commit.
+        // Incremented under mutex when the list itself changes: a finished sync, or a request added or cancelled here.
+        // Metadata, read receipts and rows read again meanwhile ([rowsReadDuringSync]) are merged at commit.
         private var revision = 0L
+
+        /** Rows [refreshRequest] read since the running [sync] started. Guarded by [mutex]. */
+        private val rowsReadDuringSync = mutableMapOf<Int, RequestStatusItem>()
         private val probeMutex = Mutex()
         private val liveHints = Channel<Unit>(Channel.CONFLATED)
         private val liveRows = java.util.concurrent.ConcurrentHashMap<Int, Session>()
@@ -839,7 +846,8 @@ class RequestStatusRepository
                 mutex.withLock {
                     if (!current(s)) return
                     if (ticket != revision) {
-                        refresh()
+                        // The list was replaced meanwhile and may already be newer: read this row again, not the list
+                        requestCanonicalRefresh(id)
                         return
                     }
                     val prior = _state.value.items.firstOrNull { it.request.id == id } ?: return
@@ -885,7 +893,7 @@ class RequestStatusRepository
                     missing.remove(id)
                     // Keep every other row, its metadata and images on screen throughout this read.
                     _state.update { it.copy(items = items, notifications = store, lastUpdated = Instant.now()) }
-                    revision++
+                    rowsReadDuringSync[id] = next
                     syncProgressPollingFlag()
                     saveSnapshotAsync(s.key, s.current.user.jellyfinUserRowId, items)
                 }
@@ -902,6 +910,8 @@ class RequestStatusRepository
                 }
             }
         }
+
+        private fun MediaRequest.modifiedAt(): String = maxOf(updatedAt ?: "", media?.updatedAt ?: "")
 
         private fun rowChangedFrom(
             prior: RequestStatusItem?,
@@ -1001,6 +1011,7 @@ class RequestStatusRepository
                 mutex.withLock {
                     if (!current(s)) return false
                     _state.update { it.copy(loading = true) }
+                    rowsReadDuringSync.clear()
                     Triple(revision, _state.value, missing.toMutableMap())
                 }
             return try {
@@ -1028,9 +1039,8 @@ class RequestStatusRepository
                 if (canDelta) {
                     val topDeltaIds =
                         base.items
-                            .sortedByDescending { item ->
-                                maxOf(item.request.updatedAt ?: "", item.request.media?.updatedAt ?: "")
-                            }.take(DELTA_TAKE)
+                            .sortedByDescending { it.request.modifiedAt() }
+                            .take(DELTA_TAKE)
                             .mapTo(hashSetOf()) { it.request.id }
                     val unfinishedIds =
                         old.values
@@ -1562,80 +1572,98 @@ class RequestStatusRepository
                     }
                 }
                 if (!current(s)) return false
-                mutex.withLock {
-                    if (!current(s)) return@withLock false
-                    if (ticket != revision) {
-                        // A submission, cancellation or live update won. Never overwrite it with the old history.
-                        _state.update { it.copy(loading = false, preview = emptyList()) }
-                        refresh()
-                        return@withLock true
-                    }
-                    missing.clear()
-                    missing.putAll(absent)
-                    val latestState = _state.value
-                    val metadata = (latestState.items + latestState.preview).associateBy { it.request.id }
-                    items.replaceAll { row ->
-                        val cached = metadata[row.request.id]
-                        if (cached?.item == null || cached.request.type != row.request.type ||
-                            cached.request.media?.tmdbId != row.request.media?.tmdbId
-                        ) {
-                            row
-                        } else {
-                            row.copy(
-                                item = cached.item,
-                                availabilityDate = cached.availabilityDate,
-                                stage =
-                                    if (!row.fresh) {
-                                        row.stage
-                                    } else {
-                                        deriveRequestStage(
-                                            row.request,
-                                            cached.availabilityDate,
-                                            row.stage.downloadObserved || row.request.id in latestState.notifications.downloadObserved,
-                                        )
+                var superseded = false
+                mutex
+                    .withLock {
+                        if (!current(s)) return@withLock false
+                        if (ticket != revision) {
+                            // A submission or cancellation won. Never overwrite it with the old history.
+                            _state.update { it.copy(loading = false, preview = emptyList()) }
+                            superseded = true
+                            return@withLock true
+                        }
+                        // A live update read these rows with their seasons while the lists were on their way
+                        items.replaceAll { row ->
+                            val id = row.request.id
+                            val read = rowsReadDuringSync[id]
+                            if (read == null || (complete && id !in rows) || row.request.modifiedAt() > read.request.modifiedAt()) {
+                                row
+                            } else {
+                                detailFailures.remove(id)
+                                read
+                            }
+                        }
+                        missing.clear()
+                        missing.putAll(absent)
+                        val latestState = _state.value
+                        val metadata = (latestState.items + latestState.preview).associateBy { it.request.id }
+                        items.replaceAll { row ->
+                            val cached = metadata[row.request.id]
+                            if (cached?.item == null || cached.request.type != row.request.type ||
+                                cached.request.media?.tmdbId != row.request.media?.tmdbId
+                            ) {
+                                row
+                            } else {
+                                row.copy(
+                                    item = cached.item,
+                                    availabilityDate = cached.availabilityDate,
+                                    stage =
+                                        if (!row.fresh) {
+                                            row.stage
+                                        } else {
+                                            deriveRequestStage(
+                                                row.request,
+                                                cached.availabilityDate,
+                                                row.stage.downloadObserved || row.request.id in latestState.notifications.downloadObserved,
+                                            )
+                                        },
+                                )
+                            }
+                        }
+                        val store = trackEvents(_state.value.notifications, items, s.key, confirmedGone)
+                        if (store != _state.value.notifications) keyValue.save(s.key, store)
+                        if (!current(s)) return@withLock false
+                        val sortedItems = items.sortedByDescending { it.request.updatedAt ?: "" }
+                        val syncCompleteNow = complete && detailFailures.isEmpty()
+                        if (!usedDelta && syncCompleteNow) {
+                            lastFullSyncAtMs = nowMillis()
+                        }
+                        _state.update { latest ->
+                            latest.copy(
+                                preview = emptyList(),
+                                items = sortedItems,
+                                loading = false,
+                                lastUpdated = Instant.now(),
+                                syncComplete = syncCompleteNow,
+                                error =
+                                    when {
+                                        !complete -> "Showing a limited request history. Refresh to try again."
+                                        detailFailures.isNotEmpty() -> "Some season statuses couldn't be refreshed."
+                                        else -> null
                                     },
+                                notifications = store,
                             )
                         }
-                    }
-                    val store = trackEvents(_state.value.notifications, items, s.key, confirmedGone)
-                    if (store != _state.value.notifications) keyValue.save(s.key, store)
-                    if (!current(s)) return@withLock false
-                    val sortedItems = items.sortedByDescending { it.request.updatedAt ?: "" }
-                    val syncCompleteNow = complete && detailFailures.isEmpty()
-                    if (!usedDelta && syncCompleteNow) {
-                        lastFullSyncAtMs = nowMillis()
-                    }
-                    _state.update { latest ->
-                        latest.copy(
-                            preview = emptyList(),
-                            items = sortedItems,
-                            loading = false,
-                            lastUpdated = Instant.now(),
-                            syncComplete = syncCompleteNow,
-                            error =
-                                when {
-                                    !complete -> "Showing a limited request history. Refresh to try again."
-                                    detailFailures.isNotEmpty() -> "Some season statuses couldn't be refreshed."
-                                    else -> null
-                                },
-                            notifications = store,
+                        revision++
+                        syncProgressPollingFlag()
+                        if (syncCompleteNow) {
+                            saveSnapshotAsync(s.key, s.current.user.jellyfinUserRowId, sortedItems)
+                        }
+                        val finished = complete && reconciled && detailFailures.isEmpty()
+                        PerfTrace.stage(if (finished) "requests_sync_complete" else "requests_sync_partial", trace)
+                        Timber.d(
+                            "Request status sync (%s): %d rows, %d pending updates",
+                            if (usedDelta) "delta" else "full",
+                            items.size,
+                            store.pending.size,
                         )
+                        true
+                    }.also {
+                        if (superseded) {
+                            delay(SUPERSEDED_SYNC_PAUSE_MS)
+                            refresh()
+                        }
                     }
-                    revision++
-                    syncProgressPollingFlag()
-                    if (syncCompleteNow) {
-                        saveSnapshotAsync(s.key, s.current.user.jellyfinUserRowId, sortedItems)
-                    }
-                    val finished = complete && reconciled && detailFailures.isEmpty()
-                    PerfTrace.stage(if (finished) "requests_sync_complete" else "requests_sync_partial", trace)
-                    Timber.d(
-                        "Request status sync (%s): %d rows, %d pending updates",
-                        if (usedDelta) "delta" else "full",
-                        items.size,
-                        store.pending.size,
-                    )
-                    true
-                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {

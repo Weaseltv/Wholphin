@@ -239,6 +239,37 @@ class SearchViewModelsTest {
         }
 
     @Test
+    fun `Retry asks the server again for a section with only the index matches`() =
+        runTest(dispatcher) {
+            val movie = item("Example")
+            val other = item("Other")
+            titles.value = indexOf(movie)
+            var down = true
+            coEvery { lookups.items(any(), any()) } coAnswers {
+                when {
+                    secondArg<GetItemsRequest>().searchTerm == null -> SearchPage(listOf(movie), 1)
+                    down -> error("unavailable")
+                    else -> SearchPage(listOf(other), 1)
+                }
+            }
+            coEvery { discover.search(any(), any()) } returns emptyList()
+            val model = librarySearch()
+            runCurrent()
+            model.search("example", combined = true)
+            advanceUntilIdle()
+            assertEquals(SearchResult.Success(listOf(movie), incomplete = true), model.state.value.combinedResults)
+
+            down = false
+            model.retryFailed()
+            advanceUntilIdle()
+            assertEquals(SearchResult.Success(listOf(movie, other)), model.state.value.combinedResults)
+            // Nothing failed: nothing is asked again
+            model.retryFailed()
+            advanceUntilIdle()
+            coVerify(exactly = 2) { lookups.items(any(), match { it.searchTerm == "example" }) }
+        }
+
+    @Test
     fun `a cancelled edit or policy change discards local ranks and a cold index never extends the debounce`() =
         runTest(dispatcher) {
             val movie = item("Example")
