@@ -146,7 +146,7 @@ class StudioViewModel
             item: BaseItem,
             studios: List<Studio>,
         ) {
-            if (cacheKey !in studioTabCache && studioTabCache.size >= MAX_STUDIO_CACHE_ENTRIES) {
+            if (!studioTabCache.containsKey(cacheKey) && studioTabCache.size >= MAX_STUDIO_CACHE_ENTRIES) {
                 studioTabCache.keys.firstOrNull()?.let(studioTabCache::remove)
             }
             loadedAtMs = System.currentTimeMillis()

@@ -160,7 +160,7 @@ class GenreViewModel
             item: BaseItem,
             genres: List<Genre>,
         ) {
-            if (cacheKey !in genreTabCache && genreTabCache.size >= MAX_TAB_CACHE_ENTRIES) {
+            if (!genreTabCache.containsKey(cacheKey) && genreTabCache.size >= MAX_TAB_CACHE_ENTRIES) {
                 genreTabCache.keys.firstOrNull()?.let(genreTabCache::remove)
             }
             loadedAtMs = System.currentTimeMillis()
