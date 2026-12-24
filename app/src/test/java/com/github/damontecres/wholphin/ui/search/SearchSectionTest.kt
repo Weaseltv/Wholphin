@@ -275,6 +275,32 @@ class SearchSectionTest {
         }
 
     @Test
+    fun `a failed combined ID check asks again for each type instead of hiding fuzzy matches`() =
+        runTest(dispatcher) {
+            index.value = titles()
+            coEvery { lookups.items(profile, any()) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                val ids = request.ids.orEmpty()
+                when {
+                    request.searchTerm != null -> SearchPage(emptyList(), 0)
+                    ids.size == 3 -> error("unavailable")
+                    else -> SearchPage(listOf(movie, show).filter { it.id in ids }, 1)
+                }
+            }
+            section().run()
+            assertEquals(listOf(show, movie), visible())
+
+            // Separate rows share one combined check: each then asks for its own type
+            for ((kind, expected) in listOf(BaseItemKind.MOVIE to movie, BaseItemKind.SERIES to show)) {
+                results.clear()
+                val shared = SearchPhaseCoordinator(profile, "example", types, index.value, null, true, lookups)
+                shared.start(this)
+                section(listOf(kind)).run(coordinator = shared)
+                assertEquals(listOf(expected), visible())
+            }
+        }
+
+    @Test
     fun `no selected types never makes a catch-all request and filtered matches stay empty`() =
         runTest(dispatcher) {
             section(emptyList()).run()

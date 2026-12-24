@@ -128,10 +128,7 @@ internal class CombinedResultsView<T : CardGridItem>(
                 )
             }
             grid.setCards(items, presenter, callbacks, CardGridConfig(), pageStyle())
-            if (fresh) {
-                grid.grid.selectedPosition = 0
-                grid.grid.scrollToPosition(0)
-            }
+            if (fresh) grid.startOver()
             if (preserveSelection) {
                 bound = items
                 // The grid can update a same-size list in place. A ranking change may still move the title.

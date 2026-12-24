@@ -174,7 +174,8 @@ internal class SearchPhaseCoordinator(
                     throw ex
                 } catch (_: Exception) {
                     PerfTrace.stage("search_ids_failed", trace)
-                    phase1Done.complete(idSet to emptyMap())
+                    // Nothing was checked: each section asks for its own titles again
+                    phase1Done.complete(emptySet<UUID>() to emptyMap())
                 }
             } catch (ex: CancellationException) {
                 rankingReady.cancel(ex)
@@ -342,6 +343,7 @@ internal class SearchSection(
             }
         pending = 1
         launch {
+            var checked = emptySet<UUID>()
             try {
                 val page =
                     lookups.items(
@@ -357,6 +359,7 @@ internal class SearchSection(
                     )
                 ensureActive()
                 page.items.forEach { if (it.type in indexedTypes && it.id in phase1Set) verified[it.id] = it }
+                checked = phase1Set
             } catch (ex: CancellationException) {
                 throw ex
             } catch (_: Exception) {
@@ -366,7 +369,8 @@ internal class SearchSection(
                 phase2Gate.complete(Unit)
             }
             ensureActive()
-            verifyMissing(alreadyChecked = phase1Set)
+            // After a failure nothing was checked: ask again, one request per type
+            verifyMissing(alreadyChecked = checked)
         }
         launch {
             phase2Gate.await()
