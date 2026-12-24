@@ -886,6 +886,52 @@ class CollectionFolderViewModelTest {
         }
 
     @Test
+    fun `a group a filter leaves empty comes back when the filter is cleared`() =
+        runTest(testDispatcher) {
+            eligibleFolder()
+            val sports = boxIn("Sports")
+            val other = boxIn(CollectionGroups.firstGroup)
+            coEvery { GetItemsRequestHandler.execute(mockApi, any()) } coAnswers {
+                val request = secondArg<GetItemsRequest>()
+                val wanted = request.ids
+                val tags = request.tags
+                successQueryResult(
+                    listOf(other, sports).filter { box ->
+                        (request.isFavorite != true || box == other) && (wanted == null || box.id in wanted) &&
+                            (tags.isNullOrEmpty() || box.tags.orEmpty().any { it in tags })
+                    },
+                )
+            }
+            val vm = createViewModel(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+
+            fun shown() =
+                vm.state.value.items.successValue
+                    ?.map { it?.id }
+            vm.onCollectionGroupChange("Sports")
+            advanceUntilIdle()
+            assertEquals(listOf(sports.id), shown())
+
+            vm.onFilterChange(GetItemsFilter(favorite = true), recursive = false)
+            advanceUntilIdle()
+            assertNull(vm.state.value.collectionGroup)
+            assertEquals(listOf(other.id), shown())
+            vm.onFilterChange(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertEquals("Sports", vm.state.value.collectionGroup)
+            assertEquals(listOf(sports.id), shown())
+
+            // Choosing ALL under the filter is a choice of its own
+            vm.onFilterChange(GetItemsFilter(favorite = true), recursive = false)
+            advanceUntilIdle()
+            vm.onCollectionGroupChange(null)
+            vm.onFilterChange(GetItemsFilter(), recursive = false)
+            advanceUntilIdle()
+            assertNull(vm.state.value.collectionGroup)
+            assertEquals(2, shown()?.size)
+        }
+
+    @Test
     fun `a failed full listing retires the first group without caching it`() =
         runTest(testDispatcher) {
             eligibleFolder()

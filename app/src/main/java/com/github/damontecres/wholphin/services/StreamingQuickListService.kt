@@ -11,6 +11,7 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import com.github.damontecres.wholphin.kids.isStaleSession
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.util.DeviceMemory
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
@@ -69,8 +70,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * Streaming collection lists without waiting on the server.
@@ -86,7 +90,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * Opening a collection's page checks its snapshot against the server's member count ([opening], [isCurrent]): a
  * snapshot with another count isn't shown, the members are fetched again first (owner, 2026-12-07: Fox Nation said
- * "166 items" over the 32 it had that morning until the app was closed).
+ * "166 items" over the 32 it had that morning until the app was closed). When a slow server hasn't answered after
+ * [CHECK_WAIT], an adult sees the saved list meanwhile and the answer is applied when it comes ([settleLater]).
  *
  * Work is shared by the visible page and any prefetch. Unclaimed checks can be cancelled.
  * Once a foreground count or bulk request has been sent, a quick Back and reopen can still join it.
@@ -108,6 +113,9 @@ class StreamingQuickListService
 
         internal var nanoTime: () -> Long = System::nanoTime
 
+        @VisibleForTesting
+        internal var checkWait: Duration = CHECK_WAIT
+
         private val memorySnapshotLimit: Int by lazy {
             runCatching { DeviceMemory.of(context) }.getOrDefault(DeviceMemory.COMPACT).streamingLists
         }
@@ -118,6 +126,8 @@ class StreamingQuickListService
             val items: List<BaseItemDto>,
             /** Kid content rules: the rules the items were filtered by ([rulesTag]), null for adults */
             val rules: String? = null,
+            /** [Snapshot.owner]. Keep it before the counts: [savedFor] reads those from the end of the file */
+            val owner: String? = null,
             /** [Snapshot.count]; null in snapshots saved before 2026-12-08 */
             val count: Int? = null,
             /**
@@ -135,6 +145,8 @@ class StreamingQuickListService
              * what [memberCount] answers while they're unchanged. Null if unknown
              */
             val count: Int?,
+            /** The server and access policy [items] were fetched for ([ownerOf]). Null if unknown, or not an adult's */
+            val owner: String?,
         ) {
             /** Members by "m:<tmdb id>" (movies) or "t:<tmdb id>" (shows). */
             val byTmdbId: Map<String, BaseItem> by lazy {
@@ -226,8 +238,12 @@ class StreamingQuickListService
         /** Handle returned by [opening], optionally exposing a preflighted streaming header. */
         class Opening internal constructor(
             val header: Deferred<BaseItem?>?,
+            private val total: suspend () -> Int?,
             private val onClose: () -> Unit,
         ) : AutoCloseable {
+            /** The server's count of the collection's titles, asked for when the page opened. Null if it isn't known */
+            internal suspend fun memberTotal(): Int? = total()
+
             override fun close() = onClose()
         }
 
@@ -244,6 +260,13 @@ class StreamingQuickListService
 
             @Volatile
             var countSent = false
+
+            /**
+             * Set when the saved list was shown before the server's count was known ([settleLater]): the list that
+             * replaced it, null when it is still right, or the refusal it has to be taken away for
+             */
+            @Volatile
+            var late: Deferred<Load?>? = null
             val consumers = MutableStateFlow(0)
 
             suspend fun awaitConsumer() {
@@ -983,7 +1006,9 @@ class StreamingQuickListService
                                     }?.value
                             memoryKnown = true
                             if (mem != null && mem.request !== request) {
-                                if (!mem.result.isCompleted || mem.request.finishedAt >= request.openedAt) {
+                                if (!mem.result.isCompleted || mem.request.finishedAt >= request.openedAt ||
+                                    mem.request.late?.isActive == true
+                                ) {
                                     memoryInFlight = true
                                 } else if (mem.result.getCompletionExceptionOrNull() == null) {
                                     memoryReady = true
@@ -1092,7 +1117,8 @@ class StreamingQuickListService
                                                     if (mem == null || mem.request === request) {
                                                         file(userId, collectionId).exists()
                                                     } else {
-                                                        mem.result.isCompleted && mem.request.finishedAt < request.openedAt
+                                                        mem.result.isCompleted && mem.request.finishedAt < request.openedAt &&
+                                                            mem.request.late?.isActive != true
                                                     }
                                                 }
                                             avail.complete(hasSnapshot)
@@ -1128,7 +1154,18 @@ class StreamingQuickListService
                     ).also { openChecks[id] = it }
                 }
             val closed = AtomicBoolean()
-            return Opening(check.header) {
+
+            suspend fun total(): Int? =
+                try {
+                    check.count
+                        .await()
+                        ?.total
+                        .takeIf { kidContentGuard.epoch() == epoch }
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
+            return Opening(check.header, ::total) {
                 if (!closed.compareAndSet(false, true)) return@Opening
                 synchronized(openChecks) {
                     val remaining = --check.owners
@@ -1154,7 +1191,10 @@ class StreamingQuickListService
             .withLock { inMemory.filterKeys { it.userId == userId && it.collectionId == collectionId }.values.map { it.result } }
             .forEach { it.join() }
 
-        /** A completed empty collection is distinct from a failed or denied load. */
+        /**
+         * A completed empty collection is distinct from a failed or denied load. A saved list shown before the server's
+         * count was known comes without [Progress.reusable], and once more when it is.
+         */
         fun newest(
             userId: UUID,
             collectionId: UUID,
@@ -1165,40 +1205,75 @@ class StreamingQuickListService
                 val token = PerfTrace.token()
                 val key = key(userId, collectionId)
                 withLoad(key, token) { load ->
+                    var unchecked = false
                     emitAll(
                         load.progress.transformWhile { progress ->
-                            val complete = if (progress.complete) load.result.await() else null
-                            val source =
-                                when {
-                                    complete != null -> complete.selected(types)
-                                    types.isNullOrEmpty() -> progress.items
-                                    else -> progress.items.filter { it.type in types }
-                                }
-                            if (!inEpoch(key)) throw StaleSessionException()
-                            val items = visibleNow(key, withChanges(key.userId, source, progress.takenAt))
-                            if (!inEpoch(key)) throw StaleSessionException()
-                            if (progress.complete) PerfTrace.stage("streaming_filtered", token)
-                            val total = if (key.rules == null) complete?.items?.size else null
-                            val reuse =
-                                if (total != null &&
-                                    types.isNullOrEmpty()
-                                ) {
-                                    reusable(key, load.resident, progress.takenAt, version)
-                                } else {
-                                    null
-                                }
-                            val partitioned =
-                                if (complete != null && types.isNullOrEmpty() && key.rules == null && items === complete.items) {
-                                    complete.byType
-                                } else {
-                                    null
-                                }
-                            emit(progress.copy(items = items, memberTotal = total, reusable = reuse, byType = partitioned))
+                            val late = if (progress.complete) load.request.late else null
+                            unchecked = late?.isActive == true
+                            // The check can be over by now: a refused list never gets here
+                            val now = if (late != null && !unchecked) settled(load) else load
+                            val source = if (now === load) progress else now.progress.value
+                            emit(published(key, source, now, types, version, token, checked = !unchecked))
                             !progress.complete
                         },
                     )
+                    if (unchecked) {
+                        val now = settled(load)
+                        emit(published(key, now.progress.value, now, types, version, token, checked = true))
+                    }
                 }
             }
+
+        /** [progress] of [load] as the page may show it now */
+        private suspend fun published(
+            key: Key,
+            progress: Progress,
+            load: Load,
+            types: List<BaseItemKind>?,
+            version: Long,
+            token: Long?,
+            checked: Boolean,
+        ): Progress {
+            val complete = if (progress.complete) load.result.await() else null
+            val source =
+                when {
+                    complete != null -> complete.selected(types)
+                    types.isNullOrEmpty() -> progress.items
+                    else -> progress.items.filter { it.type in types }
+                }
+            if (!inEpoch(key)) throw StaleSessionException()
+            val items = visibleNow(key, withChanges(key.userId, source, progress.takenAt))
+            if (!inEpoch(key)) throw StaleSessionException()
+            if (progress.complete) PerfTrace.stage("streaming_filtered", token)
+            val total = if (key.rules == null) complete?.items?.size else null
+            val reuse =
+                if (total != null &&
+                    checked &&
+                    types.isNullOrEmpty()
+                ) {
+                    reusable(key, load.resident, progress.takenAt, version)
+                } else {
+                    null
+                }
+            val partitioned =
+                if (complete != null && types.isNullOrEmpty() && key.rules == null && items === complete.items) {
+                    complete.byType
+                } else {
+                    null
+                }
+            return progress.copy(items = items, memberTotal = total, reusable = reuse, byType = partitioned)
+        }
+
+        /** [load], or the list that replaced it once the server's late answer is in ([settleLater]). Fails when refused. */
+        private suspend fun settled(load: Load): Load {
+            val late = load.request.late ?: return load
+            return try {
+                late.await() ?: load
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw StaleSessionException()
+            }
+        }
 
         private suspend fun <T> withLoad(
             key: Key,
@@ -1281,9 +1356,14 @@ class StreamingQuickListService
                 val key = key(userId, collectionId)
                 val savedJob =
                     justWatch?.takeIf { list != StreamingQuickList.NEW }?.let {
-                        async { saved(userId, it.code, list) }
+                        async { saved(userId, it, list) }
                     }
-                val (snapshot, resident) = withLoad(key, token) { it.result.await() to it.resident }
+                val (snapshot, resident) =
+                    withLoad(key, token) { load ->
+                        load.result.await()
+                        // A ranking is only built from a list the server has confirmed
+                        settled(load).let { it.result.await() to it.resident }
+                    }
                 val ranking = savedJob?.await()
                 currentCoroutineContext().ensureActive()
                 if (!inEpoch(key)) throw StaleSessionException()
@@ -1361,7 +1441,7 @@ class StreamingQuickListService
                 if (!inEpoch(key)) return emptyMap()
                 val ranking =
                     try {
-                        saved(userId, justWatch.code, list)
+                        saved(userId, justWatch, list)
                     } catch (ex: CancellationException) {
                         throw ex
                     } catch (_: Exception) {
@@ -1514,23 +1594,18 @@ class StreamingQuickListService
             }
         }
 
+        /** The server's own ranking; null if it has none, or couldn't be read while JustWatch's can stand in for it */
         private suspend fun saved(
             userId: UUID,
-            code: String,
+            justWatch: StreamingCollections.JustWatchLists,
             list: StreamingQuickList,
         ): JustWatchRowService.ServiceRanking? =
             try {
-                justWatchRowService.serviceRanking(userId, code, list)
+                justWatchRowService.serviceRanking(userId, justWatch.code, list)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
-                if (generateSequence<Throwable>(ex) { it.cause }.take(8).any {
-                        (it is InvalidStatusException && it.status in 400..499) || it is KidContentGuard.StaleSessionException ||
-                            it is javax.net.ssl.SSLException
-                    }
-                ) {
-                    throw ex
-                }
+                if (isRefusal(ex) || httpStatus(ex) == 429 || justWatch.packages.isEmpty()) throw ex
                 Timber.w(ex, "Couldn't read the saved %s list", list)
                 null
             }
@@ -1551,8 +1626,9 @@ class StreamingQuickListService
          *
          * Home calls this after every load. Kept gentle on the server (2026-11): one pass at a time (a second Home
          * load used to start a second pass over the same lists), a pause after each list it fetches, and nothing at
-         * all for [PREFETCH_PASS_EVERY] after a pass. Stop on the first failure. A real page open
-         * never waits for this background interval.
+         * all for [PREFETCH_PASS_EVERY] after a pass. One service that fails doesn't stop the others; the pass is then
+         * tried again after [PREFETCH_RETRY_AFTER]. It stops when the server refuses or asks for fewer requests. A real
+         * page open never waits for this background interval.
          */
         fun prefetchAll(
             userId: UUID,
@@ -1613,6 +1689,20 @@ class StreamingQuickListService
                                 }
                         if (recent == true && !anyCountDrift) return@launch
                         delay(startDelay)
+                        var failed = false
+
+                        suspend fun refresh(key: Key) {
+                            try {
+                                fetchAndSave(key, progress = null, request = null, prefetch = true)
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                if (isRefusal(ex) || httpStatus(ex) == 429) throw ex
+                                failed = true
+                                Timber.w(ex, "Couldn't prefetch %s", key.collectionId)
+                            }
+                            delay(pause)
+                        }
                         try {
                             val distinctIds = collectionIds.distinct()
                             val refreshedInPass = HashSet<UUID>()
@@ -1631,9 +1721,8 @@ class StreamingQuickListService
                                     }
                                 val countMismatch = expected != null && savedFor(key, expected) != true
                                 if (savedAge == null || savedAge > PREFETCH_REFRESH_AFTER.inWholeMilliseconds || countMismatch) {
-                                    fetchAndSave(key, progress = null, request = null, prefetch = true)
                                     refreshedInPass.add(collectionId)
-                                    delay(pause)
+                                    refresh(key)
                                 }
                             }
                             // If live childCounts arrived while earlier services were already checked, heal any missed drift.
@@ -1648,8 +1737,7 @@ class StreamingQuickListService
                                     if (key.epoch != epoch || key.rules != null) return@launch
                                     if (lock.withLock { inMemory.containsKey(key) }) continue
                                     if (savedFor(key, expected) != true) {
-                                        fetchAndSave(key, progress = null, request = null, prefetch = true)
-                                        delay(pause)
+                                        refresh(key)
                                     }
                                 }
                             }
@@ -1658,11 +1746,14 @@ class StreamingQuickListService
                         } catch (_: StaleSessionException) {
                             return@launch
                         } catch (_: Exception) {
+                            failed = true
                             Timber.w("Stopped background collection refresh after a failed request")
                         }
                         synchronized(prefetchState) {
                             if (prefetchOwner == owner && kidContentGuard.epoch() == epoch) {
-                                prefetchDone = who to System.currentTimeMillis()
+                                // After a failure the pass counts as old enough for a new one sooner
+                                val spent = if (failed) PREFETCH_PASS_EVERY - PREFETCH_RETRY_AFTER else Duration.ZERO
+                                prefetchDone = who to System.currentTimeMillis() - spent.inWholeMilliseconds
                             }
                         }
                     }.also { prefetchJob = it }
@@ -1683,6 +1774,7 @@ class StreamingQuickListService
                             it.resident.set(false)
                             it.abandonment?.cancel()
                             it.result.cancel()
+                            it.request.late?.cancel()
                         }
                     }
                 // The first list of a page that just opened checks the snapshot against the server
@@ -1716,9 +1808,11 @@ class StreamingQuickListService
                     val justFinished =
                         done && opened != null && existing.request.finishedAt >= opened.request.openedAt &&
                             result.getCompletionExceptionOrNull() !is CancellationException
-                    if (!done || justFinished) {
+                    // Shown while the server still counts: this page waits for that same answer
+                    val checking = existing.request.late?.isActive == true
+                    if (!done || justFinished || checking) {
                         opened?.cancelMembership()
-                        if (justFinished && result.getCompletionExceptionOrNull() == null) {
+                        if (justFinished && !checking && result.getCompletionExceptionOrNull() == null) {
                             refreshIfOld(key, result.getCompleted())
                         }
                         existing.consumers++
@@ -1748,7 +1842,8 @@ class StreamingQuickListService
                             if (PerfFeatures.streaming) request.finishedAt = revision.get()
                         }
                     }
-                job.invokeOnCompletion { opened?.cancelMembership() }
+                // A late check still needs the count
+                job.invokeOnCompletion { if (request.late == null) opened?.cancelMembership() }
                 Load(progress, job, request).also {
                     replaceLoad(key, it)
                     while (inMemory.size > memorySnapshotLimit) {
@@ -1779,6 +1874,7 @@ class StreamingQuickListService
             request: Request,
         ): Snapshot =
             try {
+                val since = TimeSource.Monotonic.markNow()
                 val early =
                     if (previous == null && opened != null) {
                         opened.saved.await()?.takeIf { read ->
@@ -1788,7 +1884,11 @@ class StreamingQuickListService
                             if (read.key != key) return@takeIf false
                             val valid = read.current ?: return@takeIf true
                             if (!valid()) return@takeIf false
-                            opened.count.await()
+                            if (read.snapshot?.let { mayShowUnchecked(key, it) } == true) {
+                                answeredInTime(opened.count, since)
+                            } else {
+                                opened.count.await()
+                            }
                             valid()
                         }
                     } else {
@@ -1800,11 +1900,13 @@ class StreamingQuickListService
                         ?.takeIf { age(it.savedAt) < MAX_AGE.inWholeMilliseconds }
                 currentCoroutineContext().ensureActive()
                 if (!inEpoch(key)) throw StaleSessionException()
-                if (current != null && isCurrent(key, current, opened?.count, request)) {
+                val standing =
+                    if (current == null) Standing.CHANGED else standing(key, current, opened?.count, request, since)
+                if (current != null && standing != Standing.CHANGED) {
                     if (!inEpoch(key)) throw StaleSessionException()
                     PerfTrace.stage(if (previous == null) "streaming_disk_hit" else "streaming_memory_hit", request.trace)
                     // Shown now; an old one is refreshed for next time
-                    if (!PerfFeatures.streaming || request.consumers.value > 0) refreshIfOld(key, current)
+                    if (standing == Standing.SAME && (!PerfFeatures.streaming || request.consumers.value > 0)) refreshIfOld(key, current)
                     progress.value = Progress(current.items, true, current.savedAt)
                     current
                 } else {
@@ -1818,48 +1920,184 @@ class StreamingQuickListService
                     fetchAndSave(key, progress, request)
                 }
             } catch (ex: Exception) {
+                if (isDenied(ex)) file(key).delete()
                 // Let anything waiting on the progress finish
                 progress.value = progress.value.copy(complete = true)
                 throw ex
             }
 
-        /**
-         * Whether [snapshot] still has the server's members, by their count (owner, 2026-12-07): [count] if its page
-         * asked for it, else one small request. The server applies the member's parental limits to the count, as it did
-         * to the snapshot; the kid content rules filter the snapshot afterwards, so it's compared with
-         * [Snapshot.count]. A transport outage can leave a previously authorized adult snapshot
-         * available. Access errors, stale sessions and invalid replies always fail closed. A timeout
-         * while the check is still running cannot be treated as proof of an unchanged list.
-         */
-        private suspend fun isCurrent(
+        /** A snapshot next to the server's count of its members. [UNCHECKED]: shown without knowing it, or before it is known */
+        private enum class Standing { SAME, CHANGED, UNCHECKED }
+
+        private suspend fun standing(
             key: Key,
             snapshot: Snapshot,
             count: Deferred<CheckedCount?>?,
             request: Request,
+            since: TimeMark,
+        ): Standing {
+            if (snapshot.count == null) return Standing.CHANGED
+            if (!mayShowUnchecked(key, snapshot)) return standing(key, snapshot, askedCount(key, count, request), request)
+            // On its own, so it goes on when the list doesn't wait for it any longer
+            val asked = scope.async { askedCount(key, count, request) }
+            val answered =
+                try {
+                    answeredInTime(asked, since)
+                } catch (ex: CancellationException) {
+                    asked.cancel()
+                    throw ex
+                }
+            if (answered) return standing(key, snapshot, asked.await(), request)
+            PerfTrace.stage("streaming_count_late", request.trace)
+            request.late = settleLater(key, snapshot, asked, request)
+            return Standing.UNCHECKED
+        }
+
+        private fun standing(
+            key: Key,
+            snapshot: Snapshot,
+            checked: CheckedCount,
+            request: Request,
+        ): Standing =
+            when {
+                !isCurrent(key, snapshot, checked, request) -> Standing.CHANGED
+
+                // Nothing more is asked of a server that just turned the count away
+                checked.failure != null -> Standing.UNCHECKED
+
+                else -> Standing.SAME
+            }
+
+        /** The count [count] asked for when the page opened, else one small request */
+        private suspend fun askedCount(
+            key: Key,
+            count: Deferred<CheckedCount?>?,
+            request: Request,
+        ): CheckedCount =
+            // No speculative query (for example a just-finished prefetch) is distinct from an outage.
+            count?.await() ?: run {
+                request.awaitConsumer()
+                if (!inEpoch(key)) throw StaleSessionException()
+                checkCount(key.userId, key.collectionId, request)
+            }
+
+        /** Waits for [count] until [checkWait] after [since] */
+        private suspend fun answeredInTime(
+            count: Job,
+            since: TimeMark,
+        ): Boolean {
+            if (count.isCompleted) return true
+            val left = checkWait - since.elapsedNow()
+            return left > Duration.ZERO &&
+                withTimeoutOrNull(left) {
+                    count.join()
+                    true
+                } == true
+        }
+
+        /**
+         * The server and access policy a list of [key] belongs to, for a verified adult only; the member is in the file's
+         * name. Null when that isn't known.
+         */
+        private fun ownerOf(key: Key): String? {
+            if (key.rules != null) return null
+            val session = currentAdultPrevalidationSession()?.takeIf { it.userId == key.userId && it.epoch == key.epoch } ?: return null
+            // A mistyped password somewhere isn't another policy
+            return runCatching {
+                "${session.serverId}:${SavedLibraryRows.policyHash(session.policy.copy(invalidLoginAttemptCount = 0))}"
+            }.getOrNull()
+        }
+
+        /**
+         * Whether [snapshot] may be shown before the server has confirmed its members: only to the verified adult it was
+         * fetched for, on the same server and under the same access policy. Anyone else waits for the answer.
+         */
+        private fun mayShowUnchecked(
+            key: Key,
+            snapshot: Snapshot,
+        ): Boolean = snapshot.owner != null && snapshot.owner == ownerOf(key)
+
+        /**
+         * [shown] is on screen, but the server's count ([asked]) wasn't known yet. When it comes: null if the list is
+         * still right, the list that replaces it if it isn't, and a failure if the member may not see it any more. The
+         * list stays when the server can't be reached.
+         */
+        private fun settleLater(
+            key: Key,
+            shown: Snapshot,
+            asked: Deferred<CheckedCount>,
+            request: Request,
+        ): Deferred<Load?> =
+            scope.async {
+                try {
+                    val standing = standing(key, shown, asked.await(), request)
+                    if (standing != Standing.CHANGED) {
+                        if (standing == Standing.SAME && (!PerfFeatures.streaming || request.consumers.value > 0)) refreshIfOld(key, shown)
+                        return@async null
+                    }
+                    request.countSent = false
+                    if (PerfFeatures.streaming && request.consumers.value == 0) {
+                        // The page is gone: the next one starts over
+                        forget(key, request)
+                        return@async null
+                    }
+                    val fresh = fetchAndSave(key, progress = null, request = request)
+                    val load = Load(MutableStateFlow(Progress(fresh.items, true, fresh.savedAt)), CompletableDeferred(fresh))
+                    lock.withLock {
+                        if (!inEpoch(key)) throw StaleSessionException()
+                        if (inMemory[key]?.request === request) replaceLoad(key, load) else load.resident.set(false)
+                    }
+                    load
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    forget(key, request)
+                    if (isDenied(ex)) file(key).delete()
+                    if (isDenied(ex) || isRefusal(ex) || !inEpoch(key)) throw ex
+                    Timber.w(ex, "Couldn't replace the list of %s", key.collectionId)
+                    null
+                }
+            }
+
+        /** Drop the list [request] loaded, if it is still the one in memory */
+        private suspend fun forget(
+            key: Key,
+            request: Request,
+        ) {
+            lock.withLock {
+                val load = inMemory[key]
+                if (load != null && load.request === request) {
+                    load.resident.set(false)
+                    inMemory.remove(key)
+                }
+            }
+        }
+
+        /**
+         * Whether [snapshot] still has the server's members, by their count (owner, 2026-12-07). The server applies the
+         * member's parental limits to the count, as it did to the snapshot; the kid content rules filter the snapshot
+         * afterwards, so it's compared with [Snapshot.count]. When the server couldn't say, an adult keeps the list
+         * unless it was fetched on another server or under another access policy. Refusals and stale sessions never get
+         * here ([classifyCountError]).
+         */
+        private fun isCurrent(
+            key: Key,
+            snapshot: Snapshot,
+            checked: CheckedCount,
+            request: Request,
         ): Boolean {
             val expected = snapshot.count ?: return false
-            val started = System.currentTimeMillis()
-            // The SDK owns the transport timeout. An extra deadline would either publish while
-            // authorization was still pending or start another expensive scan on a busy server.
-            // No speculative query (for example a just-finished prefetch) is distinct from an outage.
-            val checked =
-                count?.await() ?: run {
-                    request.awaitConsumer()
-                    if (!inEpoch(key)) throw StaleSessionException()
-                    checkCount(key.userId, key.collectionId, request)
-                }
             if (!inEpoch(key)) throw StaleSessionException()
             val now = checked.total
-            Timber.d(
-                "Snapshot check for %s: %s members, the server %s (waited %s ms)",
-                key.collectionId,
-                expected,
-                now,
-                System.currentTimeMillis() - started,
-            )
+            Timber.d("Snapshot check for %s: %s members, the server %s", key.collectionId, expected, now)
             if (now == null) {
                 PerfTrace.stage("streaming_count_unavailable", request.trace)
-                return key.rules == null
+                if (key.rules != null) {
+                    checked.failure?.let { throw it }
+                    return false
+                }
+                val owner = ownerOf(key)
+                return snapshot.owner == null || owner == null || snapshot.owner == owner
             }
             if (now != expected) {
                 Timber.i("Snapshot has %s members, the server %s: fetching again", expected, now)
@@ -1877,26 +2115,30 @@ class StreamingQuickListService
         private class CheckedCount(
             val total: Int?,
             val member: UUID? = null,
+            /** Why [total] is unknown, when that is more than an outage: a kid session never sees its list then */
+            val failure: Exception? = null,
         )
 
+        /** Only a refusal (or a stale session) takes a list away from an adult; a dropped connection or a busy server doesn't. */
         private fun classifyCountError(
             ex: Exception,
             trace: Long?,
         ): CheckedCount {
-            val causes = generateSequence<Throwable>(ex) { it.cause }.take(8)
-            val status = causes.filterIsInstance<InvalidStatusException>().firstOrNull()?.status
+            val status = httpStatus(ex)
             if (status == 429) PerfTrace.stage("streaming_rate_limited", trace)
-            if (causes.any { it is KidContentGuard.StaleSessionException || it is javax.net.ssl.SSLException } ||
-                (status != null && status !in 500..599) ||
-                (status == null && causes.none { it is java.io.IOException })
-            ) {
-                throw ex
-            }
+            if (isDenied(ex) || isRefusal(ex)) throw ex
             Timber.w("Collection count unavailable")
-            return CheckedCount(null)
+            val causes = generateSequence<Throwable>(ex) { it.cause }.take(8)
+            val outage =
+                if (status != null) {
+                    status in 500..599
+                } else {
+                    causes.any { it is java.io.IOException } && causes.none { it is javax.net.ssl.SSLException }
+                }
+            return CheckedCount(null, failure = ex.takeUnless { outage })
         }
 
-        /** A null total means the transport was unavailable. Never retry on 429 or denial. */
+        /** A null total means the server couldn't say. Never asked again on 429 or denial. */
         private suspend fun checkCount(
             userId: UUID,
             collectionId: UUID,
@@ -2077,6 +2319,8 @@ class StreamingQuickListService
                 throw StaleSessionException()
             }
 
+            val owner = ownerOf(key)
+
             suspend fun stillCurrent() {
                 if (!inEpoch(key) || kidContentGuard.sessionOf(api) != session) throw StaleSessionException()
             }
@@ -2110,7 +2354,7 @@ class StreamingQuickListService
             Timber.d("Snapshot for %s: %s items in %s ms", key.collectionId, items.size, System.currentTimeMillis() - started)
             // The members as the server had them when asked: a change made while it answered is still shown over them
             stillCurrent()
-            val snapshot = Snapshot(started, streamingCards(items), count)
+            val snapshot = Snapshot(started, streamingCards(items), count, owner?.takeIf { it == ownerOf(key) })
             PerfTrace.stage("streaming_list_ready", trace)
             currentCoroutineContext().ensureActive()
             val childCount =
@@ -2128,7 +2372,7 @@ class StreamingQuickListService
                     try {
                         stillCurrent()
                         target.parentFile?.mkdirs()
-                        temp.writeText(json.encodeToString(SavedSnapshot(started, items, key.rules, count, childCount)))
+                        temp.writeText(json.encodeToString(SavedSnapshot(started, items, key.rules, snapshot.owner, count, childCount)))
                         stillCurrent()
                         if (inEpoch(key) && latestWrite[target] == sequence && !temp.renameTo(target)) {
                             Timber.w("Snapshot replacement failed")
@@ -2160,7 +2404,7 @@ class StreamingQuickListService
                         currentCoroutineContext().ensureActive()
                         // Saved before the count was: an adult's list is the server's whole answer
                         val count = saved.count ?: saved.items.size.takeIf { saved.rules == null }
-                        Snapshot(saved.savedAt, streamingCards(saved.items), count)
+                        Snapshot(saved.savedAt, streamingCards(saved.items), count, saved.owner)
                     }
             } catch (ex: CancellationException) {
                 throw ex
@@ -2262,8 +2506,30 @@ class StreamingQuickListService
             /** Between two lists the background prefetch fetches, so the server isn't kept busy without a break. */
             private val PREFETCH_PAUSE = 2.seconds
 
-            /** After a complete prefetch pass, Home loads don't start another for this long. */
+            /** After a clean prefetch pass, Home loads don't start another for this long. */
             private val PREFETCH_PASS_EVERY = 30.minutes
+
+            /** The same after a pass in which a request failed. */
+            private val PREFETCH_RETRY_AFTER = 5.minutes
+
+            /** How long a page waits for the server's count before an adult sees the saved list without it */
+            private val CHECK_WAIT = 2500.milliseconds
+
+            /** The server's answer behind [ex], if it was one */
+            internal fun httpStatus(ex: Throwable): Int? =
+                generateSequence(ex) { it.cause }
+                    .take(8)
+                    .filterIsInstance<InvalidStatusException>()
+                    .firstOrNull()
+                    ?.status
+
+            /** Signed out, not allowed, or another session by now: nothing from before may stay on screen */
+            internal fun isRefusal(ex: Throwable): Boolean =
+                httpStatus(ex).let { it == 401 || it == 403 } || ex.isStaleSession() ||
+                    generateSequence(ex) { it.cause }.take(8).any { it is StaleSessionException }
+
+            /** The server won't give this collection to this member, or no longer has it: its saved list goes too */
+            private fun isDenied(ex: Throwable): Boolean = httpStatus(ex) in listOf(401, 403, 404)
         }
     }
 

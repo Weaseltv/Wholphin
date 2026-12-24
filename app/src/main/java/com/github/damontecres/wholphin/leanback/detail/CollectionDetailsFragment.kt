@@ -94,6 +94,9 @@ class CollectionDetailsFragment : DetailPageFragment() {
 
     private var page: CollectionPage? = null
 
+    /** "Try again" was pressed: focus leaves with the error */
+    private var retried = false
+
     private val isAdmin: Boolean get() =
         viewModel.serverRepository.currentUserDto
             ?.policy
@@ -179,7 +182,12 @@ class CollectionDetailsFragment : DetailPageFragment() {
         val loading = state.loadingState
         when {
             loading is LoadingState.Error -> {
-                showError(loading)
+                retried = false
+                val retry: () -> Unit = {
+                    retried = true
+                    viewModel.retry()
+                }
+                showError(loading.message, loading.exception, onRetry = retry.takeIf { state.canRetry })
             }
 
             // Keep tagged collection controls during reloads so D-pad focus stays on the chosen filter / sort
@@ -195,6 +203,8 @@ class CollectionDetailsFragment : DetailPageFragment() {
                     }
                 page?.bind(state)
                 if (first) created?.let { c -> c.afterLayout { c.firstFocus()?.let(::requestInitialFocus) } }
+                if (!first && retried) page?.let { p -> p.afterLayout { p.firstFocus()?.let(::requestInitialFocus) } }
+                retried = false
             }
 
             else -> {
