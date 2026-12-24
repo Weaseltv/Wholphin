@@ -4,6 +4,9 @@ import com.github.damontecres.wholphin.ui.DEFAULT_PAGE_SIZE
 import com.google.common.cache.CacheBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,11 +24,15 @@ import java.util.function.Predicate
  * Views observe [changes], which goes up whenever the size or a loaded page changes.
  *
  * Finally, items are cached allow for backward and forward scrolling.
+ *
+ * @param readAheadPages how many pages to load ahead, in the direction items are being read, before they are asked for.
+ * For small pages, so fast scrolling doesn't run into empty cards.
  */
 abstract class RequestPager<T>(
     protected val scope: CoroutineScope,
     val pageSize: Int = DEFAULT_PAGE_SIZE,
     cacheSize: Long = 8,
+    private val readAheadPages: Int = 0,
 ) : AbstractList<T?>(),
     BlockingList<T?> {
     @Volatile private var totalCountState = -1
@@ -52,6 +59,8 @@ abstract class RequestPager<T>(
             _changes.update { it + 1 }
         }
     protected val mutex = Mutex()
+
+    @Volatile private var lastReadPage = -1
 
     /**
      * Kid content rules (contract section 10): set once a page came back filtered (shorter than the server's page).
@@ -80,9 +89,27 @@ abstract class RequestPager<T>(
             if (item == null) {
                 fetchPage(index)
             }
+            if (readAheadPages > 0) readAhead(index)
             return item
         } else {
             throw IndexOutOfBoundsException("$index of $totalCount")
+        }
+    }
+
+    private fun readAhead(index: Int) {
+        val list = items
+        val page = list.pageOf(index)
+        val last = lastReadPage
+        if (page == last) return
+        lastReadPage = page
+        val step = if (page > last) 1 else -1
+        val wanted =
+            (1..readAheadPages)
+                .map { page + it * step }
+                .filter { it >= 0 && list.startOf(it) < totalCount && !cachedPages.asMap().containsKey(it) }
+        if (wanted.isEmpty()) return
+        scope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
+            wanted.forEach { mutex.withLock { fetchPageNumberLocked(it, false) } }
         }
     }
 
@@ -207,6 +234,41 @@ abstract class RequestPager<T>(
         cachedPages.asMap().keys.toList().forEachIndexed { index, pageNum ->
             if (DEBUG) Timber.v("refresh: pageNum=%s", pageNum)
             mutex.withLock { fetchPageNumberLocked(pageNum, index == 0) }
+        }
+    }
+
+    /**
+     * Asks the server again for the loaded pages around [position], where the viewer is, and swaps them in only if
+     * something changed, so an unchanged list isn't redrawn. Pages further away are dropped and load again when reached.
+     * Ordinary, fixed-size adult pages only.
+     */
+    suspend fun revalidate(position: Int) {
+        mutex.withLock {
+            if (layout != null || totalCount < 0) return
+            val page = position.coerceIn(0, (totalCount - 1).coerceAtLeast(0)) / pageSize
+            val near =
+                cachedPages
+                    .asMap()
+                    .keys
+                    .filter { it in (page - 1)..(page + 1) }
+                    .ifEmpty { listOf(page) }
+            val fresh =
+                coroutineScope {
+                    near.mapIndexed { i, number -> async { number to fetchPage(number, i == 0) } }.awaitAll()
+                }
+            if (fresh.any { (_, result) -> result.removed != null }) return
+            val total =
+                fresh
+                    .first()
+                    .second.totalCount
+                    ?.coerceAtLeast(0) ?: totalCount
+            val changed = total != totalCount || fresh.any { (number, result) -> cachedPages.getIfPresent(number) != result.items }
+            cachedPages.asMap().keys.retainAll(near.toSet())
+            if (changed) {
+                fresh.forEach { (number, result) -> cachedPages.put(number, result.items.toMutableList()) }
+                totalCount = total
+                items = ItemList(totalCount, pageSize, cachedPages.asMap(), null)
+            }
         }
     }
 
