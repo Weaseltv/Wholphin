@@ -90,15 +90,17 @@ class KidSessionGateTest {
         every { serverDao.countKidUsers() } answers { rows.count { it.policyState == PolicyState.KID } }
     }
 
-    private fun TestScope.gate(kidStore: KidProtectionStore = store) =
-        KidSessionGateImpl(
-            serverRepository,
-            serverDao,
-            kidStore,
-            backgroundScope,
-            UnconfinedTestDispatcher(testScheduler),
-            localAccountPins(),
-        ).also { it.clock = { now } }
+    private fun TestScope.gate(
+        kidStore: KidProtectionStore = store,
+        accountPins: AccountPins = localAccountPins(),
+    ) = KidSessionGateImpl(
+        serverRepository,
+        serverDao,
+        kidStore,
+        backgroundScope,
+        UnconfinedTestDispatcher(testScheduler),
+        accountPins,
+    ).also { it.clock = { now } }
 
     private suspend fun protect(sessionCeiling: ProfileCeiling) {
         store.markProtected(sessionCeiling)
@@ -559,5 +561,126 @@ class KidSessionGateTest {
             }
 
             assertEquals(kid10, gate.switchTo(server(serverId), kid10).user)
+        }
+
+    // --- Going without a PIN on a TV with kids (owner 2026-12-24) ---
+
+    @Test
+    fun `a grown-up who chose no PIN opens from a kid's session, others stay locked`() =
+        runTest {
+            protect(ProfileCeiling.Rating(10))
+            val gate = gate()
+            assertEquals(GateDecision.LockedAdult, gate.evaluate(pinlessAdult))
+            assertFalse(gate.goesWithoutPin(pinlessAdult))
+
+            store.setNoPin(serverId, pinlessAdult.id, true)
+
+            assertTrue(gate.goesWithoutPin(pinlessAdult))
+            assertEquals(GateDecision.Allow, gate.evaluate(pinlessAdult))
+            // Kept over a restart
+            assertEquals(GateDecision.Allow, gate(KidProtectionStore(dataStore)).evaluate(pinlessAdult))
+            // Another grown-up's PIN is still asked for
+            assertEquals(GateDecision.NeedsParentUnlock, gate.evaluate(parent))
+        }
+
+    @Test
+    fun `with a grown-up open to anyone, a higher kid level asks for no PIN`() =
+        runTest {
+            protect(ProfileCeiling.Rating(10))
+            val gate = gate()
+            assertEquals(GateDecision.NeedsParentUnlock, gate.evaluate(kid14))
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            assertTrue(gate.hasOpenGrownUp(serverId))
+            assertEquals(GateDecision.Allow, gate.evaluate(kid14))
+
+            // One who signs in every time isn't open to anyone
+            every { serverDao.getServer(serverId) } returns
+                JellyfinServerUsers(server(serverId), rows.map { if (it == pinlessAdult) it.copy(requireLogin = true) else it })
+            assertFalse(gate.hasOpenGrownUp(serverId))
+            assertEquals(GateDecision.NeedsParentUnlock, gate.evaluate(kid14))
+        }
+
+    @Test
+    fun `a PIN set since counts over the choice, whatever copy asks`() =
+        runTest {
+            protect(ProfileCeiling.Rating(10))
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            every { serverDao.getUser(serverId, pinlessAdult.id) } returns pinlessAdult.copy(pin = "UDLR")
+            val gate = gate()
+            assertFalse(gate.goesWithoutPin(pinlessAdult))
+            assertEquals(GateDecision.LockedAdult, gate.evaluate(pinlessAdult))
+            assertFalse(gate.unlockWithoutPin(pinlessAdult, UnlockPurpose.AddKid) { it() })
+            assertNull(gate.parentUnlock.value)
+        }
+
+    @Test
+    fun `the choice never covers a kid or an unknown profile`() =
+        runTest {
+            protect(ProfileCeiling.Rating(10))
+            store.setNoPin(serverId, kid14.id, true)
+            store.setNoPin(serverId, unknown.id, true)
+            val gate = gate()
+            assertFalse(gate.goesWithoutPin(kid14))
+            assertFalse(gate.goesWithoutPin(unknown))
+            assertFalse(gate.hasOpenGrownUp(serverId))
+            assertEquals(GateDecision.NeedsParentUnlock, gate.evaluate(kid14))
+            assertEquals(GateDecision.NeedsParentUnlock, gate.evaluate(unknown))
+        }
+
+    @Test
+    fun `an unlock without a PIN is bound to its action and granted only when admitted`() =
+        runTest {
+            protect(ProfileCeiling.Unlimited)
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            val gate = gate()
+            assertTrue(gate.unlockWithoutPin(pinlessAdult, UnlockPurpose.AddKid) {})
+            assertNull(gate.parentUnlock.value)
+            assertTrue(gate.unlockWithoutPin(pinlessAdult, UnlockPurpose.AddKid) { it() })
+            assertNotNull(gate.validUnlockFor(pinlessAdult.rowId, UnlockPurpose.AddKid))
+            assertNull(gate.validUnlockFor(pinlessAdult.rowId, UnlockPurpose.TurnOffProtection))
+        }
+
+    @Test
+    fun `turning protection off forgets who chose no PIN, and a server leaving forgets its own`() =
+        runTest {
+            protect(ProfileCeiling.Unlimited)
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            store.setNoPin(UUID.randomUUID(), parent.id, true)
+            store.forgetNoPin(serverId)
+            assertFalse(store.choseNoPin(serverId, pinlessAdult.id))
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            store.clearProtection()
+            protect(ProfileCeiling.Unlimited)
+            assertFalse(store.choseNoPin(serverId, pinlessAdult.id))
+            assertEquals(GateDecision.LockedAdult, gate().evaluate(pinlessAdult))
+        }
+
+    @Test
+    fun `one who signs in every time opens nothing for whoever is at the chooser`() =
+        runTest {
+            protect(ProfileCeiling.Unlimited)
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            every { serverDao.getUser(serverId, pinlessAdult.id) } returns pinlessAdult.copy(requireLogin = true)
+            val gate = gate()
+            assertFalse(gate.unlockWithoutPin(pinlessAdult, UnlockPurpose.AddKid) { it() })
+            assertNull(gate.parentUnlock.value)
+            // In their own session, which they signed in to
+            assertTrue(gate.unlockWithoutPin(pinlessAdult, UnlockPurpose.TurnOffProtection) { it() })
+        }
+
+    @Test
+    fun `a PIN the open grown-up set elsewhere counts before a higher kid level opens`() =
+        runTest {
+            protect(ProfileCeiling.Rating(10))
+            store.setNoPin(serverId, pinlessAdult.id, true)
+            val pins = localAccountPins()
+            coEvery { pins.refresh(match { it.id == pinlessAdult.id }) } coAnswers {
+                val withPin = pinlessAdult.copy(pin = "UDLR")
+                every { serverDao.getServer(serverId) } returns
+                    JellyfinServerUsers(server(serverId), rows.map { if (it == pinlessAdult) withPin else it })
+                store.setNoPin(serverId, pinlessAdult.id, false)
+                withPin
+            }
+            assertEquals(GateDecision.NeedsParentUnlock, gate(accountPins = pins).evaluate(kid14))
         }
 }

@@ -21,6 +21,7 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
+import com.github.damontecres.wholphin.kids.KidProtectionStore
 import com.github.damontecres.wholphin.kids.PinRules
 import com.github.damontecres.wholphin.kids.profileKind
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
@@ -37,6 +38,7 @@ import com.github.damontecres.wholphin.ui.kids.AddKidViewModel
 import com.github.damontecres.wholphin.ui.kids.KidProfilesViewModel
 import com.github.damontecres.wholphin.ui.setup.ChooserPrompt
 import com.github.damontecres.wholphin.ui.setup.JellyfinUserAndImage
+import com.github.damontecres.wholphin.ui.setup.PendingPinSetup
 import com.github.damontecres.wholphin.ui.setup.PinOutcome
 import com.github.damontecres.wholphin.ui.setup.PinPurpose
 import com.github.damontecres.wholphin.ui.setup.ServerVersionSupported
@@ -88,6 +90,9 @@ class UserListFragment : SetupFragment() {
 
     // Review round 1: a pinless adult's picture needs a parent's PIN on a protected TV (assumed protected until known)
     private var deviceProtected = true
+
+    /** The grown-ups who go without a PIN on this TV by choice (owner 2026-12-24) */
+    private var noPinProfiles: Set<String> = emptySet()
     private var showAddKid = false
     private var changePictureFor: JellyfinUser? = null
     private var changePinFor: JellyfinUser? = null
@@ -107,6 +112,12 @@ class UserListFragment : SetupFragment() {
 
     // Dialogs and flows
     private var pinSetupFlow: SetPinFlow? = null
+
+    /** "<Name> has no PIN" on a sign-in held back for one, or the warning after "Continue without a PIN" */
+    private var pinSetupPanel: KidPanelDialog? = null
+
+    /** What was chosen on the profile's own panel before it signed in again: asked no second time */
+    private var pinSetupChoice: PinSetupChoice? = null
     private var firstAvatarDialog: FirstAvatarDialog? = null
     private var pinCheckDialog: KidPanelDialog? = null
     private var pinCheckChecking: Boolean? = null
@@ -154,6 +165,7 @@ class UserListFragment : SetupFragment() {
             refresh()
         }
         kidViewModel.gate.isDeviceProtected.collectWhileStarted { deviceProtected = it }
+        kidViewModel.noPinProfiles.collectWhileStarted { noPinProfiles = it }
     }
 
     override fun onDestroyView() {
@@ -164,6 +176,8 @@ class UserListFragment : SetupFragment() {
         removePinFlow = null
         pinSetupFlow?.dismiss()
         pinSetupFlow = null
+        pinSetupPanel?.dismiss()
+        pinSetupPanel = null
         listOfNotNull(firstAvatarDialog, pinCheckDialog, addUserDialog, promptDialog, switchPinDialog, profileMenu).forEach { it.dismiss() }
         firstAvatarDialog = null
         pinCheckDialog = null
@@ -206,6 +220,7 @@ class UserListFragment : SetupFragment() {
     private fun showAddUserDialog(user: JellyfinUser?) {
         // Kid profiles: a pick still in progress never publishes or navigates behind Add User
         viewModel.leaveForOtherAction()
+        pinSetupChoice = null
         if (user != addUser) username = user?.name ?: ""
         addUser = user
         showAddUser = true
@@ -254,6 +269,9 @@ class UserListFragment : SetupFragment() {
             }
         }
     }
+
+    private fun goesWithoutPin(user: JellyfinUser): Boolean =
+        !user.isProtected && KidProtectionStore.noPinKey(user.serverId, user.id) in noPinProfiles
 
     private val kidProfilesOn get() = BuildConfig.KID_PROFILES_ENABLED
 
@@ -330,23 +348,18 @@ class UserListFragment : SetupFragment() {
 
     private fun syncDialogs() {
         val context = requireContext()
-        // Kid profiles: an adult signing in on a protected device sets a PIN before anything is published
+        // Kid profiles: an adult signing in on a protected device sets a PIN, or accepts going without one (owner
+        // 2026-12-24), before anything is published
         val pinSetup = state.pendingPinSetup
-        if (pinSetup != null && pinSetupFlow == null) {
-            pinSetupFlow =
-                SetPinFlow(
-                    context = context,
-                    currentPin = null,
-                    onAddPin = { viewModel.completePinSetup(it) },
-                    onRemovePin = {},
-                    onDismissRequest = {
-                        viewModel.cancelPinSetup()
-                        hideAddUserDialog()
-                    },
-                ).also { it.show() }
-        } else if (pinSetup == null && pinSetupFlow != null) {
+        if (pinSetup != null && pinSetupFlow == null && pinSetupPanel == null) {
+            val choice = pinSetupChoice
+            pinSetupChoice = null
+            showPinSetup(pinSetup, choice)
+        } else if (pinSetup == null) {
             pinSetupFlow?.dismiss()
             pinSetupFlow = null
+            pinSetupPanel?.dismiss()
+            pinSetupPanel = null
         }
 
         // Contract 11.1: an adult signing in without a picture chooses one before anything is published
@@ -547,6 +560,82 @@ class UserListFragment : SetupFragment() {
         chooser?.updateDim()
     }
 
+    /**
+     * A sign-in held back on a TV with kids: "Create a PIN" or "Continue without a PIN" (which warns first). Back on
+     * either step returns to the question ([choice] null); Back there leaves the sign-in with no change.
+     */
+    private fun showPinSetup(
+        pending: PendingPinSetup,
+        choice: PinSetupChoice?,
+    ) {
+        val context = requireContext()
+        val name =
+            pending.existingUser?.shownName ?: pending.authenticationResult.user
+                ?.name
+                .orEmpty()
+        pinSetupFlow?.dismiss()
+        pinSetupFlow = null
+        pinSetupPanel?.dismiss()
+        pinSetupPanel = null
+        when (choice) {
+            PinSetupChoice.CREATE -> {
+                pinSetupFlow =
+                    SetPinFlow(
+                        context = context,
+                        currentPin = null,
+                        onAddPin = { viewModel.completePinSetup(it) },
+                        onRemovePin = {},
+                        onDismissRequest = { showPinSetup(pending, null) },
+                    ).also { it.show() }
+            }
+
+            PinSetupChoice.WITHOUT -> {
+                // Stays up until the sign-in went on (or failed)
+                pinSetupPanel =
+                    context
+                        .noPinWarning(
+                            name = name,
+                            confirmLabel = context.getString(R.string.continue_without_pin),
+                            onConfirm = viewModel::continueWithoutPin,
+                            onCancel = { showPinSetup(pending, null) },
+                        ).also { it.show() }
+            }
+
+            null -> {
+                pinSetupPanel =
+                    KidPanelDialog(
+                        context,
+                        620f,
+                        onDismissRequest = {
+                            viewModel.cancelPinSetup()
+                            hideAddUserDialog()
+                        },
+                    ).apply {
+                        content.addView(context.kidTitle(context.getString(R.string.needs_a_pin, name)), wrap(Gravity.CENTER_HORIZONTAL))
+                        content.addView(context.gap(10f))
+                        content.addView(
+                            context.kidSubtitle(context.getString(R.string.new_adult_pin_subtitle)),
+                            wrap(Gravity.CENTER_HORIZONTAL),
+                        )
+                        content.addView(context.gap(24f))
+                        val create =
+                            context.kidListRow(context.getString(R.string.create_a_pin)) { showPinSetup(pending, PinSetupChoice.CREATE) }
+                        content.addView(create)
+                        content.addView(context.gap(12f))
+                        content.addView(
+                            context.kidListRow(context.getString(R.string.continue_without_pin)) {
+                                showPinSetup(pending, PinSetupChoice.WITHOUT)
+                            },
+                        )
+                        content.addView(context.gap(24f))
+                        content.addView(context.okBackHints(), wrap(Gravity.CENTER_HORIZONTAL))
+                        initialFocus = create
+                        show()
+                    }
+            }
+        }
+    }
+
     /** The kid gate's prompt: a PIN, "needs a PIN", or which parent unlocks */
     private fun syncPrompt(prompt: ChooserPrompt?) {
         val context = requireContext()
@@ -626,8 +715,8 @@ class UserListFragment : SetupFragment() {
     }
 
     /**
-     * Contract 12.4 (v1.7): "<Name> needs a PIN" for a pinless adult on a TV with kids, with "Create a PIN" and "Remove
-     * from this TV" (which asks first). Back closes it with no change; Back on the question goes back to the panel.
+     * Contract 12.4 (v1.7): "<Name> has no PIN" for a pinless adult on a TV with kids, with "Create a PIN", "Continue
+     * without a PIN" (owner 2026-12-24) and "Remove from this TV" (which asks first). Back closes it with no change; Back on the question goes back to the panel.
      */
     private fun buildNeedsPin(
         dialog: KidPanelDialog,
@@ -657,12 +746,15 @@ class UserListFragment : SetupFragment() {
             content.addView(context.gap(24f))
             first =
                 context.kidListRow(context.getString(R.string.create_a_pin), context.getString(R.string.fa_user)) {
-                    // Contract 12.4 (v1.7): only the profile's owner sets its PIN, so it signs in again first; that
-                    // sign-in asks for the new PIN (protected TV, no PIN) and then goes in
-                    viewModel.dismissPrompt()
-                    showAddUserDialog(prompt.target)
+                    signInForPin(prompt.target, PinSetupChoice.CREATE)
                 }
             content.addView(first)
+            content.addView(context.gap(12f))
+            content.addView(
+                context.kidListRow(context.getString(R.string.continue_without_pin), context.getString(R.string.fa_user)) {
+                    signInForPin(prompt.target, PinSetupChoice.WITHOUT)
+                },
+            )
             content.addView(context.gap(12f))
             content.addView(
                 context.kidListRow(context.getString(R.string.remove_from_this_tv), context.getString(R.string.fa_xmark)) {
@@ -674,6 +766,19 @@ class UserListFragment : SetupFragment() {
         content.addView(context.okBackHints(), wrap(Gravity.CENTER_HORIZONTAL))
         dialog.initialFocus = first
         first.requestFocus()
+    }
+
+    /**
+     * Contract 12.4 (v1.7): only the profile's owner sets its PIN, or goes without one, so it signs in again first; that
+     * sign-in (protected TV, no PIN) then does what was chosen here and goes in
+     */
+    private fun signInForPin(
+        user: JellyfinUser,
+        choice: PinSetupChoice,
+    ) {
+        viewModel.dismissPrompt()
+        showAddUserDialog(user)
+        pinSetupChoice = choice
     }
 
     /** Pick which parent unlocks [prompt]'s profile, or sign it in with Quick Connect */
@@ -737,11 +842,11 @@ class UserListFragment : SetupFragment() {
                 )
                 // Contract 11: every saved profile with its own token (the change is saved with it)
                 if (profilePicturesEnabled && user.known && u.accessToken != null &&
-                    kidViewModel.canChangePicture(u, savedUsers, deviceProtected)
+                    kidViewModel.canChangePicture(u, savedUsers, deviceProtected, goesWithoutPin(u))
                 ) {
                     add(
                         MenuItem(context.getString(R.string.change_picture), icon = R.drawable.lb_setup_ic_create) {
-                            if (kidViewModel.canChangePicture(u, savedUsers, deviceProtected)) {
+                            if (kidViewModel.canChangePicture(u, savedUsers, deviceProtected, goesWithoutPin(u))) {
                                 // A pick still in progress never publishes or navigates behind it
                                 viewModel.leaveForOtherAction()
                                 changePictureFor = u
@@ -761,7 +866,7 @@ class UserListFragment : SetupFragment() {
                         },
                     )
                 }
-                // Owner 2026-10-25: adults with a PIN; on a TV with kids it says why it can't
+                // Owner 2026-10-25: adults with a PIN; on a TV with kids it warns first (owner 2026-12-24)
                 if (kidProfilesOn && user.known && kidViewModel.canRemovePin(u)) {
                     add(
                         MenuItem(context.getString(R.string.remove_pin), icon = R.drawable.lb_setup_ic_lock) {
@@ -1506,3 +1611,6 @@ internal fun afterChanged(block: (String) -> Unit): android.text.TextWatcher =
 
         override fun afterTextChanged(s: android.text.Editable?) = block(s?.toString().orEmpty())
     }
+
+/** What a grown-up chose about a PIN on a TV with kids (owner 2026-12-24) */
+private enum class PinSetupChoice { CREATE, WITHOUT }

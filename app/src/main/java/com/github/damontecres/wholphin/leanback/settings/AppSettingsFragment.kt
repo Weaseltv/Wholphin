@@ -20,6 +20,7 @@ import coil3.SingletonImageLoader
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.kids.KidSessionGateImpl
 import com.github.damontecres.wholphin.kids.PinCheckResult
 import com.github.damontecres.wholphin.kids.PinRules
@@ -725,9 +726,21 @@ class AppSettingsFragment : SettingsPageFragment() {
             row.setOnPreferenceChangeListener { _, newValue ->
                 val user = viewModel.currentUser.value ?: return@setOnPreferenceChangeListener false
                 val choice = (newValue as String).toInt()
-                if (BuildConfig.KID_PROFILES_ENABLED && viewModel.deviceProtected.value && user.hasPin && choice != 1) {
-                    // Plan 4.2: PIN removal is blocked on a protected device
-                    toast(getString(R.string.kid_pin_removal_blocked), long = true)
+                if (BuildConfig.KID_PROFILES_ENABLED && viewModel.deviceProtected.value && user.isProtected && choice != 1) {
+                    // Owner 2026-12-24: on a TV with kids the PIN goes only after a warning (none for signing in every
+                    // time, which keeps kids out too) and the PIN itself
+                    if (choice == 2) {
+                        // Already so without a PIN: nothing to change
+                        if (user.hasPin) viewModel.refreshAccountPin { showRemovePinFlow(requireLogin = true) }
+                    } else {
+                        showConfirmDialog(
+                            requireContext(),
+                            accent,
+                            getString(R.string.no_pin_warning_title, user.shownName.orEmpty()),
+                            getString(R.string.no_pin_warning),
+                            focusCancel = true,
+                        ) { viewModel.refreshAccountPin { showRemovePinFlow(requireLogin = false) } }
+                    }
                     return@setOnPreferenceChangeListener false
                 }
                 when (choice) {
@@ -769,14 +782,50 @@ class AppSettingsFragment : SettingsPageFragment() {
         ).show()
     }
 
+    /** The current PIN, then it is removed on a TV with kids (owner 2026-12-24) */
+    private fun showRemovePinFlow(requireLogin: Boolean) {
+        if (view == null) return
+        val user = viewModel.currentUser.value ?: return
+        if (!user.hasPin) {
+            // They signed in every time instead of a PIN, or the PIN was removed elsewhere: none to enter
+            viewModel.removePinOnKidTv(user, requireLogin)
+            return
+        }
+        SettingsSetPinFlow(
+            context = requireContext(),
+            scope = viewLifecycleOwner.lifecycleScope,
+            currentPin = user.pin,
+            onAddPin = { true },
+            onRemovePin = { viewModel.removePinOnKidTv(user, requireLogin) },
+            onDismiss = {},
+            checkCurrentPin = { viewModel.checkOwnPin(user, it) },
+        ).show()
+    }
+
     /** "Turn off kid protection on this TV": the adult's PIN, checked by the gate (review round 5) */
     private fun onTurnOffProtection() {
         val user = viewModel.currentUser.value ?: return
         if (!user.hasPin) {
-            toast(getString(R.string.kid_protection_needs_pin), long = true)
+            viewLifecycleOwner.lifecycleScope.launch {
+                if (viewModel.goesWithoutPin(user)) {
+                    confirmTurnOffProtection(user)
+                } else {
+                    toast(getString(R.string.kid_protection_needs_pin), long = true)
+                }
+            }
             return
         }
         viewModel.refreshAccountPin { showTurnOffProtectionPin() }
+    }
+
+    /** The same for a grown-up who goes without a PIN by choice: just a question */
+    private fun confirmTurnOffProtection(user: JellyfinUser) {
+        val failed = { toast(getString(R.string.kid_protection_not_turned_off), long = true) }
+        showConfirmDialog(requireContext(), accent, getString(R.string.kid_turn_off_protection), null) {
+            viewModel.turnOffKidProtection(user, pin = null, onError = failed) { _, turnedOff ->
+                if (turnedOff) toast(getString(R.string.kid_protection_turned_off), long = true) else failed()
+            }
+        }
     }
 
     private fun showTurnOffProtectionPin() {

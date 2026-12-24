@@ -108,6 +108,9 @@ class ChooserFlowTest {
         every { serverDao.getServer(serverId) } returns JellyfinServerUsers(server, listOf(parent, kid, olderKid))
         every { serverDao.getUser(any(), any()) } returns null
         coEvery { store.isProtected() } returns true
+        coEvery { store.choseNoPin(any(), any()) } returns false
+        coEvery { store.setNoPin(any(), any(), any()) } returns Unit
+        coEvery { gate.hasOpenGrownUp(any()) } returns false
         coEvery { gate.evaluate(any()) } returns GateDecision.Allow
         coEvery { gate.switchTo(server, any(), any(), any()) } coAnswers {
             publish(CurrentUser(server, secondArg()), thirdArg())
@@ -449,5 +452,65 @@ class ChooserFlowTest {
             assertEquals(listOf<UnlockPurpose?>(null), granted)
             assertTrue(withdrawn.isEmpty())
             assertNull(state.pendingPinSetup)
+        }
+
+    // --- Going without a PIN (owner 2026-12-24) ---
+
+    @Test
+    fun `a new grown-up continues without a PIN, which this TV remembers with the sign-in`() =
+        runTest(dispatcher) {
+            val (auth, signedIn) = signInPinlessAdult()
+            val adult = CurrentUser(server, signedIn.user.copy(pin = null))
+            coEvery { serverRepository.changeUser(server.url, auth, null, any(), null, any(), any(), any()) } coAnswers {
+                publish(adult, arg(6))
+            }
+
+            viewModel.continueWithoutPin()
+
+            assertEquals(listOf(adult), published)
+            assertEquals(listOf(adult), navigated)
+            assertNull(state.pendingPinSetup)
+            coVerify(exactly = 1) { store.setNoPin(serverId, adult.user.id, true) }
+            coVerify(exactly = 0) { accountPins.upload(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `Back from the warning's sign-in remembers nothing`() =
+        runTest(dispatcher) {
+            signInPinlessAdult()
+            viewModel.cancelPinSetup()
+            viewModel.continueWithoutPin()
+            assertTrue(published.isEmpty())
+            coVerify(exactly = 0) { store.setNoPin(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a grown-up who chose no PIN before signs in again without being asked`() =
+        runTest(dispatcher) {
+            val adultId = UUID.randomUUID()
+            val auth = newAdultAuth(adultId)
+            val adult =
+                CurrentUser(server, JellyfinUser(id = adultId, name = "new adult", serverId = serverId, accessToken = "adult-token"))
+            coEvery { store.choseNoPin(serverId, adultId) } returns true
+            coEvery { serverRepository.changeUser(server.url, auth, null, any(), null, any(), any(), any()) } coAnswers {
+                publish(adult, arg(6))
+            }
+            viewModel.signIn(server.url, existingUser = null, onError = {}) { auth }
+            assertNull(state.pendingPinSetup)
+            assertEquals(listOf(adult), navigated)
+        }
+
+    @Test
+    fun `a PIN the account got while the question was open is used instead`() =
+        runTest(dispatcher) {
+            val (auth, adult) = signInPinlessAdult()
+            coEvery { accountPins.readAccount(any(), any(), any()) } returns AccountPinValue("LRDU", "t")
+            coEvery { serverRepository.changeUser(server.url, auth, null, any(), "LRDU", any(), any(), any()) } coAnswers {
+                publish(adult, arg(6))
+            }
+            viewModel.continueWithoutPin()
+            assertEquals(listOf(adult), navigated)
+            coVerify(exactly = 1) { store.setNoPin(serverId, adult.user.id, false) }
+            coVerify(exactly = 0) { store.setNoPin(any(), any(), true) }
         }
 }

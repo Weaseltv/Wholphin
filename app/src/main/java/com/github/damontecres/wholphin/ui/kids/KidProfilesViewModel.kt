@@ -12,6 +12,7 @@ import com.github.damontecres.wholphin.kids.ProfileKind
 import com.github.damontecres.wholphin.services.ProfilePictureService
 import com.github.damontecres.wholphin.services.profilePicturesEnabled
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -48,15 +49,21 @@ class KidProfilesViewModel
         /**
          * Chooser "Change picture" (contract 11.1): every saved profile with its own token, except a pinless adult on a
          * kid-protected TV where no other adult has a PIN to unlock it (review round 1). [savedUsers] are the TV's saved
-         * profiles.
+         * profiles, [withoutPin] whether [user] goes without a PIN by choice.
          */
         fun canChangePicture(
             user: JellyfinUser,
             savedUsers: List<JellyfinUser>,
             deviceProtected: Boolean,
+            withoutPin: Boolean = false,
         ): Boolean =
             profilePicturesEnabled &&
-                pictureLock(user, gate.profileKind(user), deviceProtected, possibleParents(user, savedUsers, gate)) != PictureLock.Hidden
+                pictureLock(
+                    user,
+                    gate.profileKind(user),
+                    deviceProtected && !withoutPin,
+                    possibleParents(user, savedUsers, gate),
+                ) != PictureLock.Hidden
 
         /** Chooser "Change PIN" (contract 11.2): a saved profile with a PIN and its own token to write the account with. */
         fun canChangePin(user: JellyfinUser): Boolean = BuildConfig.KID_PROFILES_ENABLED && user.hasPin && user.accessToken != null
@@ -66,8 +73,17 @@ class KidProfilesViewModel
 
         suspend fun kidsOnTv(): Boolean = accountPins.kidsOnTv()
 
-        /** Removes [user]'s PIN, the account first, only while no kid profile is saved on this TV */
-        suspend fun removePin(user: JellyfinUser): PinRemoval = accountPins.removeWithoutKids(user)
+        /** The grown-ups who go without a PIN on this TV by choice (owner 2026-12-24) */
+        val noPinProfiles: Flow<Set<String>> get() = accountPins.noPinProfiles
+
+        /**
+         * Removes [user]'s PIN, the account first; with a kid profile saved on this TV only if the warning was accepted
+         * ([withoutPin])
+         */
+        suspend fun removePin(
+            user: JellyfinUser,
+            withoutPin: Boolean,
+        ): PinRemoval = accountPins.remove(user, withoutPin)
 
         /** [user] with its account's PIN pulled into the cache (best effort), before a PIN prompt shows (contract 11.2) */
         suspend fun refreshed(user: JellyfinUser): JellyfinUser = accountPins.refresh(user)
@@ -219,13 +235,15 @@ class ChooserPictureAccess(
     private suspend fun lockNow(deviceProtected: Boolean): Pair<JellyfinUser, PictureLock> {
         if (kind == ProfileKind.KID) return target to PictureLock.Open
         val row = refresh(target)
+        // Owner 2026-12-24: a grown-up without a PIN by choice is as open as on a TV without kids
+        val locks = deviceProtected && (row.requireLogin || !gate.goesWithoutPin(row))
         val parents =
-            if (deviceProtected && !row.hasPin) {
+            if (locks && !row.hasPin) {
                 KidProfilesViewModel.possibleParents(row, savedUsers, gate).map { refresh(it) }
             } else {
                 emptyList()
             }
-        return row to KidProfilesViewModel.pictureLock(row, kind, deviceProtected, parents)
+        return row to KidProfilesViewModel.pictureLock(row, kind, locks, parents)
     }
 
     fun pickParent(parent: JellyfinUser) {

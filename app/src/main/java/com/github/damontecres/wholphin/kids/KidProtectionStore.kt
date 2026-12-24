@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
 import kotlinx.coroutines.flow.Flow
@@ -174,6 +175,40 @@ class KidProtectionStore
             }
         }
 
+        /**
+         * The grown-ups who chose to use this TV without a PIN although it has kids (owner 2026-12-24), as [noPinKey]s.
+         * Only this TV's choice: the account's PIN and other TVs don't know it. It counts only while the profile has no
+         * PIN, and turning kid protection off forgets it.
+         */
+        val noPinProfiles: Flow<Set<String>> =
+            dataStore.data.map { it[KEY_NO_PIN].orEmpty() }.distinctUntilChanged()
+
+        /** Whether this profile's grown-up chose to go without a PIN on this TV */
+        suspend fun choseNoPin(
+            serverId: UUID,
+            userId: UUID,
+        ): Boolean = noPinKey(serverId, userId) in noPinProfiles.first()
+
+        /** Remembers ([chosen]) or forgets that this profile's grown-up goes without a PIN on this TV */
+        suspend fun setNoPin(
+            serverId: UUID,
+            userId: UUID,
+            chosen: Boolean,
+        ) {
+            val key = noPinKey(serverId, userId)
+            if ((key in noPinProfiles.first()) == chosen) return
+            dataStore.edit {
+                val now = it[KEY_NO_PIN].orEmpty()
+                it.putNoPin(if (chosen) now + key else now - key)
+            }
+        }
+
+        /** [setNoPin] false for every profile of a server that left this TV */
+        suspend fun forgetNoPin(serverId: UUID) {
+            if (noPinProfiles.first().none { it.startsWith("$serverId/") }) return
+            dataStore.edit { prefs -> prefs.putNoPin(prefs[KEY_NO_PIN].orEmpty().filterNot { it.startsWith("$serverId/") }.toSet()) }
+        }
+
         /** Sets just the protection flag (a kid row is about to be written); a missing ceiling stays unknown */
         suspend fun protect() {
             dataStore.edit { it[KEY_PROTECTION] = true }
@@ -220,6 +255,8 @@ class KidProtectionStore
                 if (!cleared) return@edit
                 it.remove(KEY_PROTECTION)
                 it.remove(KEY_SESSION_CEILING)
+                // Kids added later ask every grown-up again
+                it.remove(KEY_NO_PIN)
                 it.clearJournal()
             }
             return cleared
@@ -252,6 +289,7 @@ class KidProtectionStore
             private val KEY_SWITCH_HELD = booleanPreferencesKey("kids.switchHeld")
             private val KEY_SWITCH_CEILING_BEFORE = stringPreferencesKey("kids.switchCeilingBefore")
             private val KEY_SWITCH_DESTINATION = stringPreferencesKey("kids.switchDestination")
+            private val KEY_NO_PIN = stringSetPreferencesKey("kids.noPin")
             private val KEY_PIN_FAILURES = intPreferencesKey("kids.pin.failures")
             private val KEY_PIN_LOCKOUTS = intPreferencesKey("kids.pin.lockouts")
             private val KEY_PIN_LOCKED_UNTIL = longPreferencesKey("kids.pin.lockedUntil")
@@ -261,6 +299,16 @@ class KidProtectionStore
                 listOf(KEY_SWITCH_PENDING, KEY_SWITCH_ID, KEY_SWITCH_HELD, KEY_SWITCH_CEILING_BEFORE, KEY_SWITCH_DESTINATION)
 
             private const val UNLIMITED = "unlimited"
+
+            /** How [noPinProfiles] names a saved profile */
+            fun noPinKey(
+                serverId: UUID,
+                userId: UUID,
+            ): String = "$serverId/$userId"
+
+            private fun MutablePreferences.putNoPin(profiles: Set<String>) {
+                if (profiles.isEmpty()) remove(KEY_NO_PIN) else set(KEY_NO_PIN, profiles)
+            }
 
             internal fun encodeCeiling(ceiling: ProfileCeiling): String =
                 when (ceiling) {

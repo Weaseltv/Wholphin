@@ -244,8 +244,8 @@ internal class ChangePinFlow(
 
 /**
  * "Remove PIN" from the chooser's profile menu (owner 2026-10-25; `ChooserRemovePin`). With a kid profile saved on this
- * TV it only says why not: every grown-up on a TV with kids needs a PIN (contract 12.4). Otherwise the current PIN, then
- * the PIN is removed, the account first; nothing changes if that fails.
+ * TV it warns first (owner 2026-12-24). Then the current PIN, and the PIN is removed, the account first; nothing changes
+ * if that fails.
  */
 internal class RemovePinFlow(
     fragment: Fragment,
@@ -253,19 +253,22 @@ internal class RemovePinFlow(
     private val gate: KidSessionGate,
     private val refresh: suspend (JellyfinUser) -> JellyfinUser,
     kidsOnTv: suspend () -> Boolean,
-    private val removePin: suspend (JellyfinUser) -> PinRemoval,
+    private val removePin: suspend (user: JellyfinUser, withoutPin: Boolean) -> PinRemoval,
     private val onDone: () -> Unit,
 ) : ChooserFlowUi {
     private val context = fragment.requireContext()
     private val scope = fragment.viewLifecycleOwner.lifecycleScope
     private val jobs = mutableListOf<Job>()
-    private var kidsPanel: KidPanelDialog? = null
+    private var warning: KidPanelDialog? = null
+
+    /** The warning about kids on this TV was accepted */
+    private var accepted = false
     private var pinDialog: PinEntryDialog? = null
 
     init {
         jobs +=
             scope.launch {
-                if (kidsOnTv()) showKidsNeedPin() else askPin()
+                if (kidsOnTv()) warn() else askPin()
             }
     }
 
@@ -286,14 +289,15 @@ internal class RemovePinFlow(
                     val result = gate.checkOwnPin(row, typed)
                     when (result) {
                         PinCheckResult.Correct -> {
-                            when (removePin(row)) {
+                            when (removePin(row, accepted)) {
                                 PinRemoval.REMOVED -> {
                                     Toast.makeText(context, context.getString(R.string.pin_removed), Toast.LENGTH_SHORT).show()
                                     onDone()
                                 }
 
                                 PinRemoval.KIDS_ON_TV -> {
-                                    showKidsNeedPin()
+                                    // A kid was added meanwhile
+                                    warn()
                                 }
 
                                 PinRemoval.FAILED -> {
@@ -320,34 +324,30 @@ internal class RemovePinFlow(
         dialog.show()
     }
 
-    /** "<Name>'s PIN can't be removed": this TV has kid profiles, so every grown-up needs a PIN. OK or Back closes it */
-    private fun showKidsNeedPin() {
+    /** This TV has kids: whether to go without a PIN; then the current PIN. Cancel or Back closes it with no change */
+    private fun warn() {
         pinDialog?.dismiss()
         pinDialog = null
-        if (kidsPanel != null) return
-        kidsPanel =
-            KidPanelDialog(context, 620f, onDismissRequest = onDone).apply {
-                content.addView(
-                    context.kidTitle(context.getString(R.string.pin_cant_be_removed, user.shownName.orEmpty())),
-                    wrap(Gravity.CENTER_HORIZONTAL),
-                )
-                content.addView(context.gap(10f))
-                content.addView(
-                    context.kidSubtitle(context.getString(R.string.pin_cant_be_removed_subtitle)),
-                    wrap(Gravity.CENTER_HORIZONTAL),
-                )
-                content.addView(context.gap(28f))
-                val ok = context.kidButton(context.getString(R.string.pin_ok), minWidthDp = 180f) { onDone() }
-                content.addView(ok, KidButtonView.params(context).apply { gravity = Gravity.CENTER_HORIZONTAL })
-                initialFocus = ok
-                show()
-            }
+        warning?.dismiss()
+        warning =
+            context
+                .noPinWarning(
+                    name = user.shownName.orEmpty(),
+                    confirmLabel = context.getString(R.string.remove_pin),
+                    onConfirm = {
+                        accepted = true
+                        warning?.dismiss()
+                        warning = null
+                        jobs += scope.launch { askPin() }
+                    },
+                    onCancel = onDone,
+                ).also { it.show() }
     }
 
     override fun dismiss() {
         jobs.forEach { it.cancel() }
         pinDialog?.dismiss()
-        kidsPanel?.dismiss()
+        warning?.dismiss()
     }
 }
 

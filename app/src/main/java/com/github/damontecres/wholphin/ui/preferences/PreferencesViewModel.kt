@@ -119,7 +119,8 @@ class PreferencesViewModel
         /**
          * "Turn off kid protection on this TV": the adult's PIN gives the [com.github.damontecres.wholphin.kids.ParentUnlock]
          * it needs, granted only while this submission is still the current one, and checked again right where
-         * protection is cleared. A later submission replaces an earlier one.
+         * protection is cleared. A later submission replaces an earlier one. [pin] null: they have none by choice (owner
+         * 2026-12-24); anyone else without a PIN gets a wrong result.
          *
          * [onResult] gets the check and whether protection went off; a
          * failure of the check or the write (eg storage) calls [onError] instead, and nothing is turned off. The
@@ -127,7 +128,7 @@ class PreferencesViewModel
          */
         fun turnOffKidProtection(
             user: JellyfinUser,
-            pin: String,
+            pin: String?,
             onError: () -> Unit = {},
             onResult: (PinCheckResult, Boolean) -> Unit,
         ): Job =
@@ -137,9 +138,12 @@ class PreferencesViewModel
                     viewModelScope.launchIO(ExceptionHandler(autoToast = true), start = CoroutineStart.LAZY) {
                         val self = coroutineContext[Job]!!
                         try {
+                            val admit = { grant: () -> Unit -> synchronized(turnOffLock) { if (turnOffAttempt === self) grant() } }
                             val result =
-                                kidSessionGate.verifyParentPin(user, pin, UnlockPurpose.TurnOffProtection) { grant ->
-                                    synchronized(turnOffLock) { if (turnOffAttempt === self) grant() }
+                                when {
+                                    pin != null -> kidSessionGate.verifyParentPin(user, pin, UnlockPurpose.TurnOffProtection, admit)
+                                    kidSessionGate.unlockWithoutPin(user, UnlockPurpose.TurnOffProtection, admit) -> PinCheckResult.Correct
+                                    else -> PinCheckResult.Wrong(0)
                                 }
                             val turnedOff =
                                 result == PinCheckResult.Correct &&
@@ -159,6 +163,9 @@ class PreferencesViewModel
                 turnOffAttempt = attempt
                 attempt
             }.also { it.start() }
+
+        /** Whether [user] goes without a PIN on this TV by choice (owner 2026-12-24) */
+        suspend fun goesWithoutPin(user: JellyfinUser): Boolean = kidSessionGate.goesWithoutPin(user)
 
         /** The "Turn off kid protection" prompt was dismissed: a PIN still being checked turns nothing off */
         fun cancelTurnOffKidProtection() {
@@ -248,6 +255,17 @@ class PreferencesViewModel
         }
 
         /**
+         * Removes the PIN on a TV with kids, once the warning was accepted and the PIN entered (owner 2026-12-24);
+         * [requireLogin]: the profile signs in every time instead
+         */
+        fun removePinOnKidTv(
+            user: JellyfinUser,
+            requireLogin: Boolean,
+        ) {
+            queueAuthChange { saveAuth(user, null, requireLogin, withoutPin = true) }
+        }
+
+        /**
          * Saves a PIN or login change through the account PIN (contract 11.2): the account first, and nothing changes if
          * that fails, which says so. Returns whether it was saved.
          */
@@ -255,8 +273,9 @@ class PreferencesViewModel
             user: JellyfinUser,
             pin: String?,
             requireLogin: Boolean,
+            withoutPin: Boolean = false,
         ): Boolean =
-            when (accountPins.set(user, pin, requireLogin)) {
+            when (accountPins.set(user, pin, requireLogin, withoutPin)) {
                 AccountPinWrite.Saved -> {
                     true
                 }

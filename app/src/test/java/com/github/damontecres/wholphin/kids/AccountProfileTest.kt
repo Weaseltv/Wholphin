@@ -214,6 +214,82 @@ class AccountProfileTest {
             assertEquals("1234", rows.getValue(parent.id).pin)
         }
 
+    // --- Going without a PIN on a TV with kids (owner 2026-12-24) ---
+
+    @Test
+    fun `a PIN goes on a TV with kids once the warning was accepted, the account first`() =
+        runTest {
+            store.markProtected(ProfileCeiling.Rating(10))
+            coEvery { serverRepository.removePinWithoutKids(any(), any(), any()) } returns PinRemoval.KIDS_ON_TV
+            coEvery { serverRepository.updateUserAuth(any(), any(), any(), true) } coAnswers {
+                val user = firstArg<JellyfinUser>()
+                rows[user.id] = rows.getValue(user.id).copy(pin = secondArg(), requireLogin = thirdArg())
+            }
+            // Not accepted yet
+            assertEquals(PinRemoval.KIDS_ON_TV, pins().remove(parent, withoutPin = false))
+            assertTrue(remote.writes.isEmpty())
+            assertFalse(store.choseNoPin(serverId, parent.id))
+            // The account can't be written: nothing changes
+            remote.writeFailure = IllegalStateException("offline")
+            assertEquals(PinRemoval.FAILED, pins().remove(parent, withoutPin = true))
+            assertEquals("1234", rows.getValue(parent.id).pin)
+            assertFalse(store.choseNoPin(serverId, parent.id))
+
+            remote.writeFailure = null
+            assertEquals(PinRemoval.REMOVED, pins().remove(parent, withoutPin = true))
+            assertEquals("", remote.accounts.getValue(parent.id).pin)
+            assertEquals(null, rows.getValue(parent.id).pin)
+            assertTrue(store.choseNoPin(serverId, parent.id))
+            // The next pull leaves it so
+            assertEquals(null, pins().refresh(rows.getValue(parent.id)).pin)
+            assertTrue(store.choseNoPin(serverId, parent.id))
+        }
+
+    @Test
+    fun `going without a PIN is only for a saved grown-up without one`() =
+        runTest {
+            assertFalse(pins().allowWithoutPin(dad))
+            rows[dad.id] = dad.copy(policyState = PolicyState.KID, maxParentalRating = 10)
+            assertFalse(pins().allowWithoutPin(dad))
+            rows[dad.id] = dad.copy(pin = "LLRR")
+            remote.accounts[dad.id] = AccountPinValue("LLRR", "t")
+            assertFalse(pins().allowWithoutPin(dad))
+            rows[dad.id] = dad
+            remote.accounts.remove(dad.id)
+            assertFalse(pins().allowWithoutPin(dad) { false })
+            assertFalse(store.choseNoPin(serverId, dad.id))
+            assertTrue(pins().allowWithoutPin(dad))
+            assertTrue(store.choseNoPin(serverId, dad.id))
+            assertTrue("the account isn't touched", remote.writes.isEmpty())
+        }
+
+    @Test
+    fun `a PIN the account got meanwhile counts over going without one`() =
+        runTest {
+            store.markProtected(ProfileCeiling.Rating(10))
+            rows[dad.id] = dad
+            remote.accounts[dad.id] = AccountPinValue("LLRR", "t")
+            assertFalse(pins().allowWithoutPin(dad))
+            assertEquals("LLRR", rows.getValue(dad.id).pin)
+            assertFalse(store.choseNoPin(serverId, dad.id))
+        }
+
+    @Test
+    fun `a new PIN ends the choice, set here or pulled from the account`() =
+        runTest {
+            rows[dad.id] = dad
+            assertTrue(pins().allowWithoutPin(dad))
+            assertEquals(AccountPinWrite.Saved, pins().set(dad, "UDLR", false))
+            assertFalse(store.choseNoPin(serverId, dad.id))
+
+            rows[dad.id] = dad
+            remote.accounts[dad.id] = AccountPinValue("", "t")
+            assertTrue(pins().allowWithoutPin(dad))
+            remote.accounts[dad.id] = AccountPinValue("LLRR", "t")
+            assertEquals("LLRR", pins().refresh(dad).pin)
+            assertFalse(store.choseNoPin(serverId, dad.id))
+        }
+
     // --- Create-only PIN for another adult (contract 12.4, review round 1) ---
 
     private val dad = adult("Dad")

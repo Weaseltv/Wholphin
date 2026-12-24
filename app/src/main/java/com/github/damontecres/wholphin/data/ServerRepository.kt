@@ -921,6 +921,8 @@ class ServerRepository
                     }
                 if (ended) clearSavedSession(clearServer = false)
             }
+            // Signed in here again, they choose about a PIN again. First, so leaving in between never keeps the choice
+            if (BuildConfig.KID_PROFILES_ENABLED) kidProtectionStore.setNoPin(user.serverId, user.id, false)
             withContext(ioDispatcher) {
                 serverDao.deleteUser(user.serverId, user.id)
                 purgeSavedHomes(user.serverId, user.id)
@@ -968,9 +970,13 @@ class ServerRepository
                     }
                 if (inUse) return@withLock false
                 val policyState = if (adultOnly) PolicyState.ADULT.dbValue else null
-                withContext(ioDispatcher) {
+                // Its choice about a PIN goes with it, also when whoever asked leaves in between
+                withContext(ioDispatcher + NonCancellable) {
                     (serverDao.deletePinlessUser(user.rowId, policyState) > 0).also { removed ->
-                        if (removed) purgeSavedHomes(user.serverId, user.id)
+                        if (removed) {
+                            kidProtectionStore.setNoPin(user.serverId, user.id, false)
+                            purgeSavedHomes(user.serverId, user.id)
+                        }
                     }
                 }
             }
@@ -995,6 +1001,7 @@ class ServerRepository
                     }
                 if (ended) clearSavedSession(clearServer = true)
             }
+            if (BuildConfig.KID_PROFILES_ENABLED) kidProtectionStore.forgetNoPin(server.id)
             withContext(ioDispatcher) {
                 serverDao.deleteServer(server.id)
                 KidHomeCache.purgeServer(context, server.id)
@@ -1021,12 +1028,14 @@ class ServerRepository
          * Kid profiles (review round 10): one step under the session lock, so it never interleaves with another auth
          * change or with a switch saving this profile. On a protected device a PIN is never removed (plan 4.2): the
          * check of the PIN saved right then and the write are one Room statement, so a removal from a copy made before
-         * a PIN was saved is refused. Only the PIN and login requirement of the saved row change.
+         * a PIN was saved is refused. Only the PIN and login requirement of the saved row change. [allowPinRemoval]: the
+         * grown-up accepted going without a PIN on a TV with kids (owner 2026-12-24), so the PIN may go.
          */
         suspend fun updateUserAuth(
             user: JellyfinUser,
             pin: String?,
             requireLogin: Boolean,
+            allowPinRemoval: Boolean = false,
         ) {
             if (!BuildConfig.KID_PROFILES_ENABLED) {
                 val updatedUser =
@@ -1042,7 +1051,7 @@ class ServerRepository
                 return
             }
             sessionMutex.withLock {
-                val keepPin = kidProtectionStore.isProtected()
+                val keepPin = !allowPinRemoval && kidProtectionStore.isProtected()
                 if (keepPin && pin.isNullOrBlank() && user.hasPin) throw PinRemovalBlocked()
                 val written =
                     withContext(ioDispatcher) {

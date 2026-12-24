@@ -1126,4 +1126,121 @@ class AddKidViewModelTest {
             AddKidViewModel.normalisedId("01234567-89AB-CDEF-0123-456789ABCDEF"),
         )
     }
+
+    // --- Going without a PIN (owner 2026-12-24) ---
+
+    /** Accepting the warning is remembered for a grown-up without a PIN, while it is authorized */
+    private fun rememberNoPin() {
+        coEvery { accountPins.allowWithoutPin(any(), any()) } coAnswers {
+            secondArg<() -> Boolean>()().also { if (it) gate.noPin += firstArg<JellyfinUser>().id }
+        }
+    }
+
+    @Test
+    fun `the first grown-up continues without a PIN and the flow goes on`() =
+        test {
+            rememberNoPin()
+            val dad = testUser("Dad")
+            viewModel.start(testServer, listOf(dad))
+            advanceUntilIdle()
+            assertEquals(AddKidStep.CreateFirstPin(dad), step)
+            viewModel.continueWithoutPin()
+            advanceUntilIdle()
+            assertEquals(AddKidStep.ChooseHow, step)
+            assertTrue(dad.id in gate.noPin)
+            assertTrue(gate.verified.isEmpty())
+            coVerify(exactly = 0) { serverRepository.updateUserAuth(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a grown-up who chose no PIN before adds the next kid without one`() =
+        test {
+            val dad = testUser("Dad")
+            gate.isDeviceProtected.value = true
+            viewModel.start(testServer, listOf(dad))
+            advanceUntilIdle()
+            assertEquals(AddKidStep.ParentLocked(dad), step)
+
+            gate.noPin += dad.id
+            viewModel.start(testServer, listOf(dad))
+            advanceUntilIdle()
+            assertEquals(AddKidStep.ChooseHow, step)
+
+            // The unlock runs out: a new one, no PIN screen
+            gate.now += KidSessionGateImpl.UNLOCK_DURATION.inWholeMilliseconds
+            viewModel.createNew()
+            viewModel.updateForm(name = "Emma", level = KidLevel.KIDS)
+            viewModel.submitForm()
+            viewModel.pickPicture(null)
+            advanceUntilIdle()
+            assertSignedIn("Emma")
+        }
+
+    @Test
+    fun `leaving the flow drops the unlock of a grown-up without a PIN`() =
+        test {
+            val dad = testUser("Dad")
+            gate.isDeviceProtected.value = true
+            gate.noPin += dad.id
+            viewModel.start(testServer, listOf(dad))
+            advanceUntilIdle()
+            assertTrue(gate.parentUnlock.value != null)
+            viewModel.cancel()
+            assertNull(gate.parentUnlock.value)
+        }
+
+    @Test
+    fun `another grown-up continues without a PIN, one by one`() =
+        test {
+            rememberNoPin()
+            val dad = testUser("Dad")
+            val gran = testUser("Gran")
+            unlockMom(listOf(mom, dad, gran))
+            assertEquals(AddKidStep.AdultPins(listOf(dad, gran)), step)
+            viewModel.allowAdultWithoutPin(dad)
+            advanceUntilIdle()
+            assertEquals(AddKidStep.AdultPins(listOf(gran)), step)
+            viewModel.allowAdultWithoutPin(gran)
+            advanceUntilIdle()
+            assertEquals(AddKidStep.ChooseHow, step)
+            assertEquals(setOf(dad.id, gran.id), gate.noPin)
+        }
+
+    @Test
+    fun `another grown-up who chose no PIN before isn't asked again`() =
+        test {
+            val dad = testUser("Dad")
+            gate.noPin += dad.id
+            unlockMom(listOf(mom, dad))
+            assertEquals(AddKidStep.ChooseHow, step)
+        }
+
+    @Test
+    fun `another grown-up isn't let go without a PIN once the parent's unlock ran out`() =
+        test {
+            rememberNoPin()
+            val dad = testUser("Dad")
+            unlockMom(listOf(mom, dad))
+            gate.now += KidSessionGateImpl.UNLOCK_DURATION.inWholeMilliseconds
+            viewModel.allowAdultWithoutPin(dad)
+            advanceUntilIdle()
+            assertEquals(AddKidStep.EnterPin(mom), step)
+            assertTrue(gate.noPin.isEmpty())
+        }
+
+    @Test
+    fun `a parent without a PIN on a TV with kids decides nothing for another grown-up`() =
+        test {
+            rememberNoPin()
+            val dad = testUser("Dad")
+            val gran = testUser("Gran")
+            gate.isDeviceProtected.value = true
+            gate.noPin += dad.id
+            viewModel.start(testServer, listOf(dad, gran))
+            advanceUntilIdle()
+            viewModel.selectParent(dad)
+            advanceUntilIdle()
+            assertEquals(AddKidStep.ChooseHow, step)
+            assertEquals(setOf(dad.id), gate.noPin)
+        }
 }

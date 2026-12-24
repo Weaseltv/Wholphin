@@ -487,6 +487,44 @@ internal fun Context.kidButton(
         setOnClickListener { onClick() }
     }
 
+/**
+ * The warning before a grown-up goes without a PIN on a TV with kids (owner 2026-12-24): "Use <Name> without a PIN?", with
+ * [confirmLabel] and Cancel. Cancel has focus first, so a second press of OK never accepts it; [onConfirm] runs once.
+ */
+internal fun Context.noPinWarning(
+    name: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+): KidPanelDialog =
+    KidPanelDialog(this, 680f, onDismissRequest = onCancel).apply {
+        val context = this@noPinWarning
+        var accepted = false
+        content.addView(context.kidTitle(getString(R.string.no_pin_warning_title, name)), wrap(Gravity.CENTER_HORIZONTAL))
+        content.addView(context.gap(14f))
+        content.addView(context.kidSubtitle(getString(R.string.no_pin_warning), KidPalette.TEXT), wrap(Gravity.CENTER_HORIZONTAL))
+        content.addView(context.gap(28f))
+        val cancel = context.kidButton(getString(R.string.cancel), minWidthDp = 180f) { onCancel() }
+        content.addView(
+            horizontal(context).apply {
+                addView(cancel)
+                addView(context.hGap(16f))
+                addView(
+                    context.kidButton(confirmLabel, minWidthDp = 180f) {
+                        if (!accepted) {
+                            accepted = true
+                            onConfirm()
+                        }
+                    },
+                )
+            },
+            wrap(Gravity.CENTER_HORIZONTAL),
+        )
+        content.addView(context.gap(24f))
+        content.addView(context.okBackHints(), wrap(Gravity.CENTER_HORIZONTAL))
+        initialFocus = cancel
+    }
+
 /** A full-width choice row with an optional Font Awesome [glyph] (`KidListRow`) */
 internal class KidListRowView(
     context: Context,

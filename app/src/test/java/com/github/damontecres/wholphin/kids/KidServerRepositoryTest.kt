@@ -774,6 +774,28 @@ class KidServerRepositoryTest {
         }
 
     @Test
+    fun `a profile leaving this TV takes its choice about a PIN along`() =
+        runTest {
+            every { serverDao.deleteUser(any(), any()) } just Runs
+            every { serverDao.deleteServer(any()) } just Runs
+            every { serverDao.deletePinlessUser(any(), any()) } returns 0
+            val users = (1..3).map { row(it) }
+            users.forEach { store.setNoPin(serverId, it.id, true) }
+
+            repository.removeUser(users[0])
+            assertFalse(store.choseNoPin(serverId, users[0].id))
+            // Not removed after all: the choice stays
+            assertFalse(repository.removePinlessUser(users[1], adultOnly = true))
+            assertTrue(store.choseNoPin(serverId, users[1].id))
+            every { serverDao.deletePinlessUser(any(), any()) } returns 1
+            assertTrue(repository.removePinlessUser(users[1], adultOnly = true))
+            assertFalse(store.choseNoPin(serverId, users[1].id))
+            assertTrue(store.choseNoPin(serverId, users[2].id))
+            repository.removeServer(server)
+            assertFalse(store.choseNoPin(serverId, users[2].id))
+        }
+
+    @Test
     fun `removing a profile or its server from this TV removes its saved kids Home`() =
         runTest {
             every { context.cacheDir } returns folder.root
