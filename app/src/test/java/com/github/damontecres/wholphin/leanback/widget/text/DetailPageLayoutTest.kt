@@ -53,7 +53,7 @@ class DetailPageLayoutTest {
         AppTheme.update(originalTheme)
     }
 
-    private fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    private fun idleFor(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
     private fun addRow(height: Int) {
         val row = View(activity).apply { reportDetailRowHeight() }
@@ -62,20 +62,20 @@ class DetailPageLayoutTest {
 
     @Test
     fun aRowJustAfterThePageShowsStillSizesTheHeader() {
-        wait(180)
+        idleFor(180)
         assertFalse(viewport.isLocked)
         addRow(150)
-        wait(60)
+        idleFor(60)
         assertEquals(150, viewport.lockedRowHeightPx)
     }
 
     @Test
     fun aRowMuchLaterLeavesTheHeaderAsShown() {
-        wait(600)
+        idleFor(600)
         assertTrue(viewport.isLocked)
         val shown = viewport.lockedRowHeightPx
         addRow(150)
-        wait(100)
+        idleFor(100)
         assertEquals(shown, viewport.lockedRowHeightPx)
     }
 
