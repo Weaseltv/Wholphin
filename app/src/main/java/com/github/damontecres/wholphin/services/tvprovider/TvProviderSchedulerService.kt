@@ -21,8 +21,13 @@ import com.github.damontecres.wholphin.kids.profileKind
 import com.github.damontecres.wholphin.ui.collectLatestIn
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.util.ExceptionHandler
+import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.hours
@@ -49,6 +54,23 @@ class TvProviderSchedulerService
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
 
+        private val changeMutex = Mutex()
+
+        /**
+         * Changes the scheduled work off the main thread. Called inside `collectLatest`, which ends the previous
+         * change before it starts the next, so an earlier session's cancel or schedule never lands after a later one's.
+         */
+        private suspend fun change(block: suspend () -> Unit) =
+            withContext(WholphinDispatchers.IO) {
+                try {
+                    changeMutex.withLock { block() }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.e(ex, "Couldn't update the launcher rows schedule")
+                }
+            }
+
         init {
             // Kid content rules (review round 2): driven by the session epoch, which goes up on every change, so a quick
             // kid -> adult -> same kid can't be conflated away (the session value would look unchanged)
@@ -60,11 +82,11 @@ class TvProviderSchedulerService
                 if (!shouldCancel && !(supportsTvProvider && BuildConfig.KID_PROFILES_ENABLED)) {
                     return@collectLatestIn
                 }
-                activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                change {
                     if (shouldCancel) {
                         workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
                     }
-                    if (!supportsTvProvider) return@launchIO
+                    if (!supportsTvProvider) return@change
                     if (BuildConfig.KID_PROFILES_ENABLED) {
                         // Kid content rules (contract section 10, review round 3): a protected TV shows no
                         // launcher rows for any profile, since the TV's home screen is outside the profile gate.
@@ -74,7 +96,7 @@ class TvProviderSchedulerService
                                 workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
                             }
                             LauncherRows.clear(context)
-                            return@launchIO
+                            return@change
                         }
                         if (shouldCancel) LauncherRows.invalidate()
                     }
@@ -117,12 +139,12 @@ class TvProviderSchedulerService
                     val before = wasProtected
                     wasProtected = protected
                     if (protected) {
-                        activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                        change {
                             workManagerProvider.get().cancelUniqueWork(TvProviderWorker.WORK_NAME)
                             LauncherRows.clear(context)
                         }
                     } else if (before == true) {
-                        activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                        change {
                             LauncherRows.invalidate()
                             serverRepository.current.value?.let { schedulePeriodic(it) }
                             // After the invalidation, so the refresh isn't taken for a run from before it
