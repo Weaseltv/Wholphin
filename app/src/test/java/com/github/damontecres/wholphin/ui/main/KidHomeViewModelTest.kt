@@ -20,6 +20,7 @@ import com.github.damontecres.wholphin.kids.onlineNetwork
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.HomePagePreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
+import com.github.damontecres.wholphin.services.DatePlayedService
 import com.github.damontecres.wholphin.services.HomeFreshness
 import com.github.damontecres.wholphin.services.HomePageResolvedSettings
 import com.github.damontecres.wholphin.services.HomeSettingsOwner
@@ -313,6 +314,7 @@ class KidHomeViewModelTest {
     private fun viewModel(
         snapshots: SavedHome = mockk(relaxed = true),
         preferences: () -> UserPreferences = { homePreferences() },
+        datesPlayed: DatePlayedService = mockk(relaxed = true),
     ): HomeViewModel {
         preferencesNow = preferences
         return HomeViewModel(
@@ -330,7 +332,7 @@ class KidHomeViewModelTest {
                 },
             homeSettingsService = homeSettings,
             favoriteWatchManager = mockk(relaxed = true),
-            datePlayedService = mockk(relaxed = true),
+            datePlayedService = datesPlayed,
             backdropService = mockk(relaxed = true),
             preferences = mockk { every { data } returns flow { emit(preferencesNow().appPreferences) } },
             mediaManagementService = mockk(relaxed = true),
@@ -517,6 +519,36 @@ class KidHomeViewModelTest {
             advanceTimeBy(5_000)
             advanceUntilIdle()
             assertEquals(prior, fetched)
+            vm.close()
+        }
+
+    @Test
+    fun `Continue Watching loads again after Home only when a saved play date was out of date`() =
+        runTest(dispatcher) {
+            assumeTrue(PerfFeatures.home && BuildConfig.FLAVOR == "weaselfin")
+            withContent.add(HomeRowConfig.ContinueWatchingCombined::class)
+            var outOfDate = false
+            val datesPlayed = mockk<DatePlayedService>(relaxed = true) { coEvery { recheckSaved() } coAnswers { outOfDate } }
+            listener()
+            signIn(user("Avery", PolicyState.ADULT))
+            val vm = viewModel(datesPlayed = datesPlayed)
+            vm.init()
+            advanceUntilIdle()
+
+            fetched.clear()
+            vm.init(reload = true)
+            advanceUntilIdle()
+            val unchanged = fetched.toList()
+            assertEquals(1, unchanged.count { it is HomeRowConfig.ContinueWatchingCombined })
+
+            fetched.clear()
+            outOfDate = true
+            vm.init(reload = true)
+            advanceUntilIdle()
+            // Only that row is asked for once more, in the new order
+            assertEquals(unchanged.size + 1, fetched.size)
+            assertTrue(fetched.last() is HomeRowConfig.ContinueWatchingCombined)
+            assertEquals(LoadingState.Success, vm.state.value.refreshState)
             vm.close()
         }
 

@@ -20,10 +20,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -49,6 +52,7 @@ import kotlin.time.Duration.Companion.hours
  *
  * Persists a per-profile `(seriesId, itemId) -> lastPlayedMs` JSON map in `cacheDir` so cold starts avoid firing
  * 10-15 `adjacentTo` HTTP calls; cleared on logout/user switch and updated on invalidation/playback/new fetches.
+ * Saved dates miss what was played on other devices, so Home asks for them again afterwards ([recheckSaved]).
  */
 @Singleton
 class DatePlayedService
@@ -59,12 +63,6 @@ class DatePlayedService
         private val serverRepository: ServerRepository,
         @param:IoCoroutineScope private val scope: CoroutineScope,
     ) {
-        private data class CacheOwner(
-            val serverId: UUID,
-            val userId: UUID,
-            val rowId: Int,
-        )
-
         @Serializable
         private data class PersistedEntry(
             val epochMillis: Long,
@@ -77,6 +75,9 @@ class DatePlayedService
                 .maximumSize(AppPreference.HomePageItems.max)
                 .expireAfterWrite(2, TimeUnit.HOURS)
                 .build<SeriesItemId, Deferred<LocalDateTime>>()
+
+        /** The saved dates handed out since the app started, until [recheckSaved] has asked the server for them */
+        private val unchecked = ConcurrentHashMap<SeriesItemId, UncheckedDate>()
 
         private val diskMutex = Mutex()
         private val diskEntries = ConcurrentHashMap<String, PersistedEntry>()
@@ -159,15 +160,16 @@ class DatePlayedService
             rawLastPlayed: LocalDateTime,
         ) {
             if (owner == null || loadedOwner != owner || currentOwner() != owner) return
-            val millis =
-                if (rawLastPlayed == LocalDateTime.MIN) {
-                    NO_DATE_SENTINEL
-                } else {
-                    rawLastPlayed.toInstant(ZoneOffset.UTC).toEpochMilli()
-                }
-            diskEntries[entryKey(seriesId, itemId)] = PersistedEntry(millis, System.currentTimeMillis())
+            diskEntries[entryKey(seriesId, itemId)] = PersistedEntry(toSavedMillis(rawLastPlayed), System.currentTimeMillis())
             schedulePersist(owner)
         }
+
+        private fun toSavedMillis(rawLastPlayed: LocalDateTime): Long =
+            if (rawLastPlayed == LocalDateTime.MIN) {
+                NO_DATE_SENTINEL
+            } else {
+                rawLastPlayed.toInstant(ZoneOffset.UTC).toEpochMilli()
+            }
 
         private fun removeSeriesFromDisk(seriesId: UUID) {
             val prefix = "${seriesId}_"
@@ -178,29 +180,32 @@ class DatePlayedService
             }
         }
 
+        private suspend fun fetchRawLastPlayed(
+            seriesId: UUID,
+            itemId: UUID,
+        ): LocalDateTime =
+            GetEpisodesRequestHandler
+                .execute(
+                    api,
+                    GetEpisodesRequest(
+                        seriesId = seriesId,
+                        adjacentTo = itemId,
+                        limit = 1,
+                    ),
+                ).content.items
+                .firstOrNull()
+                ?.userData
+                ?.lastPlayedDate ?: LocalDateTime.MIN
+
         private fun getLastPlayed(
             seriesId: UUID,
             item: BaseItem,
             owner: CacheOwner?,
-        ): Deferred<LocalDateTime> {
-            val request =
-                GetEpisodesRequest(
-                    seriesId = seriesId,
-                    adjacentTo = item.id,
-                    limit = 1,
-                )
-            return scope.async(WholphinDispatchers.IO) {
+        ): Deferred<LocalDateTime> =
+            scope.async(WholphinDispatchers.IO) {
                 val premiereDate = item.data.premiereDate
                 try {
-                    val result =
-                        GetEpisodesRequestHandler
-                            .execute(
-                                api,
-                                request,
-                            ).content.items
-                            .firstOrNull()
-                            ?.userData
-                            ?.lastPlayedDate ?: LocalDateTime.MIN
+                    val result = fetchRawLastPlayed(seriesId, item.id)
                     recordDiskEntry(owner, seriesId, item.id, result)
                     if (premiereDate != null && result.isBefore(premiereDate)) {
                         premiereDate
@@ -217,7 +222,6 @@ class DatePlayedService
                     LocalDateTime.MIN.coerceAtLeast(premiereDate ?: LocalDateTime.MIN)
                 }
             }
-        }
 
         /**
          * Get the logical timestamp when the item was last played.
@@ -232,8 +236,9 @@ class DatePlayedService
                 if (owner != null) {
                     ensureDiskLoaded(owner)
                 }
+                val key = SeriesItemId(owner, seriesId, item.id)
                 return@withContext datePlayedCache
-                    .get(SeriesItemId(seriesId, item.id)) {
+                    .get(key) {
                         val persisted =
                             if (owner != null && loadedOwner == owner) {
                                 diskEntries[entryKey(seriesId, item.id)]?.takeIf {
@@ -243,6 +248,7 @@ class DatePlayedService
                                 null
                             }
                         if (persisted != null) {
+                            unchecked[key] = UncheckedDate(persisted.epochMillis, item.data.premiereDate)
                             val raw =
                                 if (persisted.epochMillis == NO_DATE_SENTINEL) {
                                     LocalDateTime.MIN
@@ -260,6 +266,50 @@ class DatePlayedService
             }
 
         /**
+         * Asks the server for the current user's dates that came from the last app start's saved copy, a few at a
+         * time. A date that can't be read stays as it is and is asked for again next time.
+         *
+         * @return whether any of them had changed, so the row they ordered may be out of order
+         */
+        suspend fun recheckSaved(): Boolean =
+            withContext(WholphinDispatchers.IO) {
+                val owner = currentOwner() ?: return@withContext false
+                val semaphore = Semaphore(2)
+                unchecked.entries
+                    .filter { it.key.owner == owner }
+                    .map { (key, saved) ->
+                        async {
+                            val raw =
+                                try {
+                                    semaphore.withPermit { fetchRawLastPlayed(key.seriesId, key.itemId) }
+                                } catch (ex: CancellationException) {
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    Timber.w(ex, "Couldn't recheck series=%s", key.seriesId)
+                                    return@async false
+                                }
+                            // Gone when it was played, or the profile changed, while this was asked
+                            if (currentOwner() != owner || !unchecked.remove(key, saved)) return@async false
+                            recordDiskEntry(owner, key.seriesId, key.itemId, raw)
+                            if (toSavedMillis(raw) == saved.epochMillis) return@async false
+                            val premiereDate = saved.premiereDate
+                            datePlayedCache.put(
+                                key,
+                                CompletableDeferred(if (premiereDate != null && raw.isBefore(premiereDate)) premiereDate else raw),
+                            )
+                            true
+                        }
+                    }.awaitAll()
+                    .any { it }
+            }
+
+        private fun forgetSeries(seriesId: UUID) {
+            unchecked.keys.removeIf { it.seriesId == seriesId }
+            datePlayedCache.asMap().keys.removeIf { it.seriesId == seriesId }
+            removeSeriesFromDisk(seriesId)
+        }
+
+        /**
          * Remove the cached last date played for the given item's series
          *
          * Used for when a user plays this item
@@ -267,8 +317,7 @@ class DatePlayedService
         fun invalidate(item: BaseItem) {
             item.data.seriesId?.let { seriesId ->
                 Timber.d("Invalidating %s", seriesId)
-                datePlayedCache.asMap().keys.removeIf { it.seriesId == seriesId }
-                removeSeriesFromDisk(seriesId)
+                forgetSeries(seriesId)
             }
         }
 
@@ -286,8 +335,7 @@ class DatePlayedService
                 }
             if (seriesId != null) {
                 Timber.d("Invalidating %s", seriesId)
-                datePlayedCache.asMap().keys.removeIf { it.seriesId == seriesId }
-                removeSeriesFromDisk(seriesId)
+                forgetSeries(seriesId)
             }
         }
 
@@ -295,6 +343,7 @@ class DatePlayedService
             Timber.d("invalidateAll")
             writeJob?.cancel()
             writeJob = null
+            unchecked.clear()
             datePlayedCache.invalidateAll()
             diskEntries.clear()
             loadedOwner = null
@@ -352,7 +401,20 @@ class DatePlayedInvalidationService
         }
     }
 
+private data class CacheOwner(
+    val serverId: UUID,
+    val userId: UUID,
+    val rowId: Int,
+)
+
+/** A saved date as it was handed out, and the item's premiere date to resolve a new one with */
+private data class UncheckedDate(
+    val epochMillis: Long,
+    val premiereDate: LocalDateTime?,
+)
+
 private data class SeriesItemId(
+    val owner: CacheOwner?,
     val seriesId: UUID,
     val itemId: UUID,
 )

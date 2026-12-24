@@ -87,8 +87,9 @@ class SeerrServerRepository
             runCatching { context.getSharedPreferences(COOKIE_PREFS_NAME, Context.MODE_PRIVATE) }.getOrNull()
         }
 
+        /** The profile whose session [clear] or [set] last saw, whether or not Requests connected for it */
         @Volatile
-        private var lastConnectedUser: CookieScope? = null
+        private var lastSessionUser: CookieScope? = null
 
         private val _connection =
             MutableStateFlow<SeerrConnectionStatus>(SeerrConnectionStatus.NotConfigured)
@@ -241,6 +242,24 @@ class SeerrServerRepository
             }
         }
 
+        /** Removes every saved cookie but [keep]'s; the cached public settings in the same file stay */
+        private fun clearPersistedCookiesExcept(keep: CookieScope?) {
+            runCatching {
+                val prefs = cookiePrefs ?: return
+                val kept = keep?.let { "${it.serverId}|${it.rowId}|${it.userId}|" }
+                val others =
+                    prefs.all.keys.filter { key ->
+                        key.count { it == '|' } == 3 && (kept == null || !key.startsWith(kept))
+                    }
+                if (others.isNotEmpty()) {
+                    prefs
+                        .edit()
+                        .apply { others.forEach { remove(it) } }
+                        .apply()
+                }
+            }
+        }
+
         private fun attachCookiePersistence(
             client: SeerrApiClient,
             user: JellyfinUser,
@@ -255,11 +274,12 @@ class SeerrServerRepository
         }
 
         fun clear() {
-            val previous = lastConnectedUser
-            val current = serverRepository.currentUser
-            if (previous != null && (current == null || current.id != previous.userId || current.serverId != previous.serverId)) {
-                clearPersistedCookiesFor(previous.rowId, previous.serverId)
-                lastConnectedUser = null
+            val previous = lastSessionUser
+            val current = serverRepository.currentUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
+            lastSessionUser = current
+            // No session yet at app start is not a sign-out: the saved cookie is what makes the first connect quick
+            if (current != previous) {
+                requestScope.launch(WholphinDispatchers.IO) { clearPersistedCookiesExcept(current) }
             }
             _connection.update { SeerrConnectionStatus.NotConfigured }
             seerrApi.update("", null)
@@ -329,7 +349,7 @@ class SeerrServerRepository
                 dropStale()
                 return
             }
-            lastConnectedUser = forUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
+            lastSessionUser = forUser?.let { CookieScope(it.serverId, it.rowId, it.id) }
             _connection.update {
                 SeerrConnectionStatus.Success(
                     CurrentSeerr(server, user, userConfig, publicSettings),
@@ -653,7 +673,6 @@ class SeerrServerRepository
                 }
             clearPersistedCookiesFor(user.jellyfinUserRowId, serverRepository.currentUser?.serverId)
             val rows = seerrServerDao.deleteUser(user)
-            lastConnectedUser = null
             clear()
             return rows > 0
         }

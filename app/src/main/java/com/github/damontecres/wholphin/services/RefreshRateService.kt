@@ -197,16 +197,20 @@ class RefreshRateService
                     }
 //                Timber.v("display modes candidates: %s", candidates.joinToString("\n"))
                 return if (!resolutionSwitch) {
+                    // Stay at the highest resolution and take its best rate; only an exact rate is worth a lower one
+                    val highest = candidates.maxOfOrNull { it.physicalWidth * it.physicalHeight }
                     candidates
-                        .filter { isNativeFrameRateMatch(it.refreshRateRounded, streamRate) }
-                        .minWithOrNull(
+                        .filter {
+                            isNativeFrameRateMatch(it.refreshRateRounded, streamRate) &&
+                                (it.refreshRateRounded == streamRate || it.physicalWidth * it.physicalHeight == highest)
+                        }.minWithOrNull(
                             compareByDescending<DisplayMode> { it.physicalWidth * it.physicalHeight }
                                 .thenBy { abs(it.refreshRateRounded - streamRate) },
                         )
-                        ?: candidates
-                            .filter { isIntegerMultipleMatch(it.refreshRateRounded, streamRate) }
-                            .maxByOrNull { it.physicalWidth * it.physicalHeight }
-                        ?: candidates.maxByOrNull { it.physicalWidth * it.physicalHeight }
+                        ?: candidates.maxWithOrNull(
+                            compareBy<DisplayMode> { it.physicalWidth * it.physicalHeight }
+                                .thenBy { isIntegerMultipleMatch(it.refreshRateRounded, streamRate) },
+                        )
                 } else {
                     // Exact (within tolerance) resolution & frame rate
                     candidates
