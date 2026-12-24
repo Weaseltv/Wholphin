@@ -447,11 +447,11 @@ internal class SearchSection(
     }
 
     private fun emit() {
-        // A saved name alone is never a result. Even the first partial list uses freshly checked DTOs.
+        // A saved name alone is never a result. Even the first partial list uses freshly checked DTOs, so an item
+        // renamed since the index was saved is found by its former title and shows the new one.
         val permitted =
             ranked.mapNotNull { entry ->
-                // A stale index may still have a former title for a renamed item.
-                verified[entry.id]?.takeIf { it.type == entry.type && it.name == entry.name }
+                verified[entry.id]?.takeIf { it.type == entry.type }
             }
         val merged = FuzzySearch.merge(permitted, server.orEmpty()) { it.id }
         when {
