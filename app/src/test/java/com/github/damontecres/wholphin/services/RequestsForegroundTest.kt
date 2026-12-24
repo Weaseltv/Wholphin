@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.services
 
+import android.os.SystemClock
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -22,7 +23,9 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.runs
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -235,6 +238,8 @@ class RequestsForegroundTest {
     fun aRequestAddedDuringTheCheckDiscardsItsListAndReadsAgainAfterAPause() =
         runTest {
             WholphinDispatchers.configure(StandardTestDispatcher(testScheduler))
+            mockkStatic(SystemClock::class)
+            every { SystemClock.uptimeMillis() } returns 1L
             try {
                 history = (1..3).map { movie(it, 3) }
                 val repository = fakeRepository(backgroundScope)
@@ -265,6 +270,7 @@ class RequestsForegroundTest {
                 assertEquals(1, calls.size)
                 job.cancelAndJoin()
             } finally {
+                unmockkStatic(SystemClock::class)
                 WholphinDispatchers.reset()
             }
         }

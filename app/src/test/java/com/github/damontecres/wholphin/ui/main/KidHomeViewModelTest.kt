@@ -28,6 +28,7 @@ import com.github.damontecres.wholphin.services.HomeSettingsService
 import com.github.damontecres.wholphin.services.KidHomeCache
 import com.github.damontecres.wholphin.services.KidHomeCollections
 import com.github.damontecres.wholphin.services.KidHomeSlow
+import com.github.damontecres.wholphin.services.NavDrawerItemState
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.RecentlyAddedShows
 import com.github.damontecres.wholphin.services.SavedHome
@@ -324,6 +325,7 @@ class KidHomeViewModelTest {
             serverReportService = mockk(relaxed = true),
             navDrawerService =
                 mockk(relaxed = true) {
+                    every { state } returns MutableStateFlow(NavDrawerItemState())
                     coEvery { getAllUserLibraries(any()) } coAnswers {
                         libraryFailure?.let { throw it }
                         librariesGate?.await()

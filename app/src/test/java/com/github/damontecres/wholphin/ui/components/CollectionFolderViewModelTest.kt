@@ -435,6 +435,8 @@ class CollectionFolderViewModelTest {
             advanceUntilIdle()
             verify(exactly = 0) { toast.show() }
 
+            // Something was watched since, so the remembered list is checked
+            HomeFreshness.changed()
             coEvery { GetItemsRequestHandler.execute(mockApi, any()) } throws IllegalStateException("offline")
             val reopened = createViewModel(GetItemsFilter())
             advanceUntilIdle()
@@ -544,8 +546,11 @@ class CollectionFolderViewModelTest {
                     ?.isFavorite
             assertEquals(true, favorite())
 
-            // Taken off the favourites on another device
-            vm.refreshIfStale(System.nanoTime() + TimeUnit.SECONDS.toNanos(31))
+            // Taken off the favourites on another device. The whole list is asked for again after five minutes
+            vm.refreshIfStale(System.nanoTime() + TimeUnit.MINUTES.toNanos(4))
+            advanceUntilIdle()
+            assertEquals(true, favorite())
+            vm.refreshIfStale(System.nanoTime() + TimeUnit.SECONDS.toNanos(301))
             assertTrue(vm.state.value.items is DataLoadingState.Success)
             advanceUntilIdle()
             assertEquals(false, favorite())
