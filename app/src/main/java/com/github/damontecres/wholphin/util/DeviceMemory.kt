@@ -11,6 +11,7 @@ import android.content.Context
  */
 enum class DeviceMemory(
     val drawerPages: Int,
+    /** Streaming services' whole title lists: up to about 2,000 titles each, an estimated 8 MB */
     val streamingLists: Int,
 ) {
     /** The system asked apps to stay small. Keep nothing extra. */
@@ -20,7 +21,7 @@ enum class DeviceMemory(
     COMPACT(drawerPages = 2, streamingLists = 3),
 
     /** 3 GB and up. */
-    ROOMY(drawerPages = 6, streamingLists = 8),
+    ROOMY(drawerPages = 6, streamingLists = 5),
     ;
 
     companion object {

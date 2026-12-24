@@ -1186,7 +1186,9 @@ class HomeRowsView(
         const val TYPE_EMPTY = 2
         const val TYPE_PENDING = 3
         const val SERVICE_DWELL_MS = 220L
-        const val SERVICE_PREVALIDATE_DWELL_MS = 380L
+
+        /** Resting on a service's tile this long asks the server about it (two requests); reading its saved list is free */
+        const val SERVICE_PREVALIDATE_DWELL_MS = 800L
         const val MAX_PRESEED_CARDS = 6
     }
 }

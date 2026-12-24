@@ -1,5 +1,7 @@
 package com.github.damontecres.wholphin.services
 
+import android.content.ComponentCallbacks
+import android.content.ComponentCallbacks2
 import android.content.Context
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerRepository
@@ -7,9 +9,12 @@ import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -462,6 +467,83 @@ class StreamingQuickListServiceTest {
                 }
                 assertEquals(1, calls.get())
             }
+        }
+
+    @Test
+    fun `A tile count the list can never match is fetched for once, not on every Home load`() =
+        runBlocking {
+            // The tile also counts linked episodes, which the list leaves out
+            suspend fun homeLoad(tileCount: Int) =
+                withTimeout(5_000) {
+                    service()
+                        .schedulePrefetch(
+                            userId,
+                            listOf(collectionId),
+                            Duration.ZERO,
+                            Duration.ZERO,
+                            mapOf(collectionId to tileCount),
+                        ).join()
+                    val saved = File(tmp.root, "streaming-collections/${userId}_$collectionId.json")
+                    while (!saved.exists() || "\"childCount\":$tileCount" !in saved.readText()) delay(5)
+                }
+            homeLoad(members.size + 5)
+            assertEquals(1, fetches.get())
+            homeLoad(members.size + 5)
+            assertEquals(1, fetches.get())
+            // A change on the server moves the tile's count, and the list is fetched for it
+            homeLoad(members.size + 6)
+            assertEquals(2, fetches.get())
+        }
+
+    @Test
+    fun `Focusing a tile again soon after its answer expired asks nothing`() =
+        runBlocking {
+            seedAdultTile()
+            var clockNanos = 1_000_000_000L
+            val service = service(serverRepository = repository()).apply { nanoTime = { clockNanos } }
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(1, headerFetches.get())
+            clockNanos += 20_000_000_000L
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(1, headerFetches.get())
+            clockNanos += 11_000_000_000L
+            service.prevalidateFocused(collectionId)
+            service.awaitPrevalidation()
+            assertEquals(2, headerFetches.get())
+        }
+
+    @Test
+    fun `When memory runs short only the list used last stays`() =
+        runBlocking {
+            val callbacks = slot<ComponentCallbacks>()
+            val context =
+                mockk<Context> {
+                    every { cacheDir } returns tmp.root
+                    every { registerComponentCallbacks(capture(callbacks)) } just Runs
+                }
+            val service = StreamingQuickListService(context, api, mockk(), mockk(), guard, emptyRepository())
+            newest(service)
+            val other = UUID.randomUUID()
+            coEvery { itemsApi.getItems(match<GetItemsRequest> { it.parentId == other }) } returns
+                Response(
+                    content = BaseItemDtoQueryResult(items = members, totalRecordCount = members.size, startIndex = 0),
+                    status = 200,
+                    headers = emptyMap(),
+                )
+            withTimeout(5_000) {
+                val saved = File(tmp.root, "streaming-collections/${userId}_$collectionId.json")
+                while (!saved.exists()) delay(5)
+                service.newest(userId, other).last()
+                service.awaitLoaded(userId, other)
+                assertEquals(2, service.listsInMemory())
+                (callbacks.captured as ComponentCallbacks2).onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                while (service.listsInMemory() != 1) delay(5)
+            }
+            // The list dropped comes back from disk
+            assertEquals(members.map { it.id }, newest(service))
+            assertEquals(1, fetches.get())
         }
 
     @Test
