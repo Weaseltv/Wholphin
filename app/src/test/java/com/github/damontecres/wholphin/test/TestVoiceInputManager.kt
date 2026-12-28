@@ -184,6 +184,7 @@ class TestVoiceInputManager {
 
         val second = start()
         assertEquals("", manager.partialResult.value)
+        first.triggerOnError(SpeechRecognizer.ERROR_NETWORK)
         first.triggerOnResults(results("late result"))
         main.idle()
         assertEquals(VoiceInputState.Starting, manager.state.value)

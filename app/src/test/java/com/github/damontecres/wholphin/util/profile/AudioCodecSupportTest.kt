@@ -2,6 +2,8 @@ package com.github.damontecres.wholphin.util.profile
 
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import io.mockk.mockk
+import org.jellyfin.sdk.model.api.DlnaProfileType
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,5 +62,28 @@ class AudioCodecSupportTest {
         val support = support(passthrough = setOf(C.ENCODING_E_AC3))
         assertTrue(support.isSupported(Codec.Audio.EAC3))
         assertFalse(support.isSupported(Codec.Audio.AC3))
+    }
+
+    @Test
+    fun `device profile drops unsupported audio codecs`() {
+        val profile =
+            createDeviceProfile(
+                mediaTest = mockk(relaxed = true),
+                maxBitrate = 20_000_000,
+                isAC3Enabled = true,
+                downMixAudio = false,
+                assDirectPlay = false,
+                pgsDirectPlay = false,
+                dolbyVisionELDirectPlay = false,
+                decodeAv1 = false,
+                jellyfinTenEleven = true,
+                preferAc3ForSurround = false,
+                audioCodecSupport = support(ffmpeg = setOf(MimeTypes.AUDIO_AC3)),
+            )
+        val video = profile.directPlayProfiles.single { it.type == DlnaProfileType.VIDEO }
+        val advertised = requireNotNull(video.audioCodec).split(',')
+        assertTrue(Codec.Audio.AAC in advertised)
+        assertTrue(Codec.Audio.AC3 in advertised)
+        assertFalse(Codec.Audio.EAC3 in advertised)
     }
 }

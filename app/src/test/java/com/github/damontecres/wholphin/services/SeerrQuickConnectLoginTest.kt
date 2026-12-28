@@ -3,9 +3,11 @@ package com.github.damontecres.wholphin.services
 import com.github.damontecres.wholphin.api.seerr.SeerrApiClient
 import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnect
 import com.github.damontecres.wholphin.api.seerr.SeerrQuickConnectException
+import com.github.damontecres.wholphin.api.seerr.UsersApi
 import com.github.damontecres.wholphin.api.seerr.model.User
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -40,6 +42,21 @@ class SeerrQuickConnectLoginTest {
             assertEquals(listOf("ISSUED"), approved)
             assertEquals(returned, user)
             coVerify(exactly = 0) { client.usersApi }
+        }
+
+    @Test
+    fun `looks up the signed-in user when Quick Connect returns no usable account`() =
+        runTest {
+            issueCode()
+            val account = User(id = 42, permissions = 32)
+            val users = mockk<UsersApi>()
+            every { client.usersApi } returns users
+            coEvery { users.authMeGet() } returns account
+
+            for (partial in listOf(null, User(id = 42), User(id = 0, permissions = 32))) {
+                coEvery { client.quickConnectAuthenticate("secret") } returns partial
+                assertEquals(account, seerrQuickConnectLogin(client) { true })
+            }
         }
 
     @Test

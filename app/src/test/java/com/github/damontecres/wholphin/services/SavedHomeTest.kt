@@ -158,7 +158,7 @@ class SavedHomeTest {
     @Test
     fun `A preview skips empty and pending rows and restores the rest at the original indexes`() {
         val original = saved()
-        val first = original.rows.first()
+        val first = original.rows.first().copy(rowType = null)
         val rows =
             listOf(
                 first.copy(items = emptyList()),

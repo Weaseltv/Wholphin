@@ -654,9 +654,12 @@ class KidContentGuardTest {
 
     // Review round 3
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a box set traversal is bounded in wall time and hides the set past it`() =
         runTest {
+            val client = CoroutineContextApiClient(server, StandardTestDispatcher(testScheduler), guard)
+            guard.clock = { testScheduler.currentTime }
             guard.boxSetTime = 300.milliseconds
             val moonstruck = items.getValue(key(moonstruckId))
             // Each level takes 200 ms: the visible child, four levels down, is past the time budget
@@ -667,15 +670,15 @@ class KidContentGuardTest {
                     "t3" to listOf(boxSet("t4")),
                     "t4" to listOf(moonstruck),
                 )
-            var now = 0L
-            guard.clock = { now }
-            server.onRequest = { now += 200 }
+            server.childrenSuspendMillis = 200
             server.listResponse = """{"Items":[${boxSet("t1")}],"TotalRecordCount":1}"""
-            assertEquals(emptyList<String>(), ids(api.get("/Items", query = mapOf("fields" to null))))
+            assertEquals(emptyList<String>(), ids(client.get("/Items", query = mapOf("fields" to null))))
+            // The second lookup must be cancelled in flight, before a third one can start.
+            assertEquals(300L, testScheduler.currentTime)
             assertEquals(2, probes())
             // Not cached: with time enough it is shown
             guard.boxSetTime = 10.seconds
-            assertEquals(listOf("t1"), ids(api.get("/Items", query = mapOf("fields" to null))))
+            assertEquals(listOf("t1"), ids(client.get("/Items", query = mapOf("fields" to null))))
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
