@@ -470,7 +470,8 @@ configure<ApplicationExtension> {
                 it.maxHeapSize = "2048m"
                 // Amortize Robolectric startup, but still recycle the worker to bound its memory.
                 it.forkEvery = 100L
-                it.jvmArgs("-XX:MaxMetaspaceSize=512m", "-XX:TieredStopAtLevel=1")
+                // Tier 1 defaults to a 48 MiB code cache. A full worker exhausts it on JDK 21.
+                it.jvmArgs("-XX:MaxMetaspaceSize=512m", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=128m")
                 val unitTmp =
                     layout.buildDirectory
                         .dir("tmp/unit-tests")
