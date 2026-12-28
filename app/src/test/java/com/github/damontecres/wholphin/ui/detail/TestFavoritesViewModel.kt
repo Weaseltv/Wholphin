@@ -103,171 +103,49 @@ class TestFavoritesViewModel {
             setupPossibleTypes()
         }
 
-    private val items = listOf(BaseItem(movie()))
+    private val movies = BaseItemKind.MOVIE
+    private val shows = BaseItemKind.SERIES
+    private val episode = BaseItemKind.EPISODE
+    private val boxSet = BaseItemKind.BOX_SET
+    private val populated = CompletableDeferred(DataLoadingState.Success(listOf(BaseItem(movie()))))
+    private val empty = CompletableDeferred(DataLoadingState.Success(emptyList<BaseItem>()))
+    private val failed = CompletableDeferred(DataLoadingState.Error())
 
-    private val empty = emptyList<BaseItem>()
-
-    private fun successJob(items: List<BaseItem>) = CompletableDeferred(DataLoadingState.Success(items))
-
-    private fun errorJob() = CompletableDeferred(DataLoadingState.Error())
-
-    private suspend fun testInitialFetchAndWait(
-        firstTabKey: BaseItemKind,
-        jobs: Map<BaseItemKind, Deferred<DataLoadingState<List<BaseItem?>>>>,
-        asserts: (FavoritesPageState) -> Unit,
+    private suspend fun expectTab(
+        start: BaseItemKind,
+        expected: BaseItemKind,
+        vararg jobs: Pair<BaseItemKind, Deferred<DataLoadingState<List<BaseItem?>>>>,
     ) {
-        createViewModel().let { viewModel ->
-            viewModel.initialFetchAndWait(
-                firstTabKey = firstTabKey,
-                jobs = jobs,
-            )
-            viewModel.state.value.let { state ->
-                asserts.invoke(state)
-            }
-        }
+        val model = createViewModel()
+        model.initialFetchAndWait(start, jobs.toMap())
+        assertEquals("starting on $start", expected, model.state.value.tabKey)
     }
 
     @Test
-    fun `Test tabKey for first success`() =
+    fun `a populated or failed starting tab stays selected`() =
         runTest {
-            val jobs =
-                mapOf(
-                    BaseItemKind.MOVIE to successJob(items),
-                    BaseItemKind.SERIES to successJob(items),
-                )
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.MOVIE,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.MOVIE, state.tabKey)
-            }
+            expectTab(movies, movies, movies to populated, shows to populated)
+            expectTab(movies, movies, movies to failed, shows to populated)
+            expectTab(shows, shows, movies to failed, shows to populated)
+            expectTab(shows, shows, movies to empty, shows to populated)
         }
 
     @Test
-    fun `Test tabKey for second success`() =
+    fun `an empty starting tab falls back in display order including errors`() =
         runTest {
-            val jobs =
-                mapOf(
-                    BaseItemKind.MOVIE to successJob(empty),
-                    BaseItemKind.SERIES to successJob(items),
-                )
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.MOVIE,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.SERIES, state.tabKey)
-            }
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.SERIES,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.SERIES, state.tabKey)
-            }
+            expectTab(movies, shows, movies to empty, shows to populated)
+            expectTab(episode, shows, movies to empty, shows to populated, episode to empty, boxSet to populated)
+            expectTab(shows, movies, movies to failed, shows to empty, episode to populated, boxSet to populated)
+            expectTab(episode, boxSet, movies to empty, shows to empty, episode to empty, boxSet to populated)
+            expectTab(boxSet, boxSet, movies to empty, shows to empty, episode to empty, boxSet to populated)
         }
 
     @Test
-    fun `Test tabKey for first failure`() =
+    fun `no favorites are shown when every tab is empty`() =
         runTest {
-            val jobs =
-                mapOf(
-                    BaseItemKind.MOVIE to errorJob(),
-                    BaseItemKind.SERIES to successJob(items),
-                )
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.MOVIE,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.MOVIE, state.tabKey)
-            }
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.SERIES,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.SERIES, state.tabKey)
-            }
-        }
-
-    @Test
-    fun `Test tabKey for multiple empty`() =
-        runTest {
-            val jobs =
-                mapOf(
-                    BaseItemKind.MOVIE to successJob(empty),
-                    BaseItemKind.SERIES to successJob(items),
-                    BaseItemKind.EPISODE to successJob(empty),
-                    BaseItemKind.BOX_SET to successJob(items),
-                )
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.MOVIE,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.SERIES, state.tabKey)
-            }
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.SERIES,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.SERIES, state.tabKey)
-            }
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.EPISODE,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.SERIES, state.tabKey)
-            }
-        }
-
-    @Test
-    fun `Test tabKey for multiple empty with first error`() =
-        runTest {
-            val jobs =
-                mapOf(
-                    BaseItemKind.MOVIE to errorJob(),
-                    BaseItemKind.SERIES to successJob(empty),
-                    BaseItemKind.EPISODE to successJob(items),
-                    BaseItemKind.BOX_SET to successJob(items),
-                )
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.SERIES,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.MOVIE, state.tabKey)
-            }
-        }
-
-    @Test
-    fun `Test tabKey for multiple empty with first empty`() =
-        runTest {
-            val jobs =
-                mapOf(
-                    BaseItemKind.MOVIE to successJob(empty),
-                    BaseItemKind.SERIES to successJob(empty),
-                    BaseItemKind.EPISODE to successJob(empty),
-                    BaseItemKind.BOX_SET to successJob(items),
-                )
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.EPISODE,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.BOX_SET, state.tabKey)
-            }
-
-            testInitialFetchAndWait(
-                firstTabKey = BaseItemKind.BOX_SET,
-                jobs = jobs,
-            ) { state ->
-                assertEquals(BaseItemKind.BOX_SET, state.tabKey)
-            }
+            val model = createViewModel()
+            model.initialFetchAndWait(movies, mapOf(movies to empty, shows to empty))
+            assertEquals(FavoritesLoadingState.NoFavorites, model.state.value.loadingState)
         }
 
     @Test

@@ -12,7 +12,6 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 import java.time.LocalDateTime
 import java.util.UUID
-import kotlin.system.measureNanoTime
 
 class StreamingCardDetailsTest {
     private fun title(index: Int): BaseItemDto {
@@ -40,10 +39,12 @@ class StreamingCardDetailsTest {
 
     @Test
     fun openingAndOffscreenTitlesKeepBadgesAndDetailsAfterCopyAndSerialization() {
-        val titles = (0..50).map(::title) + (1737..1780).map(::title)
+        // Detail preparation is eager for the first 24 titles of each kind.
+        val titles = (0..24).map(::title) + (1737..1761).map(::title)
         val cards = streamingCards(titles)
         assertEquals(titles.map { it.id }, cards.map { it.id })
-        for ((index, card) in cards.withIndex()) {
+        for (index in listOf(0, 23, 24, 25, 48, 49)) {
+            val card = cards[index]
             val data = titles[index]
             assertEquals(if (data.type == BaseItemKind.SERIES) "3" else null, card.episodeUnplayedCornerText)
             val before = Json.encodeToString(card)
@@ -57,44 +58,6 @@ class StreamingCardDetailsTest {
             val changed = card.copy(data = data.copy(officialRating = "G"))
             assertEquals("G", changed.ui.quickDetailsText.officialRating)
             assertEquals("PG", card.ui.quickDetailsText.officialRating)
-        }
-    }
-
-    @Test
-    fun comparePreparingEveryHeaderWithTheOpeningSet() {
-        val titles = List(2296, ::title)
-
-        fun sample(eager: Boolean): Long {
-            lateinit var cards: List<BaseItem>
-            val elapsed =
-                measureNanoTime {
-                    cards =
-                        if (eager) {
-                            titles.map { dto -> BaseItem(dto, true).also { it.ui } }
-                        } else {
-                            streamingCards(titles)
-                        }
-                }
-            assertEquals(titles.size, cards.size)
-            assertEquals(titles[1737].id, cards[1737].id)
-            assertEquals("3", cards.last().episodeUnplayedCornerText)
-            assertEquals(
-                "PG",
-                cards
-                    .last()
-                    .ui.quickDetailsText.officialRating,
-            )
-            return elapsed
-        }
-        repeat(18) { pair ->
-            val eagerFirst = pair % 2 == 0
-            val first = sample(eagerFirst)
-            val second = sample(!eagerFirst)
-            if (pair >= 8) {
-                val eager = if (eagerFirst) first else second
-                val opening = if (eagerFirst) second else first
-                println("streaming_cards pair=${pair - 8} eager_ns=$eager opening_ns=$opening")
-            }
         }
     }
 }

@@ -21,12 +21,12 @@ allprojects {
     }
 }
 GRADLE
-./gradlew -I "$preload_init" :app:testWeaselfinDebugUnitTest \
+./gradlew -I "$preload_init" :app:testWeaselfinDebugUnitTest --rerun \
     --tests '*PacerFallbackTest' --tests '*PreloadFallbackIntegrationTest' \
-    -PWeaselPlexTargetAbi=arm64-v8a
+    -PWeaselPlexTargetAbi=arm64-v8a "$@"
 mkdir -p build/preload-tests/fallback
 cp app/build/test-results/testWeaselfinDebugUnitTest/TEST-*preload*.xml build/preload-tests/fallback/
-./gradlew -I "$preload_init" :app:testWeaselfinDebugUnitTest \
-    --tests '*PreloadSessionTest' --tests '*PreloadManagerEnabledTest' -PWeaselPlexTargetAbi=arm64-v8a
+./gradlew -I "$preload_init" :app:testWeaselfinDebugUnitTest --rerun \
+    --tests '*PreloadSessionTest' --tests '*PreloadManagerEnabledTest' -PWeaselPlexTargetAbi=arm64-v8a "$@"
 mkdir -p build/preload-tests/enabled
 cp app/build/test-results/testWeaselfinDebugUnitTest/TEST-*preload*.xml build/preload-tests/enabled/

@@ -84,61 +84,28 @@ class LatestNextUpServiceTests {
         }
 
     @Test
-    fun `Test nothing is filtered out`() =
+    fun `Next Up excludes dismissed series without reordering the rest`() =
         runTest {
             coEvery { mockTvShowsApi.getNextUp(any() as GetNextUpRequest) } returns mockResponse
-            coEvery { mockDisplayPreferencesService.getDisplayPreferences(any(), any(), any()) } returns
-                buildRemoved()
-            val result = latestNextUpService.getNextUp(userId, 20, false, false, 0)
-            Assert.assertEquals(3, result.size)
-            val seriesIds = result.map { it.data.seriesId }
-            Assert.assertTrue(seriesIds.containsAll(listOf(seriesId1, seriesId2, seriesId3)))
+            val yesterday = LocalDateTime.now().minusDays(1)
+
+            suspend fun checkRemaining(
+                expected: List<UUID>,
+                vararg dismissed: UUID,
+            ) {
+                val preferences = buildRemoved(*dismissed.map { it to yesterday }.toTypedArray())
+                coEvery { mockDisplayPreferencesService.getDisplayPreferences(any(), any(), any()) } returns preferences
+                val result = latestNextUpService.getNextUp(userId, 20, false, false, 0)
+                Assert.assertEquals("removed ${dismissed.toList()}", expected, result.map { it.data.seriesId })
+            }
+
+            checkRemaining(listOf(seriesId1, seriesId2, seriesId3))
+            checkRemaining(listOf(seriesId2, seriesId3), seriesId1)
+            checkRemaining(listOf(seriesId1, seriesId3), seriesId2)
+            checkRemaining(listOf(seriesId3), seriesId1, seriesId2)
         }
 
-    @Test
-    fun `Test seriesId1 is filtered out`() =
-        runTest {
-            coEvery { mockTvShowsApi.getNextUp(any() as GetNextUpRequest) } returns mockResponse
-            coEvery { mockDisplayPreferencesService.getDisplayPreferences(any(), any(), any()) } returns
-                buildRemoved(seriesId1 to LocalDateTime.now().minusDays(1))
-            val result = latestNextUpService.getNextUp(userId, 20, false, false, 0)
-            Assert.assertEquals(2, result.size)
-            val seriesIds = result.map { it.data.seriesId }
-            Assert.assertTrue(seriesId1 !in seriesIds)
-            Assert.assertTrue(seriesIds.containsAll(listOf(seriesId2, seriesId3)))
-        }
-
-    @Test
-    fun `Test seriesId2 is filtered out`() =
-        runTest {
-            coEvery { mockTvShowsApi.getNextUp(any() as GetNextUpRequest) } returns mockResponse
-            coEvery { mockDisplayPreferencesService.getDisplayPreferences(any(), any(), any()) } returns
-                buildRemoved(seriesId2 to LocalDateTime.now().minusDays(1))
-            val result = latestNextUpService.getNextUp(userId, 20, false, false, 0)
-            Assert.assertEquals(2, result.size)
-            val seriesIds = result.map { it.data.seriesId }
-            Assert.assertTrue(seriesId2 !in seriesIds)
-            Assert.assertTrue(seriesIds.containsAll(listOf(seriesId1, seriesId3)))
-        }
-
-    @Test
-    fun `Test seriesId1 and seriesId2 are filtered out`() =
-        runTest {
-            coEvery { mockTvShowsApi.getNextUp(any() as GetNextUpRequest) } returns mockResponse
-            coEvery { mockDisplayPreferencesService.getDisplayPreferences(any(), any(), any()) } returns
-                buildRemoved(
-                    seriesId1 to LocalDateTime.now().minusDays(1),
-                    seriesId2 to LocalDateTime.now().minusDays(1),
-                )
-            val result = latestNextUpService.getNextUp(userId, 20, false, false, 0)
-            Assert.assertEquals(1, result.size)
-            val seriesIds = result.map { it.data.seriesId }
-            Assert.assertTrue(seriesId1 !in seriesIds)
-            Assert.assertTrue(seriesId2 !in seriesIds)
-            Assert.assertTrue(seriesIds.containsAll(listOf(seriesId3)))
-        }
-
-    fun buildRemoved(vararg values: Pair<UUID, LocalDateTime>): DisplayPreferencesDto =
+    private fun buildRemoved(vararg values: Pair<UUID, LocalDateTime>): DisplayPreferencesDto =
         testDisplayPreferencesDto.copy(
             customPrefs =
                 mutableMapOf<String, String?>(LatestNextUpService.SHARED_MIGRATION_KEY to "1").apply {

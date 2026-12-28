@@ -453,12 +453,16 @@ class SavedHomeTest {
     }
 
     @Test
-    fun `A new stable version code invalidates otherwise identical saved rows`() {
+    fun `A saved Home is invalidated by a new app version or a different row size`() {
         val settings = HomePageResolvedSettings(emptyList())
-        val prefs = HomePagePreferences.getDefaultInstance()
-        val current = SavedHome.layoutKey(settings, prefs)
-        assertEquals(current, SavedHome.layoutKey(settings, prefs, null, BuildConfig.VERSION_CODE))
-        assertNotEquals(current, SavedHome.layoutKey(settings, prefs, null, BuildConfig.VERSION_CODE + 1))
+        val few = HomePagePreferences.newBuilder().setMaxItemsPerRow(10).build()
+        val many = HomePagePreferences.newBuilder().setMaxItemsPerRow(25).build()
+        val layout = SavedHome.layoutKey(settings, few)
+        store.write(saved(layout = layout)) { true }
+
+        assertTrue(store.read(adult, SavedHome.layoutKey(settings, few, null, BuildConfig.VERSION_CODE)) != null)
+        assertNull(store.read(adult, SavedHome.layoutKey(settings, few, null, BuildConfig.VERSION_CODE + 1)))
+        assertNull(store.read(adult, SavedHome.layoutKey(settings, many)))
     }
 
     @Test
@@ -467,15 +471,6 @@ class SavedHomeTest {
         val candidate = requireNotNull(store.readCandidate(adult))
         SavedHome.purgeUser(context, server, adult.id)
         assertNull(store.matchingRows(candidate, adult, candidate.layout, candidate.rows.size))
-    }
-
-    @Test
-    fun `The layout key follows the Home settings`() {
-        val settings = HomePageResolvedSettings(emptyList())
-        val few = HomePagePreferences.newBuilder().setMaxItemsPerRow(10).build()
-        val many = HomePagePreferences.newBuilder().setMaxItemsPerRow(25).build()
-        assertEquals(SavedHome.layoutKey(settings, few), SavedHome.layoutKey(settings, few))
-        assertNotEquals(SavedHome.layoutKey(settings, few), SavedHome.layoutKey(settings, many))
     }
 
     @Test

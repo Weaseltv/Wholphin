@@ -10,7 +10,6 @@ import org.junit.Assert
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.IOException
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -25,72 +24,23 @@ class TestDbMigrations {
         )
 
     @Test
-    @Throws(IOException::class)
-    fun migrate2To3() {
-        val serverId = UUID.randomUUID()
-        val userId = UUID.randomUUID()
-        helper.createDatabase(testDbName, 2).apply {
-            execSQL(
-                "INSERT INTO servers VALUES (?, ?, ?)",
-                arrayOf(
-                    serverId.toString(),
-                    "name",
-                    "url",
-                ),
-            )
-            execSQL(
-                "INSERT INTO users (serverId, id, name, accessToken) VALUES (?, ?, ?, ?)",
-                arrayOf(
-                    serverId.toString(),
-                    userId.toString(),
-                    "username",
-                    "token",
-                ),
-            )
-            close()
-        }
-
-        val db =
-            helper.runMigrationsAndValidate(
-                testDbName,
-                3,
-                true,
-                migrations = arrayOf(Migrations.Migrate2to3),
-            )
-
-        db.query("SELECT id FROM servers").useCursor { c ->
-            c.moveToFirst()
-            Assert.assertEquals(serverId.toString().replace("-", ""), c.getString(0))
-        }
-        db.query("SELECT serverId, id FROM users").useCursor { c ->
-            c.moveToFirst()
-            Assert.assertEquals(serverId.toString().replace("-", ""), c.getString(0))
-            Assert.assertEquals(userId.toString().replace("-", ""), c.getString(1))
-        }
-    }
+    fun migrate2To3() = checkMigration(compactServerId = false)
 
     @Test
-    @Throws(IOException::class)
-    fun migrate2To3_2() {
-        val serverId = UUID.randomUUID()
-        val userId = UUID.randomUUID()
+    fun migrate2To3WithCompactServerId() = checkMigration(compactServerId = true)
+
+    private fun checkMigration(compactServerId: Boolean) {
+        val serverId = UUID.randomUUID().toString()
+        val compactId = serverId.replace("-", "")
+        val userId = UUID.randomUUID().toString()
         helper.createDatabase(testDbName, 2).apply {
             execSQL(
                 "INSERT INTO servers VALUES (?, ?, ?)",
-                arrayOf(
-                    serverId.toString().replace("-", ""),
-                    "name",
-                    "url",
-                ),
+                arrayOf(if (compactServerId) compactId else serverId, "name", "url"),
             )
             execSQL(
                 "INSERT INTO users (serverId, id, name, accessToken) VALUES (?, ?, ?, ?)",
-                arrayOf(
-                    serverId.toString(),
-                    userId.toString(),
-                    "username",
-                    "token",
-                ),
+                arrayOf(serverId, userId, "username", "token"),
             )
             close()
         }
@@ -104,14 +54,14 @@ class TestDbMigrations {
             )
 
         db.query("SELECT id FROM servers").useCursor { c ->
-            c.moveToFirst()
-            Assert.assertEquals(serverId.toString().replace("-", ""), c.getString(0))
+            Assert.assertTrue(c.moveToFirst())
+            Assert.assertEquals(compactId, c.getString(0))
         }
         db.query("SELECT rowId, serverId, id FROM users").useCursor { c ->
-            c.moveToFirst()
+            Assert.assertTrue(c.moveToFirst())
             Assert.assertTrue(c.getInt(0) > 0)
-            Assert.assertEquals(serverId.toString().replace("-", ""), c.getString(1))
-            Assert.assertEquals(userId.toString().replace("-", ""), c.getString(2))
+            Assert.assertEquals(compactId, c.getString(1))
+            Assert.assertEquals(userId.replace("-", ""), c.getString(2))
         }
     }
 }

@@ -31,8 +31,11 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
@@ -175,6 +178,9 @@ class PreloadSessionTest {
         hls: Boolean,
         size: Long = 1024,
         stallMs: Long = 60_000,
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },
+        reportIntervalMs: Long = 5_000,
+        retryDelayMs: Long = 20,
     ) = PreloadSession(
         PreloadMedia(
             fake.base + if (hls) "/master.m3u8" else "/video",
@@ -190,9 +196,11 @@ class PreloadSessionTest {
         store,
         { 20_000_000_000 },
         { 30_000_000_000 },
-        retryDelayMs = 20,
+        retryDelayMs = retryDelayMs,
         stallMs = stallMs,
+        clock = clock,
         watchdogIntervalMs = 20,
+        reportIntervalMs = reportIntervalMs,
     )
 
     @Test(timeout = 30_000)
@@ -316,24 +324,42 @@ class PreloadSessionTest {
     @Test(timeout = 30_000)
     fun `slow paced responses survive a long total time when bytes keep arriving`() {
         FakePacer().use { fake ->
+            val now = AtomicLong()
+            val finish = CountDownLatch(1)
+            val data = ByteArray(PreloadPolicy.FRAGMENT + 1) { 7 }
             fake.serve = { exchange ->
-                exchange.responseHeaders.add("Content-Range", "bytes 0-1023/1024")
-                exchange.sendResponseHeaders(206, 1024)
+                exchange.responseHeaders.add("Content-Range", "bytes 0-${data.lastIndex}/${data.size}")
+                exchange.sendResponseHeaders(206, data.size.toLong())
                 exchange.responseBody.use { output ->
-                    repeat(32) {
-                        output.write(ByteArray(32) { 7 })
-                        output.flush()
-                        Thread.sleep(100)
-                    }
+                    now.addAndGet(750)
+                    output.write(data, 0, data.lastIndex)
+                    output.flush()
+                    finish.await(10, TimeUnit.SECONDS)
+                    output.write(data.last().toInt())
                 }
             }
             val store = PreloadStore(directory(), 100_000_000)
-            val session = session(fake, store, false, stallMs = 1000)
+            val session =
+                session(
+                    fake,
+                    store,
+                    false,
+                    data.size.toLong(),
+                    stallMs = 1_000,
+                    clock = now::get,
+                    reportIntervalMs = 100,
+                    retryDelayMs = 0,
+                )
             session.start()
             try {
-                assertArrayEquals(ByteArray(1024) { 7 }, read(session.factory().createDataSource(), fake.base + "/video"))
+                await { store.bytes > 0 }
+                now.addAndGet(750)
+                // Let the watchdog run past the total deadline while the most recent byte is still fresh.
+                val reports = fake.reports.size
+                await { fake.reports.size >= reports + 2 }
+                finish.countDown()
+                assertArrayEquals(data, read(session.factory().createDataSource(), fake.base + "/video"))
                 assertEquals(1, fake.requests.size)
-                await { fake.reports.size >= 2 }
                 val report = Json.parseToJsonElement(fake.reports.first()).jsonObject
                 assertEquals(
                     setOf(
@@ -352,6 +378,7 @@ class PreloadSessionTest {
                     report.keys,
                 )
             } finally {
+                finish.countDown()
                 session.stop("playback-ended")
                 session.join()
             }
@@ -488,7 +515,7 @@ class PreloadSessionTest {
     @Test(timeout = 30_000)
     fun `repeated stalls with little stored fall back to normal streaming and delete the item`() {
         FakePacer().use { fake ->
-            val release = java.util.concurrent.CountDownLatch(1)
+            val release = CountDownLatch(1)
             fake.serve = { release.await() }
             val store = PreloadStore(directory(), 100_000_000)
             val session = session(fake, store, false, PreloadPolicy.CHUNK)
@@ -678,10 +705,8 @@ class PreloadSessionTest {
     @Test(timeout = 30_000)
     fun `crossing the storage reserve cancels the writer and removes the whole stored item`() {
         FakePacer().use { fake ->
-            val release = java.util.concurrent.CountDownLatch(1)
-            val free =
-                java.util.concurrent.atomic
-                    .AtomicLong(20_000_000_000)
+            val release = CountDownLatch(1)
+            val free = AtomicLong(20_000_000_000)
             val size = PreloadPolicy.CHUNK.toInt()
             fake.serve = { exchange ->
                 exchange.responseHeaders.add("Content-Range", "bytes 0-${size - 1}/$size")
@@ -689,7 +714,7 @@ class PreloadSessionTest {
                 try {
                     exchange.responseBody.write(ByteArray(64 * 1024))
                     exchange.responseBody.flush()
-                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    release.await(5, TimeUnit.SECONDS)
                     exchange.responseBody.write(ByteArray(size - 64 * 1024))
                 } catch (_: java.io.IOException) {
                 } finally {
@@ -731,15 +756,6 @@ class PreloadSessionTest {
                 session.join()
             }
         }
-    }
-
-    @Test(timeout = 30_000)
-    fun `startup cleanup removes crash leftovers`() {
-        val folder = directory()
-        folder.mkdirs()
-        File(folder, "crash-leftover.video").writeBytes(ByteArray(1024))
-        PreloadStore.deleteDirectory(folder, "app-start")
-        assertFalse(folder.exists())
     }
 
     @Test(timeout = 30_000)

@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.children
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.preference.EditTextPreference
@@ -39,6 +40,7 @@ import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -146,6 +148,8 @@ class SettingsAllScreensSmokeTest {
         for (theme in listOf(AppThemeColors.WEASELTV, AppThemeColors.PURPLE)) {
             AppTheme.update(theme)
             for (option in PreferenceScreenOption.entries) {
+                assertTrue("$option must have preference groups", option.groups.isNotEmpty())
+                assertTrue("$option title is blank", activity.getString(option.titleRes).isNotBlank())
                 val host = SettingsHostFragment().apply { this.option = option }
                 activity.supportFragmentManager
                     .beginTransaction()
@@ -154,7 +158,6 @@ class SettingsAllScreensSmokeTest {
 
                 val split = option.groups.size > 1
                 val columns = if (split) listOf(0, 1) else listOf(0)
-                var totalBoundRows = 0
                 for (col in columns) {
                     val listFragment = SettingsListFragment.newInstance(AppSettingsFragment.ROOT, column = col, split = split)
                     host.childFragmentManager
@@ -171,10 +174,8 @@ class SettingsAllScreensSmokeTest {
                         val viewType = adapter.getItemViewType(i)
                         val holder = adapter.createViewHolder(recycler, viewType)
                         adapter.bindViewHolder(holder, i)
-                        totalBoundRows++
                     }
                 }
-                assertTrue("Expected bound rows for $option ($theme)", totalBoundRows > 0)
             }
         }
     }
@@ -360,11 +361,14 @@ class SettingsAllScreensSmokeTest {
                 onUpdate = { accepted = true },
                 onNotNow = { dismissed = true },
             )
-        assertNotNull(panel)
+        assertSame(panel, content.parent)
         assertTrue(content.updateButton.isFocusable)
+        val notNow = content.children.single { it.isFocusable && it !== content.updateButton }
         content.updateButton.performClick()
-        assertTrue("Update prompt accept button failed", accepted)
-        assertTrue(!dismissed)
+        assertTrue("Update should only accept", accepted && !dismissed)
+        accepted = false
+        notNow.performClick()
+        assertTrue("Not now should only dismiss", dismissed && !accepted)
     }
 
     private fun collectPreferences(group: androidx.preference.PreferenceGroup): List<Preference> {

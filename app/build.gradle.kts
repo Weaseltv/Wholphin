@@ -21,6 +21,17 @@ plugins {
 }
 
 val isCI = providers.environmentVariable("CI").orElse("false").map { it.toBoolean() }
+// A changing diagnostic timestamp invalidates BuildConfig, KSP and Kotlin on every test run.
+// Keep real build times for packaging, including combined assemble + test invocations in CI.
+val unitTestsOnly =
+    gradle.startParameter.taskNames.let { tasks ->
+        tasks.isNotEmpty() &&
+            tasks.all {
+                val name = it.substringAfterLast(':')
+                name == "test" || (name.startsWith("test") && name.endsWith("UnitTest"))
+            }
+    }
+val buildTime = if (unitTestsOnly) 0L else System.currentTimeMillis()
 val shouldSign =
     isCI.zip(
         providers.environmentVariable("KEY_ALIAS").orElse("").map { it.isNotBlank() },
@@ -141,7 +152,7 @@ configure<ApplicationExtension> {
         versionName = gitDescribe.trim().removePrefix("v").ifBlank { "0.0.0" }
         testInstrumentationRunner = "com.github.damontecres.wholphin.test.WholphinTestRunner"
 
-        buildConfigField("long", "BUILD_TIME", System.currentTimeMillis().toString())
+        buildConfigField("long", "BUILD_TIME", buildTime.toString())
 
         // User-guide capture build: when true, the app never sets FLAG_SECURE, so PIN and
         // kid-profile screens can be captured on the spare capture Shield. Off unless the
@@ -452,8 +463,9 @@ configure<ApplicationExtension> {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "2048m"
-                it.forkEvery = 25L
-                it.jvmArgs("-XX:MaxMetaspaceSize=512m")
+                // Amortize Robolectric startup, but still recycle the worker to bound its memory.
+                it.forkEvery = 100L
+                it.jvmArgs("-XX:MaxMetaspaceSize=512m", "-XX:TieredStopAtLevel=1")
                 val unitTmp =
                     layout.buildDirectory
                         .dir("tmp/unit-tests")
@@ -647,10 +659,8 @@ dependencies {
     implementation(libs.androidx.room.common.jvm)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.preference.ktx)
-    implementation(libs.androidx.room.testing)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.androidx.media3.effect)
-    implementation(libs.androidx.runner)
     ksp(libs.androidx.room.compiler)
     ksp(libs.hilt.android.compiler)
     ksp(libs.androidx.hilt.compiler)
@@ -707,12 +717,14 @@ dependencies {
         implementation(project(":wholphin-mpv-stub"))
     }
 
-    testImplementation(libs.mockk.android)
-    testImplementation(libs.mockk.agent)
+    testImplementation(libs.junit)
+    testImplementation(libs.mockk)
+    testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.core.testing)
     testImplementation(libs.robolectric)
-    testImplementation(libs.hilt.android.testing)
-    androidTestImplementation(libs.mockk.android)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.runner)
     androidTestImplementation(libs.hilt.android.testing)
 }

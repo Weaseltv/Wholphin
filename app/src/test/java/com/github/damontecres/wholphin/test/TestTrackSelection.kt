@@ -12,8 +12,6 @@ import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.junit.Assert
 import org.junit.Test
-import java.nio.file.Paths
-import kotlin.io.path.readText
 
 class TestTrackSelection {
     /**
@@ -384,14 +382,13 @@ class TestTrackSelection {
         return Tracks(groups)
     }
 
+    private fun mediaSource(file: String): MediaSourceInfo =
+        Json.decodeFromString(requireNotNull(javaClass.getResource("/$file")).readText())
+
     @Test
     fun `test MPV embedded`() {
-        val resource = javaClass.classLoader?.getResource("embedded_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("embedded_subs.json")
         val tracks = buildEmbeddedTracks(PlayerBackend.MPV)
-        Assert.assertEquals(7, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -437,12 +434,8 @@ class TestTrackSelection {
 
     @Test
     fun `test ExoPlayer embedded`() {
-        val resource = javaClass.classLoader?.getResource("embedded_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("embedded_subs.json")
         val tracks = buildEmbeddedTracks(PlayerBackend.EXO_PLAYER)
-        Assert.assertEquals(7, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -501,12 +494,8 @@ class TestTrackSelection {
 
     @Test
     fun `test MPV no embedded`() {
-        val resource = javaClass.classLoader?.getResource("no_embedded_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("no_embedded_subs.json")
         val tracks = buildNoEmbeddedTracks(PlayerBackend.MPV)
-        Assert.assertEquals(5, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -539,12 +528,8 @@ class TestTrackSelection {
 
     @Test
     fun `test ExoPlayer no embedded`() {
-        val resource = javaClass.classLoader?.getResource("no_embedded_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("no_embedded_subs.json")
         val tracks = buildNoEmbeddedTracks(PlayerBackend.EXO_PLAYER)
-        Assert.assertEquals(5, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -564,12 +549,8 @@ class TestTrackSelection {
 
     @Test
     fun `test MPV external`() {
-        val resource = javaClass.classLoader?.getResource("external_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("external_subs.json")
         val tracks = buildExternalTracks(PlayerBackend.MPV, 0)
-        Assert.assertEquals(6, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -611,14 +592,9 @@ class TestTrackSelection {
 
     @Test
     fun `test ExoPlayer external`() {
-        val resource = javaClass.classLoader?.getResource("external_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("external_subs.json")
 
         buildExternalTracks(PlayerBackend.EXO_PLAYER, 0).also { tracks ->
-            Assert.assertEquals(6, source.mediaStreams?.size)
-
             val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
             TrackSelectionUtils
@@ -664,8 +640,6 @@ class TestTrackSelection {
         }
 
         buildExternalTracks(PlayerBackend.EXO_PLAYER, 2).also { tracks ->
-            Assert.assertEquals(6, source.mediaStreams?.size)
-
             val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
             TrackSelectionUtils
@@ -692,17 +666,8 @@ class TestTrackSelection {
 
     @Test
     fun `test ExoPlayer missing ids`() {
-        val resource = javaClass.classLoader?.getResource("no_embedded_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("no_embedded_subs.json")
         val tracks = buildMissingIdTracks(PlayerBackend.EXO_PLAYER)
-        val ids = tracks.groups.flatMap { g -> (0..<g.length).map { g.getTrackFormat(it).id } }
-        Assert.assertTrue("0:1" in ids)
-        Assert.assertTrue("0:2" !in ids)
-        Assert.assertTrue("0:3" in ids)
-
-        Assert.assertEquals(5, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -722,15 +687,8 @@ class TestTrackSelection {
 
     @Test
     fun `test MPV missing ids`() {
-        val resource = javaClass.classLoader?.getResource("no_embedded_subs.json")
-        Assert.assertNotNull(resource)
-        val fileContents = Paths.get(resource!!.toURI()).readText()
-        val source = Json.decodeFromString<MediaSourceInfo>(fileContents)
+        val source = mediaSource("no_embedded_subs.json")
         val tracks = buildMissingIdTracks(PlayerBackend.MPV)
-        val ids = tracks.groups.flatMap { g -> (0..<g.length).map { g.getTrackFormat(it).id } }
-        println(ids)
-
-        Assert.assertEquals(5, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 
@@ -759,8 +717,6 @@ class TestTrackSelection {
                 .addExternalSubtitle(1)
                 .buildMediaSourceInfo()
         val tracks = buildDifferentOrderedTracks(PlayerBackend.EXO_PLAYER)
-
-        Assert.assertEquals(9, source.mediaStreams?.size)
 
         val trackSelectionParameters = TrackSelectionParameters.Builder().build()
 

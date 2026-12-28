@@ -16,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -75,19 +74,19 @@ class SearchLibraryInitializationTest {
                         lookups = mockk(),
                     )
                 store.put("search", model)
-                advanceUntilIdle()
+                testScheduler.runCurrent()
                 assertTrue(BaseItemKind.PERSON in model.state.value.possibleSearchableTypes)
                 val movies = Library(UUID.randomUUID(), "Movies", BaseItemKind.COLLECTION_FOLDER, CollectionType.MOVIES)
                 val shows = Library(UUID.randomUUID(), "TV Shows", BaseItemKind.COLLECTION_FOLDER, CollectionType.TVSHOWS)
                 libraries.value = NavDrawerItemState(allLibraries = listOf(movies, shows))
-                advanceUntilIdle()
+                testScheduler.runCurrent()
                 for (type in listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES, BaseItemKind.EPISODE)) {
                     assertTrue("Late loaded $type must be searchable", type in model.state.value.includedSearchableTypes)
                 }
                 model.onClickExcludeSearchableType(BaseItemKind.MOVIE)
-                advanceUntilIdle()
+                testScheduler.runCurrent()
                 libraries.value = NavDrawerItemState(allLibraries = listOf(movies))
-                advanceUntilIdle()
+                testScheduler.runCurrent()
                 assertFalse("Library refresh preserves excluded Movies", BaseItemKind.MOVIE in model.state.value.includedSearchableTypes)
                 assertFalse(
                     "Removed TV library removes its episode type",

@@ -36,237 +36,61 @@ class TestDisplayModeChoice {
             )
     }
 
-    @Test
-    fun test1() {
-        val streamWidth = 1920
-        val streamHeight = 1080
-        val streamRealFrameRate = 60f
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = ALL_MODES,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        Assert.assertEquals(UHD_60.modeId, result?.modeId)
-    }
-
-    @Test
-    fun test2() {
-        val streamWidth = 1920
-        val streamHeight = 1080
-        val streamRealFrameRate = 60f
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = ALL_MODES,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = true,
-            )
-        Assert.assertEquals(HD_60.modeId, result?.modeId)
-    }
-
-    @Test
-    fun test3() {
-        val streamWidth = 1920
-        val streamHeight = 1080
-        val streamRealFrameRate = 30f
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = ALL_MODES,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        Assert.assertEquals(UHD_30.modeId, result?.modeId)
-    }
-
-    @Test
-    fun test4() {
-        val streamWidth = 1920
-        val streamHeight = 804
-        val streamRealFrameRate = 30f
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = ALL_MODES,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = false,
-                resolutionSwitch = true,
-            )
-        Assert.assertEquals(HD_30.modeId, result?.modeId)
-    }
-
-    @Test
-    fun testFraction() {
-        val streamWidth = 1920
-        val streamHeight = 1080
-        val streamRealFrameRate = 29.970f
-
-        val displayModes =
-            listOf(
-                DisplayMode(0, 1920, 1080, 59.940f),
-                DisplayMode(1, 1920, 1080, 60f),
-//                DisplayMode(2, 1920, 1080, 29.970f),
-            )
-
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = displayModes,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        Assert.assertEquals(0, result?.modeId)
-
-        val result2 =
-            RefreshRateService.findDisplayMode(
-                displayModes = displayModes,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = 24f,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        Assert.assertEquals(HD_30.modeId, result2?.modeId)
-    }
-
-    private fun test(
+    private fun expectMode(
         expected: DisplayMode,
-        streamWidth: Int,
-        streamHeight: Int,
-        streamRealFrameRate: Float,
+        width: Int,
+        height: Int,
+        fps: Float,
+        modes: List<DisplayMode> = ALL_MODES,
+        refresh: Boolean = true,
+        resolution: Boolean = true,
     ) {
-        val result =
+        val selected =
             RefreshRateService.findDisplayMode(
-                displayModes = ALL_MODES,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = false,
-                resolutionSwitch = true,
+                displayModes = modes,
+                streamWidth = width,
+                streamHeight = height,
+                targetFrameRate = fps,
+                refreshRateSwitch = refresh,
+                resolutionSwitch = resolution,
             )
-        Assert.assertEquals(
-            "streamWidth=$streamWidth, streamHeight=$streamHeight, streamRealFrameRate=$streamRealFrameRate",
-            expected.modeId,
-            result?.modeId,
-        )
+        Assert.assertEquals("$width x $height at $fps Hz, refresh=$refresh resolution=$resolution", expected, selected)
     }
 
     @Test
-    fun `Test choose best resolution`() {
-        test(HD720_30, 1280, 720, 30f)
-        test(HD720_30, 1280, 548, 30f)
-        test(HD720_30, 640, 480, 30f)
-        test(HD720_30, 960, 720, 30f)
-        test(HD720_24, 960, 720, 24f)
+    fun `switching resolution matches the video while refresh alone keeps the highest resolution`() {
+        expectMode(UHD_60, 1920, 1080, 60f, resolution = false)
+        expectMode(HD_60, 1920, 1080, 60f)
+        expectMode(UHD_30, 1920, 1080, 30f, resolution = false)
+        expectMode(HD_30, 1920, 804, 30f, refresh = false)
     }
 
     @Test
-    fun `Test 60fps for 24 without resolution switch`() {
-        val streamWidth = 1920
-        val streamHeight = 1080
-        val streamRealFrameRate = 24f
-
-        val displayModes =
-            listOf(
-                UHD_60,
-                HD_60,
-                HD_30,
-            )
-
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = displayModes,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        Assert.assertEquals(UHD_60.modeId, result?.modeId)
+    fun `fractional frame rates prefer the exact multiple over rounded 60 Hz`() {
+        val fractional = DisplayMode(9, 1920, 1080, 59.940f)
+        val modes = listOf(fractional, HD_60)
+        expectMode(fractional, 1920, 1080, 29.970f, modes, resolution = false)
+        expectMode(HD_60, 1920, 1080, 24f, modes, resolution = false)
     }
 
     @Test
-    fun `Test 60fps for 24 with resolution switch`() {
-        val streamWidth = 1920
-        val streamHeight = 1080
-        val streamRealFrameRate = 24f
-
-        val displayModes =
-            listOf(
-                HD_60,
-                HD_30,
-            )
-
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = displayModes,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = true,
-            )
-        Assert.assertEquals(HD_60.modeId, result?.modeId)
+    fun `resolution switching fits cropped and smaller sources`() {
+        expectMode(HD720_30, 1280, 720, 30f, refresh = false)
+        expectMode(HD720_30, 1280, 548, 30f, refresh = false)
+        expectMode(HD720_30, 640, 480, 30f, refresh = false)
+        expectMode(HD720_30, 960, 720, 30f, refresh = false)
+        expectMode(HD720_24, 960, 720, 24f, refresh = false)
     }
 
     @Test
-    fun `Test prefer refresh rate over resolution`() {
-        val streamWidth = 1280
-        val streamHeight = 720
-        val streamRealFrameRate = 24f
-
-        // 720@60 is an acceptable refresh rate, but want to prioritize exact refresh rate
-        val displayModes =
-            listOf(
-                HD_24,
-                HD720_60,
-            )
-
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = displayModes,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = true,
-            )
-        Assert.assertEquals(HD_24.modeId, result?.modeId)
+    fun `24 fps falls back to 60 Hz when an exact match is unavailable`() {
+        expectMode(UHD_60, 1920, 1080, 24f, listOf(UHD_60, HD_60, HD_30), resolution = false)
+        expectMode(HD_60, 1920, 1080, 24f, listOf(HD_60, HD_30))
     }
 
     @Test
-    fun `Test prefer refresh rate over resolution2`() {
-        val streamWidth = 1280
-        val streamHeight = 720
-        val streamRealFrameRate = 30f
-
-        // 720@60 is an acceptable refresh rate, but want to prioritize exact refresh rate
-        val displayModes =
-            listOf(
-                HD_30,
-                HD720_60,
-            )
-
-        val result =
-            RefreshRateService.findDisplayMode(
-                displayModes = displayModes,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                targetFrameRate = streamRealFrameRate,
-                refreshRateSwitch = true,
-                resolutionSwitch = true,
-            )
-        Assert.assertEquals(HD_30.modeId, result?.modeId)
+    fun `an exact refresh rate wins over an exact resolution`() {
+        expectMode(HD_24, 1280, 720, 24f, listOf(HD_24, HD720_60))
+        expectMode(HD_30, 1280, 720, 30f, listOf(HD_30, HD720_60))
     }
 }

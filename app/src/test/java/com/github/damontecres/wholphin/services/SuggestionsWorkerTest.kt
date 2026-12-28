@@ -94,15 +94,6 @@ class SuggestionsWorkerTest {
             listOf(
                 createWorker(userId = null),
                 createWorker(serverId = null),
-            ).forEach { worker ->
-                assertEquals(ListenableWorker.Result.failure(), worker.doWork())
-            }
-        }
-
-    @Test
-    fun returns_failure_on_partial_onDemand_input() =
-        runTest {
-            listOf(
                 createWorker(parentId = UUID.randomUUID()),
                 createWorker(itemKind = BaseItemKind.MOVIE),
             ).forEach { worker ->

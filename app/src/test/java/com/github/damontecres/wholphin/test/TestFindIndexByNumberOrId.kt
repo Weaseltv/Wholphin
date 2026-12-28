@@ -205,8 +205,6 @@ class TestFindIndexByNumberOrId {
     fun `Test with non-matching parent ID`() =
         runTest {
             val altSeason2Id = UUID.randomUUID()
-            Assert.assertNotEquals(altSeason2Id, season2Id)
-            Assert.assertNotEquals(altSeason2Id, epS02E02.data.parentId)
 
             val list = listOf(epS02E01, epS02E02)
             findIndexByNumberOrId(

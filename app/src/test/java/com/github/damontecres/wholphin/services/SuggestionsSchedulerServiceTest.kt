@@ -83,7 +83,9 @@ class SuggestionsSchedulerServiceTest {
                     server = JellyfinServer(id = UUID.randomUUID(), name = "Server", url = "http://localhost", version = null),
                 )
             advanceUntilIdle()
-            verify { mockWorkManager.enqueueUniquePeriodicWork(SuggestionsWorker.WORK_NAME, any(), any()) }
+            val work = slot<PeriodicWorkRequest>()
+            verify(exactly = 1) { mockWorkManager.enqueueUniquePeriodicWork(SuggestionsWorker.WORK_NAME, any(), capture(work)) }
+            assertEquals(60_000L, work.captured.workSpec.initialDelay)
         }
 
     @Test
@@ -108,56 +110,6 @@ class SuggestionsSchedulerServiceTest {
             currentUser.value = null
             advanceUntilIdle()
             verify { mockWorkManager.cancelUniqueWork(SuggestionsWorker.WORK_NAME) }
-        }
-
-    @Test
-    fun schedules_periodic_work_with_delay_when_cache_empty() =
-        runTest {
-            mockWorkInfos(emptyList())
-            val workRequestSlot = slot<PeriodicWorkRequest>()
-            every {
-                mockWorkManager.enqueueUniquePeriodicWork(
-                    SuggestionsWorker.WORK_NAME,
-                    any(),
-                    capture(workRequestSlot),
-                )
-            } returns mockk()
-
-            createService()
-            currentUser.value =
-                CurrentUser(
-                    user = JellyfinUser(id = UUID.randomUUID(), name = "User", serverId = UUID.randomUUID(), accessToken = "token"),
-                    server = JellyfinServer(id = UUID.randomUUID(), name = "Server", url = "http://localhost", version = null),
-                )
-            advanceUntilIdle()
-
-            verify { mockWorkManager.enqueueUniquePeriodicWork(SuggestionsWorker.WORK_NAME, any(), any()) }
-            assertEquals(60000L, workRequestSlot.captured.workSpec.initialDelay)
-        }
-
-    @Test
-    fun schedules_periodic_work_with_delay_when_cache_not_empty() =
-        runTest {
-            mockWorkInfos(emptyList())
-            val workRequestSlot = slot<PeriodicWorkRequest>()
-            every {
-                mockWorkManager.enqueueUniquePeriodicWork(
-                    SuggestionsWorker.WORK_NAME,
-                    any(),
-                    capture(workRequestSlot),
-                )
-            } returns mockk()
-
-            createService()
-            currentUser.value =
-                CurrentUser(
-                    user = JellyfinUser(id = UUID.randomUUID(), name = "User", serverId = UUID.randomUUID(), accessToken = "token"),
-                    server = JellyfinServer(id = UUID.randomUUID(), name = "Server", url = "http://localhost", version = null),
-                )
-            advanceUntilIdle()
-
-            verify { mockWorkManager.enqueueUniquePeriodicWork(SuggestionsWorker.WORK_NAME, any(), any()) }
-            assertEquals(60000L, workRequestSlot.captured.workSpec.initialDelay)
         }
 
     @Test

@@ -52,6 +52,9 @@ class SeerrReconnectPolicyTest {
         )) {
             val saved = SeerrReconnectPolicy.retryAt(failure, now)
             Assert.assertEquals(now + delay, saved)
+            if (SeerrReconnectPolicy.isRefusal(failure)) {
+                Assert.assertFalse(SeerrReconnectPolicy.mayRetry(saved, now + fail2banWindowMs))
+            }
             Assert.assertFalse(SeerrReconnectPolicy.mayRetry(saved, now + delay - 1))
             Assert.assertTrue(SeerrReconnectPolicy.mayRetry(saved, now + delay))
         }
@@ -81,10 +84,5 @@ class SeerrReconnectPolicyTest {
         val failure = ClientException("busy", 429, ClientError<Unit>(statusCode = 429, headers = headers))
         Assert.assertTrue(SeerrReconnectPolicy.isThrottled(failure))
         Assert.assertEquals(now + 300_000L, SeerrReconnectPolicy.retryAt(failure, now))
-    }
-
-    @Test
-    fun `refusal cooldown outlasts the fail2ban window so one TV is one strike`() {
-        Assert.assertTrue(SeerrReconnectPolicy.REFUSAL_COOLDOWN_MS > fail2banWindowMs)
     }
 }

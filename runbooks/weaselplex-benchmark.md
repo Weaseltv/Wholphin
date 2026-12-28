@@ -11,11 +11,10 @@ emulator-only. For requested measurements on the household Shield, use the separ
 
 ## Prepare a matched pair
 
-For local regression tests, run `./scripts/test-navigation.sh` on the build worker. It runs
-the targeted Weaselfin debug tests, fixture checks and offline revision tests. The
-Collections, streaming and Home tests write paired processing samples to Gradle’s XML
-test results. See the [December 15 results](weaselplex-navigation-results-2026-12-15.md)
-for what those samples cover.
+Run `./scripts/test-navigation.sh` on the build worker for WeaselPlex navigation tests
+and the offline benchmark harness checks. The [collection revision prototype](weaselplex-collection-revision.md)
+has its own standalone command. The [December 15 results](weaselplex-navigation-results-2026-12-15.md)
+and [December 16 follow-up](weaselplex-shield-followup-2026-12-16.md) document earlier timing experiments.
 
 Use the [benchmark build procedure](weaselplex-alpha.md#isolated-cold-start-benchmarks).
 Run `python3 -B scripts/benchmark-startup.py --self-check` first. These offline tests start

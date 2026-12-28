@@ -1,7 +1,6 @@
 package com.github.damontecres.wholphin.preferences
 
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -13,7 +12,7 @@ class AppPreferenceInitTest {
     @Test
     fun companionFirstLeavesNoNullSettings() {
         assertNotNull(AppPreference.ThemeColors)
-        assertTrue(kidHiddenPreferences.all { it != null })
-        assertTrue(basicPreferences.all { group -> group.preferences.all { it != null } })
+        kidHiddenPreferences.forEach { assertNotNull(it) }
+        basicPreferences.forEach { group -> group.preferences.forEach { assertNotNull(it) } }
     }
 }

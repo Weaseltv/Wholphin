@@ -47,30 +47,23 @@ class KidContentRulesTest {
     // The owner's must-pass cases (profile maximum PG-13 = level 2)
 
     @Test
-    fun `Poltergeist is hidden as horror`() {
+    fun `horror in any genre position hides older PG movies at both ceilings`() {
         val poltergeist = movie("PG", "1982-06-04T00:00:00.0000000Z", 1982, listOf("Horror", "Thriller"))
-        assertEquals(hidden(HideReason.HORROR), KidContentRules.decide(poltergeist, pg13Max))
-    }
-
-    @Test
-    fun `Gremlins is hidden as horror`() {
         val gremlins = movie("PG", "1984-06-08T00:00:00.0000000Z", 1984, listOf("Fantasy", "Horror", "Comedy"))
-        assertEquals(hidden(HideReason.HORROR), KidContentRules.decide(gremlins, pg13Max))
-        assertEquals(hidden(HideReason.HORROR), KidContentRules.decide(gremlins, 4))
+        for (title in listOf(poltergeist, gremlins)) {
+            assertEquals(hidden(HideReason.HORROR), KidContentRules.decide(title, pg13Max))
+            assertEquals(hidden(HideReason.HORROR), KidContentRules.decide(title, 4))
+        }
     }
 
     @Test
-    fun `The Pink Panther counts as PG-13`() {
+    fun `pre-PG-13 movies need the PG-13 ceiling`() {
         val pinkPanther = movie("PG", "1963-12-19T00:00:00.0000000Z", 1963)
-        assertEquals(Decision.Show, KidContentRules.decide(pinkPanther, pg13Max))
-        assertEquals(hidden(HideReason.ABOVE_MAX), KidContentRules.decide(pinkPanther, pgMax))
-    }
-
-    @Test
-    fun `Temple of Doom counts as PG-13`() {
         val templeOfDoom = movie("PG", "1984-05-23T00:00:00.0000000Z", 1984, listOf("Adventure", "Action"))
-        assertEquals(Decision.Show, KidContentRules.decide(templeOfDoom, pg13Max))
-        assertEquals(hidden(HideReason.ABOVE_MAX), KidContentRules.decide(templeOfDoom, pgMax))
+        for (title in listOf(pinkPanther, templeOfDoom)) {
+            assertEquals(Decision.Show, KidContentRules.decide(title, pg13Max))
+            assertEquals(hidden(HideReason.ABOVE_MAX), KidContentRules.decide(title, pgMax))
+        }
     }
 
     @Test

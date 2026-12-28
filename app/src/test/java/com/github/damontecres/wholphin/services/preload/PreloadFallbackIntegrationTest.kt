@@ -39,13 +39,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
 class PreloadFallbackIntegrationTest {
-    @Test fun `stock installs use ExoPlayer and existing preferences get pre-load enabled`() {
-        val prefs = AppPreferences.getDefaultInstance()
-        assertEquals(PlayerBackend.EXO_PLAYER, prefs.playbackPreferences.playerBackend)
-        assertTrue(AppPreference.PreloadVideo.getter(prefs))
-        assertFalse(AppPreference.PreloadVideo.getter(AppPreference.PreloadVideo.setter(prefs, false)))
-    }
-
     @Test fun `hello 404 keeps the original network path headers retries and no heartbeat or stored video`() =
         runBlocking {
             val count = AtomicInteger()
@@ -104,6 +97,16 @@ class PreloadFallbackIntegrationTest {
                 )
             val prefs = AppPreferences.getDefaultInstance()
             try {
+                val leftovers = File(context.filesDir, "preload")
+                leftovers.mkdirs()
+                File(leftovers, "crash-leftover.video").writeBytes(ByteArray(1024))
+
+                // First prepare joins startup cleanup even if this user has disabled pre-load.
+                assertEquals(PlayerBackend.EXO_PLAYER, prefs.playbackPreferences.playerBackend)
+                manager.prepare(playback, "$base/video", AppPreference.PreloadVideo.setter(prefs, false), 0)
+                assertFalse(leftovers.exists())
+                assertEquals(0, count.get())
+
                 // MPV must make no capability call, even when the preference is on.
                 manager.prepare(playback.copy(backend = PlayerBackend.MPV), "$base/video", prefs, 0)
                 assertEquals(0, count.get())
@@ -121,7 +124,7 @@ class PreloadFallbackIntegrationTest {
                 }
                 assertEquals(1, video.get())
                 assertEquals(0, reports.get())
-                assertFalse(File(context.filesDir, "preload").exists())
+                assertFalse(leftovers.exists())
                 assertEquals(
                     DefaultLoadErrorHandlingPolicy().getMinimumLoadableRetryCount(1),
                     manager.errorPolicy.getMinimumLoadableRetryCount(1),

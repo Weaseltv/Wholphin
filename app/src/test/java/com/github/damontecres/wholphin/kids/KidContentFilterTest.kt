@@ -93,7 +93,7 @@ class KidContentFilterTest {
         json("""{"Items":[${items.joinToString(",")}],"TotalRecordCount":${items.size + 100},"StartIndex":0}""")
 
     @Test
-    fun `owner cases in a library page at PG-13`() =
+    fun `a library page applies the PG and PG-13 ceilings`() =
         runTest {
             val result = KidResponseFilter(2, FakeLoader()).filter(queryResult(library))
             assertEquals(listOf("pinkpanther", "templeofdoom", "moonstruck"), ids(result.root))
@@ -106,13 +106,9 @@ class KidContentFilterTest {
                     .jsonPrimitive.int,
             )
             assertTrue(result.changed)
-        }
 
-    @Test
-    fun `owner cases in a library page at PG`() =
-        runTest {
-            val result = KidResponseFilter(1, FakeLoader()).filter(queryResult(library))
-            assertEquals(listOf("moonstruck"), ids(result.root))
+            val pg = KidResponseFilter(1, FakeLoader()).filter(queryResult(library))
+            assertEquals(listOf("moonstruck"), ids(pg.root))
         }
 
     @Test

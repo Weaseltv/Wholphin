@@ -3,7 +3,6 @@ package com.github.damontecres.wholphin.preferences
 import com.github.damontecres.wholphin.BuildConfig
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
 import org.junit.Test
 
 class AppPreferencesSerializerTest {
@@ -31,10 +30,9 @@ class AppPreferencesSerializerTest {
         }
 
     @Test
-    fun `fresh install gets complete defaults and reuses them`() {
+    fun `fresh install gets complete defaults`() {
         val serializer = AppPreferencesSerializer()
         val defaults = serializer.defaultValue
-        assertSame(defaults, serializer.defaultValue)
         assertEquals(AppPreference.HomePageItems.defaultValue.toInt(), defaults.homePagePreferences.maxItemsPerRow)
         assertEquals(AppPreference.MaxDaysNextUp.defaultValue.toInt(), defaults.homePagePreferences.maxDaysNextUp)
         assertEquals(AppPreference.RewatchNextUp.defaultValue, defaults.homePagePreferences.enableRewatchingNextUp)

@@ -160,34 +160,6 @@ class CollectionIndexTest {
     }
 
     @Test
-    fun compareGroupingOnTheSameOrderedCatalogue() {
-        val catalogue =
-            List(2300) { i ->
-                collection("Fixture $i", listOf("Sports", "Charts & Awards", null, "Studios", "Other", "Actors & Directors")[i % 6])
-            }
-
-        fun sample(optimized: Boolean): Long {
-            val start = System.nanoTime()
-            val grouped = CollectionGroups.buckets(catalogue, optimized)
-            val elapsed = System.nanoTime() - start
-            assertEquals(catalogue.size, grouped.values.sumOf { it.size })
-            return elapsed
-        }
-        assertEquals(CollectionGroups.buckets(catalogue, false).values.flatten(), CollectionGroups.buckets(catalogue).values.flatten())
-        repeat(4) {
-            sample(false)
-            sample(true)
-        }
-        repeat(10) { i ->
-            val first = sample(i % 2 == 0)
-            val second = sample(i % 2 != 0)
-            val old = if (i % 2 == 0) second else first
-            val new = if (i % 2 == 0) first else second
-            println("collections_grouping pair=$i old_ns=$old new_ns=$new")
-        }
-    }
-
-    @Test
     fun restoreByIdThenNearestOnRemoval() {
         val cards = build(data).cards
         assertEquals(2, collectionPosition(cards, sport2.id, 0))

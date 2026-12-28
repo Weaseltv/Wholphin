@@ -265,7 +265,7 @@ The Home fixture has eight rows of 25 titles. The complete legacy decode ran fir
 
 The grouping test starts with the same ordered data in both cases. The card test compares computing details for every item against doing so for the first 24 movies and 24 shows. It excludes positive runtimes that would require Android resources. The selection test uses one in-memory list, 1,737 movies and 559 shows. It checks every selected ID in order and makes no further membership requests. These measurements exclude drawing, remote input and network waits. The process ran alongside an idle software emulator. Each pair shares the same worker and synthetic data.
 
-Run `./scripts/test-navigation.sh` and inspect the `home_decode_ns`, `collections_grouping`, `streaming_cards` and `warm_types` records in `app/build/test-results/testWeaselfinDebugUnitTest`.
+To reproduce the historical samples, run `./scripts/test-navigation.sh` at commit `37acd3fd` and inspect the `home_decode_ns`, `collections_grouping`, `streaming_cards` and `warm_types` records in `app/build/test-results/testWeaselfinDebugUnitTest`.
 
 ## Reading saved streaming lists
 

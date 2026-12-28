@@ -1565,40 +1565,6 @@ class StreamingQuickListServiceTest {
         }
 
     @Test
-    fun compareWarmTypeSelectionOnTheSameSnapshot() =
-        runBlocking {
-            members = titles(1737) + titles(559).map { it.copy(type = BaseItemKind.SERIES) }
-            val service = service()
-            open(service)
-            val selections = listOf(listOf(BaseItemKind.MOVIE), listOf(BaseItemKind.SERIES), null)
-            val ids = selections.map { types -> members.filter { types == null || it.type in types }.map { it.id } }
-
-            suspend fun sample(partitioned: Boolean): Long {
-                var elapsed = 0L
-                for ((index, types) in selections.withIndex()) {
-                    val start = System.nanoTime()
-                    val all = service.newest(userId, collectionId, if (partitioned) types else null).last().items
-                    val shown = if (partitioned || types == null) all else all.filter { it.type in types }
-                    elapsed += System.nanoTime() - start
-                    assertEquals(ids[index], shown.map { it.id })
-                }
-                return elapsed
-            }
-            repeat(14) { pair ->
-                val oldFirst = pair % 2 == 0
-                val first = sample(!oldFirst)
-                val second = sample(oldFirst)
-                if (pair >= 4) {
-                    println(
-                        "warm_types pair=${pair - 4} old_ns=${if (oldFirst) first else second} new_ns=${if (oldFirst) second else first}",
-                    )
-                }
-            }
-            assertEquals(1, fetches.get())
-            assertEquals(0, counts.get())
-        }
-
-    @Test
     fun `Bulk fetch omits OVERVIEW and Progress exposes pre-partitioned byType with shared references`() =
         runBlocking {
             members = titles(4) + titles(3).map { it.copy(type = BaseItemKind.SERIES) }

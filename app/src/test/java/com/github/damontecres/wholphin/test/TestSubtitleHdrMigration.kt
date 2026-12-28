@@ -29,26 +29,10 @@ class TestSubtitleHdrMigration {
             .shouldEnableSeparateHdrToggle()
 
     @Test
-    fun `Test separate enabled`() {
+    fun `only a customized HDR style different from SDR enables separate subtitles`() {
         val sdr = subtitles { fontSize = 60 }
-        val differentHdr = subtitles { fontSize = 30 }
-        val shouldSeparate = shouldSeparate(sdr, differentHdr)
-        Assert.assertTrue(shouldSeparate)
-    }
-
-    @Test
-    fun `Test separate disabled`() {
-        val sdr = subtitles { fontSize = 60 }
-        val differentHdr = subtitles { fontSize = 60 }
-        val shouldSeparate = shouldSeparate(sdr, differentHdr)
-        Assert.assertFalse(shouldSeparate)
-    }
-
-    @Test
-    fun `Test HDR unchanged`() {
-        val sdr = subtitles { fontSize = 60 }
-        val differentHdr = subtitles { }
-        val shouldSeparate = shouldSeparate(sdr, differentHdr)
-        Assert.assertFalse(shouldSeparate)
+        Assert.assertTrue(shouldSeparate(sdr, subtitles { fontSize = 30 }))
+        Assert.assertFalse(shouldSeparate(sdr, subtitles { fontSize = 60 }))
+        Assert.assertFalse(shouldSeparate(sdr, subtitles { }))
     }
 }

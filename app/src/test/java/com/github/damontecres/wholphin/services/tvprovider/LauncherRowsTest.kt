@@ -6,9 +6,11 @@ import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,14 +48,15 @@ class LauncherRowsTest {
         runTest {
             val resolver = mockk<ContentResolver>(relaxed = true)
             val context = mockk<Context> { every { contentResolver } returns resolver }
-            val order = mutableListOf<String>()
-            LauncherRows
-                .locked {
-                    val clear = async { LauncherRows.clear(context).also { order.add("clear") } }
-                    order.add("write")
-                    clear
-                }.await()
-            assertEquals(listOf("write", "clear"), order)
-            LauncherRows.invalidate()
+            val clear =
+                LauncherRows.locked {
+                    // Run up to the first suspension while the writer still owns the lock.
+                    val pending = async(start = CoroutineStart.UNDISPATCHED) { LauncherRows.clear(context) }
+                    assertFalse(pending.isCompleted)
+                    verify(exactly = 0) { resolver.delete(any(), null, null) }
+                    pending
+                }
+            clear.await()
+            verify(exactly = 2) { resolver.delete(any(), null, null) }
         }
 }

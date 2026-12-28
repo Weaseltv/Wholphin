@@ -171,31 +171,22 @@ class KidProfilesHttpApiTest {
         }
 
     @Test
-    fun `rate limit prefers retryAfterMs from the body`() =
+    fun `rate limit uses the body then falls back to the Retry-After header`() =
         runBlocking {
-            reply = {
-                respond(it, 429, problem(429, "RATE_LIMITED", ""","retryAfterMs":90000"""), mapOf("Retry-After" to "120"))
-            }
+            val headers = mapOf("Retry-After" to "120")
+            reply = { respond(it, 429, problem(429, "RATE_LIMITED", ""","retryAfterMs":90000"""), headers) }
             assertEquals(KidApiResult.Problem(429, "RATE_LIMITED", 90_000L), api.list("t"))
-        }
 
-    @Test
-    fun `rate limit falls back to the Retry-After header`() =
-        runBlocking {
-            reply = { respond(it, 429, problem(429, "RATE_LIMITED"), mapOf("Retry-After" to "120")) }
+            reply = { respond(it, 429, problem(429, "RATE_LIMITED"), headers) }
             assertEquals(KidApiResult.Problem(429, "RATE_LIMITED", 120_000L), api.list("t"))
         }
 
     @Test
-    fun `a 404 without a problem body means kid profiles are unavailable`() =
+    fun `a missing problem body means unavailable for 404 and generic error for 502`() =
         runBlocking {
             reply = { respond(it, 404, "<html>not found</html>") }
             assertEquals(KidApiResult.Problem(404, "WEASELPLEX_KIDS_UNAVAILABLE"), api.list("t"))
-        }
 
-    @Test
-    fun `a 502 without a problem body is a generic server error`() =
-        runBlocking {
             reply = { respond(it, 502, "bad gateway") }
             assertEquals(KidApiResult.Problem(502, "INTERNAL_ERROR"), api.list("t"))
         }

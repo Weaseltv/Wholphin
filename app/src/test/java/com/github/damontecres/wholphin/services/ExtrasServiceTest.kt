@@ -61,60 +61,21 @@ class ExtrasServiceTest {
     }
 
     @Test
-    fun `Test grouping extras`() =
+    fun `extras are grouped by type in display order and retain the order within each group`() =
         runTest {
-            val extrasDtos =
-                List(3) {
-                    BaseItemDto(
-                        id = UUID.randomUUID(),
-                        type = BaseItemKind.VIDEO,
-                        extraType = ExtraType.INTERVIEW,
-                    )
+            fun videos(type: ExtraType) = List(3) { BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.VIDEO, extraType = type) }
+            val interviews = videos(ExtraType.INTERVIEW)
+            val clips = videos(ExtraType.CLIP)
+            for (input in listOf(interviews, interviews + clips)) {
+                coEvery { mockUserLibraryApi.getSpecialFeatures(any(), any()) } returns successResponse(input)
+                val groups = extrasService.getExtras(UUID.randomUUID()).map { it as ExtrasItem.Group }
+                val expected = if (input == interviews) listOf(ExtraType.INTERVIEW) else listOf(ExtraType.CLIP, ExtraType.INTERVIEW)
+                Assert.assertEquals(expected, groups.map { it.type })
+                for (group in groups) {
+                    val ids = input.filter { it.extraType == group.type }.map { it.id }
+                    Assert.assertEquals(ids, group.items.map { it.id })
                 }
-            coEvery { mockUserLibraryApi.getSpecialFeatures(any(), any()) } returns
-                successResponse(extrasDtos)
-
-            val extras = extrasService.getExtras(UUID.randomUUID())
-            Assert.assertEquals(1, extras.size)
-            val extra = extras.first()
-            Assert.assertTrue(extra is ExtrasItem.Group)
-            extra as ExtrasItem.Group
-            val extrasIds = extra.items.map { it.id }
-            Assert.assertEquals(extrasDtos.map { it.id }, extrasIds)
-            Assert.assertEquals(extra.type, ExtraType.INTERVIEW)
-        }
-
-    @Test
-    fun `Test grouping extras with multiple types`() =
-        runTest {
-            val extrasDtos =
-                List(3) {
-                    BaseItemDto(
-                        id = UUID.randomUUID(),
-                        type = BaseItemKind.VIDEO,
-                        extraType = ExtraType.INTERVIEW,
-                    )
-                } +
-                    List(3) {
-                        BaseItemDto(
-                            id = UUID.randomUUID(),
-                            type = BaseItemKind.VIDEO,
-                            extraType = ExtraType.CLIP,
-                        )
-                    }
-
-            coEvery { mockUserLibraryApi.getSpecialFeatures(any(), any()) } returns
-                successResponse(extrasDtos)
-
-            val extras = extrasService.getExtras(UUID.randomUUID())
-            Assert.assertEquals(2, extras.size)
-            extras.forEachIndexed { index, item ->
-                Assert.assertTrue("index=$index", item is ExtrasItem.Group)
             }
-            val extrasIds = extras.flatMap { (it as ExtrasItem.Group).items.map { it.id } }.toSet()
-            Assert.assertEquals(extrasDtos.map { it.id }.toSet(), extrasIds)
-            Assert.assertEquals(extras[0].type, ExtraType.CLIP)
-            Assert.assertEquals(extras[1].type, ExtraType.INTERVIEW)
         }
 
     @Test

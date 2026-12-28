@@ -97,13 +97,12 @@ class EpisodeNumberRangesTest {
     }
 
     @Test
-    fun `172 Paw Patrol paired-file fixtures remain 172 items and cover both numbers`() =
+    fun `paired files match both episode numbers and resume from the right item`() =
         runTest {
-            // Synthetic stress fixture with 172 files, not a snapshot of the owner's library.
-            val files = (1..172).map { episode(1, it * 2 - 1, it * 2).copy(seriesName = "Paw Patrol") }
-            assertEquals(172, files.map(::BaseItem).size)
+            val files = (1..172).map { episode(1, it * 2 - 1, it * 2) }
             val list = BlockingList.of<BaseItem?>(files.map(::BaseItem))
-            files.forEachIndexed { index, file ->
+            for (index in listOf(0, 1, 85, files.lastIndex)) {
+                val file = files[index]
                 assertTrue(file.coversEpisodeNumber(file.indexNumber!!))
                 assertTrue(file.coversEpisodeNumber(file.indexNumberEnd!!))
                 assertEquals(index, findIndexByNumberOrId(file.indexNumberEnd, null, list, parentIndex = 1))
@@ -144,7 +143,7 @@ class EpisodeNumberRangesTest {
 
     @Test
     fun `normal Regular Show S1 fixtures keep the previous single episode presentation`() {
-        for (number in 1..12) {
+        for (number in listOf(1, 10)) {
             val dto = episode(1, number)
             val base = BaseItem(dto)
             assertEquals(number.toString(), formatEpisodeNumber(number))

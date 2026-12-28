@@ -54,18 +54,16 @@ class KidNavigationTest {
         )
 
     @Test
-    fun `settings and the pages only settings opens are settings pages`() {
-        settingsPages.forEach { assertTrue("$it", KidNavigation.isSettingsPage(it)) }
-        otherPages.forEach { assertFalse("$it", KidNavigation.isSettingsPage(it)) }
-    }
-
-    @Test
-    fun `a kid or unknown session never opens them, an adult does`() {
+    fun `only adults can open settings and the pages reached from settings`() {
         settingsPages.forEach {
+            assertTrue("$it", KidNavigation.isSettingsPage(it))
             assertFalse("$it", KidNavigation.mayOpen(it, kidOrUnknown = true))
             assertTrue("$it", KidNavigation.mayOpen(it, kidOrUnknown = false))
         }
-        otherPages.forEach { assertTrue("$it", KidNavigation.mayOpen(it, kidOrUnknown = true)) }
+        otherPages.forEach {
+            assertFalse("$it", KidNavigation.isSettingsPage(it))
+            assertTrue("$it", KidNavigation.mayOpen(it, kidOrUnknown = true))
+        }
     }
 
     // The guard where destinations are shown (review): read from the session itself, so it fails closed
