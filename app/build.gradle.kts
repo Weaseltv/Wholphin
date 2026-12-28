@@ -23,14 +23,19 @@ plugins {
 val isCI = providers.environmentVariable("CI").orElse("false").map { it.toBoolean() }
 // A changing diagnostic timestamp invalidates BuildConfig, KSP and Kotlin on every test run.
 // Keep real build times for packaging, including combined assemble + test invocations in CI.
-val unitTestsOnly =
-    gradle.startParameter.taskNames.let { tasks ->
-        tasks.isNotEmpty() &&
-            tasks.all {
-                val name = it.substringAfterLast(':')
-                name == "test" || (name.startsWith("test") && name.endsWith("UnitTest"))
-            }
+// Gradle also includes task options like --rerun and --tests <pattern> in taskNames.
+val requestedTasks =
+    gradle.startParameter.taskNames.let { args ->
+        args.filterIndexed { index, arg ->
+            !arg.startsWith("-") && args.getOrNull(index - 1) != "--tests"
+        }
     }
+val unitTestsOnly =
+    requestedTasks.isNotEmpty() &&
+        requestedTasks.all {
+            val name = it.substringAfterLast(':')
+            name == "test" || (name.startsWith("test") && name.endsWith("UnitTest"))
+        }
 val buildTime = if (unitTestsOnly) 0L else System.currentTimeMillis()
 val shouldSign =
     isCI.zip(
