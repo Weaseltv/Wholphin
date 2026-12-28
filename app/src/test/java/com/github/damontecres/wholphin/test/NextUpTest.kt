@@ -1,148 +1,65 @@
 package com.github.damontecres.wholphin.test
 
-import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.preferences.AppPreferences
-import com.github.damontecres.wholphin.preferences.updateHomePagePreferences
-import com.github.damontecres.wholphin.services.DatePlayedService
-import com.github.damontecres.wholphin.services.DisplayPreferencesService
 import com.github.damontecres.wholphin.services.LatestNextUpService
 import com.github.damontecres.wholphin.services.mockQueryResult
-import com.github.damontecres.wholphin.services.testDisplayPreferencesDto
-import io.mockk.CapturingSlot
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.tvShowsApi
 import org.jellyfin.sdk.api.operations.TvShowsApi
 import org.jellyfin.sdk.model.UUID
 import org.jellyfin.sdk.model.api.request.GetNextUpRequest
-import org.junit.Assert
-import org.junit.Before
-import org.junit.Rule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.LocalDate
+import java.time.LocalDateTime
 
 class NextUpTest {
-    @get:Rule
-    val instantTaskExecutorRule = InstantTaskExecutorRule()
-
-    private val testDispatcher = StandardTestDispatcher()
-
-    private val mockTvShowsApi = mockk<TvShowsApi>()
-    private val mockApi = mockk<ApiClient>(relaxed = true)
-    private val mockDatePlayedService = mockk<DatePlayedService>()
-    private val mockDisplayPreferencesService = mockk<DisplayPreferencesService>()
-
-    private val latestNextUpService =
-        LatestNextUpService(
-            mockApi,
-            mockDatePlayedService,
-            mockDisplayPreferencesService,
-        )
-
-    @Before
-    fun setUp() {
-        every { mockApi.tvShowsApi } returns mockTvShowsApi
-        coEvery {
-            mockDisplayPreferencesService.getDisplayPreferences(
-                any(),
-                any(),
-                any(),
-            )
-        } returns testDisplayPreferencesDto.copy(customPrefs = mapOf(LatestNextUpService.SHARED_MIGRATION_KEY to "1"))
-    }
-
     @Test
-    fun `Test max 30 days in next up`() =
+    fun `the history cutoff is independent of the row limit`() =
         runTest {
-            val maxDays = 30
-            val nextUpSlot = CapturingSlot<GetNextUpRequest>()
-            coEvery { mockTvShowsApi.getNextUp(capture(nextUpSlot)) } returns mockQueryResult()
-            latestNextUpService.getNextUp(
-                userId = UUID.randomUUID(),
-                limit = 10,
-                enableRewatching = true,
-                enableResumable = true,
-                maxDays = maxDays,
-            )
-            Assert.assertEquals(10, nextUpSlot.captured.limit)
-            val expected = LocalDate.now().minusDays(maxDays.toLong())
-            Assert.assertEquals(expected, nextUpSlot.captured.nextUpDateCutoff?.toLocalDate())
+            val requests = mutableListOf<GetNextUpRequest>()
+            val shows = mockk<TvShowsApi>()
+            val api = mockk<ApiClient>()
+            every { api.tvShowsApi } returns shows
+            coEvery { shows.getNextUp(capture(requests)) } returns mockQueryResult()
+            val service = LatestNextUpService(api, mockk(), mockk())
+            val userId = UUID.randomUUID()
+
+            suspend fun load(days: Int) =
+                service.getNextUp(
+                    userId = userId,
+                    limit = 10,
+                    enableRewatching = true,
+                    enableResumable = true,
+                    maxDays = days,
+                    removals = CompletableDeferred(emptyMap()),
+                )
+
+            val earliest = LocalDateTime.now().minusDays(30)
+            load(30)
+            val latest = LocalDateTime.now().minusDays(30)
+            assertTrue(requireNotNull(requests.single().nextUpDateCutoff) in earliest..latest)
+
+            load(-1)
+            assertEquals(listOf(10, 10), requests.map { it.limit })
+            assertNull(requests.last().nextUpDateCutoff)
         }
 
     @Test
-    fun `Test no limit in next up`() =
-        runTest {
-            val nextUpSlot = CapturingSlot<GetNextUpRequest>()
-            coEvery { mockTvShowsApi.getNextUp(capture(nextUpSlot)) } returns mockQueryResult()
-            latestNextUpService.getNextUp(
-                userId = UUID.randomUUID(),
-                limit = 10,
-                enableRewatching = true,
-                enableResumable = true,
-                maxDays = -1,
-            )
-            Assert.assertEquals(10, nextUpSlot.captured.limit)
-            Assert.assertNull(nextUpSlot.captured.nextUpDateCutoff)
+    fun `history choices store days and round trip the unlimited option`() {
+        val setting = AppPreference.MaxDaysNextUp
+        val last = AppPreference.MaxDaysNextUpOptions.lastIndex.toLong()
+        for ((index, days) in listOf(0L to 7, 3L to 60, last to 365, last + 1 to -1)) {
+            val saved = setting.setter(AppPreferences.getDefaultInstance(), index)
+            assertEquals("index $index", days, saved.homePagePreferences.maxDaysNextUp)
+            assertEquals("days $days", index, setting.getter(saved))
         }
-
-    @Test
-    fun `Test storing preference`() {
-        AppPreference.MaxDaysNextUp.setter.invoke(AppPreferences.getDefaultInstance(), 0).let {
-            Assert.assertEquals(7, it.homePagePreferences.maxDaysNextUp)
-        }
-
-        AppPreference.MaxDaysNextUp.setter
-            .invoke(
-                AppPreferences.getDefaultInstance(),
-                AppPreference.MaxDaysNextUpOptions.lastIndex.toLong(),
-            ).let {
-                Assert.assertEquals(365, it.homePagePreferences.maxDaysNextUp)
-            }
-
-        AppPreference.MaxDaysNextUp.setter
-            .invoke(AppPreferences.getDefaultInstance(), 3)
-            .let {
-                Assert.assertEquals(60, it.homePagePreferences.maxDaysNextUp)
-            }
-
-        AppPreference.MaxDaysNextUp.setter
-            .invoke(
-                AppPreferences.getDefaultInstance(),
-                AppPreference.MaxDaysNextUpOptions.lastIndex + 1L,
-            ).let {
-                Assert.assertEquals(-1, it.homePagePreferences.maxDaysNextUp)
-            }
-    }
-
-    @Test
-    fun `Test getting preference`() {
-        AppPreferences
-            .getDefaultInstance()
-            .updateHomePagePreferences { maxDaysNextUp = 7 }
-            .let {
-                val result = AppPreference.MaxDaysNextUp.getter.invoke(it)
-                Assert.assertEquals(0, result)
-            }
-
-        AppPreferences
-            .getDefaultInstance()
-            .updateHomePagePreferences { maxDaysNextUp = 60 }
-            .let {
-                val result = AppPreference.MaxDaysNextUp.getter.invoke(it)
-                Assert.assertEquals(3, result)
-            }
-
-        AppPreferences
-            .getDefaultInstance()
-            .updateHomePagePreferences { maxDaysNextUp = -1 }
-            .let {
-                val result = AppPreference.MaxDaysNextUp.getter.invoke(it)
-                Assert.assertEquals(AppPreference.MaxDaysNextUpOptions.lastIndex + 1L, result)
-            }
     }
 }

@@ -37,7 +37,6 @@ import java.util.UUID
 class SuggestionsWorkerTest {
     private val testUserId = UUID.randomUUID()
     private val testServerId = UUID.randomUUID()
-    private val mockWorkerParams = mockk<WorkerParameters>(relaxed = true)
     private val mockServerRepository = mockk<ServerRepository>(relaxed = true)
     private val mockPreferences = mockk<DataStore<AppPreferences>>(relaxed = true)
     private val mockApi = mockk<ApiClient>(relaxed = true)
@@ -72,10 +71,11 @@ class SuggestionsWorkerTest {
                     parentId?.let { putString(SuggestionsWorker.PARAM_PARENT_ID, it.toString()) }
                     itemKind?.let { putString(SuggestionsWorker.PARAM_ITEM_KIND, it.serialName) }
                 }.build()
-        every { mockWorkerParams.inputData } returns inputData
+        val params = mockk<WorkerParameters>(relaxed = true)
+        every { params.inputData } returns inputData
         return SuggestionsWorker(
             context = mockk(relaxed = true),
-            workerParams = mockWorkerParams,
+            workerParams = params,
             serverRepository = mockServerRepository,
             preferences = mockPreferences,
             api = mockApi,
@@ -91,14 +91,11 @@ class SuggestionsWorkerTest {
     @Test
     fun returns_failure_on_invalid_input() =
         runTest {
-            listOf(
-                createWorker(userId = null),
-                createWorker(serverId = null),
-                createWorker(parentId = UUID.randomUUID()),
-                createWorker(itemKind = BaseItemKind.MOVIE),
-            ).forEach { worker ->
-                assertEquals(ListenableWorker.Result.failure(), worker.doWork())
-            }
+            val failure = ListenableWorker.Result.failure()
+            assertEquals("missing user", failure, createWorker(userId = null).doWork())
+            assertEquals("missing server", failure, createWorker(serverId = null).doWork())
+            assertEquals("missing kind", failure, createWorker(parentId = UUID.randomUUID()).doWork())
+            assertEquals("missing parent", failure, createWorker(itemKind = BaseItemKind.MOVIE).doWork())
         }
 
     @Test

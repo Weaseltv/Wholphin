@@ -424,7 +424,7 @@ class KidContentGuardTest {
     @Test
     fun `box sets page through their children and follow nested box sets`() =
         runTest {
-            val hidden = (0 until 150).map { movie("horror$it", "PG", 1982, listOf("Horror")) }
+            val hidden = (0 until 100).map { movie("horror$it", "PG", 1982, listOf("Horror")) }
             val moonstruck = items.getValue(key(moonstruckId))
             server.children =
                 mapOf(
@@ -447,6 +447,12 @@ class KidContentGuardTest {
             server.listResponse =
                 """{"Items":[${listOf("paged", "allhidden", "outer", "a", "d1").joinToString(",") { boxSet(it) }}],"TotalRecordCount":5}"""
             assertEquals(listOf("paged", "outer"), ids(api.get("/Items", query = mapOf("fields" to null))))
+            val pages =
+                server.requests
+                    .map { it.second }
+                    .filter { it["parentId"] == "paged" }
+                    .map { it["startIndex"] to it["limit"] }
+            assertEquals(listOf(0 to 100, 100 to 100), pages)
         }
 
     /** The kids Home's own collection lookup, as [KidHomeCollections.fetch] sends it */

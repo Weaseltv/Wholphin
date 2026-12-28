@@ -192,12 +192,12 @@ class AddKidViewModelTest {
             val dad = testUser("Dad")
             viewModel.start(testServer, listOf(dad))
             advanceUntilIdle()
-            viewModel.createFirstPin("43210")
-            viewModel.createFirstPin("432")
-            viewModel.createFirstPin("4321")
-            advanceUntilIdle()
+            for (pin in listOf("LRDUL", "LRD", "4321")) {
+                viewModel.createFirstPin(pin)
+                advanceUntilIdle()
+                assertEquals(pin, AddKidStep.CreateFirstPin(dad), step)
+            }
             coVerify(exactly = 0) { serverRepository.updateUserAuth(any(), any(), any()) }
-            assertEquals(AddKidStep.CreateFirstPin(dad), step)
         }
 
     @Test
@@ -232,10 +232,15 @@ class AddKidViewModelTest {
             gate.pendingCheck = null
             gate.pinResults += PinCheckResult.Wrong(2)
             viewModel.submitPin("0000")
-            advanceUntilIdle()
-            // The first, correct check ends after the second, wrong one: it is no longer current
-            gate.pinResults += PinCheckResult.Correct
-            storage.complete(Unit)
+            try {
+                advanceUntilIdle()
+                assertEquals(listOf(mom to "1234", mom to "0000"), gate.verified)
+                assertEquals(AddKidStep.EnterPin(mom, PinError.Wrong(2)), step)
+                gate.pinResults += PinCheckResult.Correct
+            } finally {
+                // Let the older, correct check finish after the newer one.
+                storage.complete(Unit)
+            }
             advanceUntilIdle()
             assertNull(gate.parentUnlock.value)
         }

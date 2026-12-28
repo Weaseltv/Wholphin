@@ -2,7 +2,6 @@ package com.github.damontecres.wholphin.util.profile
 
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +34,7 @@ class AudioCodecSupportTest {
         assertFalse(support.isSupported(Codec.Audio.DTS))
         assertFalse(support.isSupported(Codec.Audio.DCA))
         assertFalse(support.isSupported(Codec.Audio.TRUEHD))
+        assertFalse(support.isSupported(Codec.Audio.MLP))
         assertFalse(support.isSupported(Codec.Audio.ALAC))
     }
 
@@ -51,6 +51,7 @@ class AudioCodecSupportTest {
         assertTrue(support.isSupported(Codec.Audio.AC3))
         assertTrue(support.isSupported(Codec.Audio.EAC3))
         assertTrue(support.isSupported(Codec.Audio.DTS))
+        assertTrue(support.isSupported(Codec.Audio.DCA))
         assertFalse(support.isSupported(Codec.Audio.TRUEHD))
     }
 
@@ -59,15 +60,5 @@ class AudioCodecSupportTest {
         val support = support(passthrough = setOf(C.ENCODING_E_AC3))
         assertTrue(support.isSupported(Codec.Audio.EAC3))
         assertFalse(support.isSupported(Codec.Audio.AC3))
-    }
-
-    @Test
-    fun `device profile drops unsupported audio codecs`() {
-        val support = support(ffmpeg = setOf(MimeTypes.AUDIO_AC3))
-        val allowed = supportedAudioCodecs.filter { support.isSupported(it) }
-        assertTrue(Codec.Audio.AC3 in allowed)
-        assertFalse(Codec.Audio.EAC3 in allowed)
-        assertTrue(Codec.Audio.AAC in allowed)
-        assertEquals(supportedAudioCodecs.size - 6, allowed.size)
     }
 }

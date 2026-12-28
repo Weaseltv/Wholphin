@@ -148,16 +148,16 @@ class ProfileChooserLockTest {
             every { serverDao.getServers() } returns listOf(JellyfinServerUsers(only, emptyList()))
             assertEquals(serverId, lock.fallbackServerId())
 
+            every { serverDao.getServers() } returns
+                listOf(JellyfinServerUsers(other, emptyList()), JellyfinServerUsers(only, emptyList()))
+            assertNull(lock.fallbackServerId())
+
             val pinnedUrl = BuildConfig.DEFAULT_SERVER_URL
             if (pinnedUrl.isNotBlank()) {
                 val pinned = JellyfinServer(UUID.randomUUID(), "pinned", pinnedUrl, null)
                 every { serverDao.getServers() } returns
                     listOf(JellyfinServerUsers(other, emptyList()), JellyfinServerUsers(pinned, emptyList()))
                 assertEquals(pinned.id, lock.fallbackServerId())
-            } else {
-                every { serverDao.getServers() } returns
-                    listOf(JellyfinServerUsers(other, emptyList()), JellyfinServerUsers(only, emptyList()))
-                assertNull(lock.fallbackServerId())
             }
         }
 

@@ -196,13 +196,21 @@ class WatchlistViewModelTest {
     @Test
     fun `Remove from Watchlist in the long press menu removes it instead of marking it unwatched`() =
         runTest(dispatcher) {
+            val removed = title("Removed")
+            val titles = mutableListOf(removed, title("Kept"))
+            coEvery { GetItemsRequestHandler.execute(api, any()) } answers { successQueryResult(titles.toList()) }
+            coEvery { favoriteWatchManager.setFavorite(removed.id, false) } answers {
+                titles.remove(removed)
+                mockk()
+            }
             val model = create()
             model.refresh()
             advanceUntilIdle()
-            val itemId = UUID.randomUUID()
-            model.setFavorite(0, itemId, false)
+            assertEquals(listOf("Removed", "Kept"), model.names())
+            model.setFavorite(0, removed.id, false)
             advanceUntilIdle()
-            coVerify(exactly = 1) { favoriteWatchManager.setFavorite(itemId, false) }
+            assertEquals(listOf("Kept"), model.names())
+            coVerify(exactly = 1) { favoriteWatchManager.setFavorite(removed.id, false) }
             coVerify(exactly = 0) { favoriteWatchManager.setWatched(any(), any()) }
         }
 

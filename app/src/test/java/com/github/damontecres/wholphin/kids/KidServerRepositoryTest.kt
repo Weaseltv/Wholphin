@@ -63,6 +63,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume
 import org.junit.Before
 import org.junit.Rule
@@ -265,7 +266,7 @@ class KidServerRepositoryTest {
                     beforePublish = { throw ProfileGateException(GateDecision.NeedsParentUnlock) },
                     authorize = {},
                 )
-                error("should have thrown")
+                fail("The switch should have been refused before publication")
             } catch (_: ProfileGateException) {
             }
 
@@ -436,7 +437,7 @@ class KidServerRepositoryTest {
 
             try {
                 repository.changeUser(server, adult, authorize = {})
-                error("should have thrown")
+                fail("The switch should propagate the interrupted publication")
             } catch (_: IllegalStateException) {
             }
 
@@ -728,7 +729,7 @@ class KidServerRepositoryTest {
             store.markProtected(ProfileCeiling.Unlimited)
             try {
                 repository.updateUserAuth(adult, null, false)
-                error("should have thrown")
+                fail("A protected device must refuse PIN removal")
             } catch (_: IllegalStateException) {
             }
             verify(exactly = 0) { serverDao.addOrUpdateUser(any()) }
