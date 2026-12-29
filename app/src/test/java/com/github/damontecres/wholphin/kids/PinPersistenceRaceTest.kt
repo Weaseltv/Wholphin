@@ -46,6 +46,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
@@ -185,7 +186,7 @@ class PinPersistenceRaceTest {
     private suspend fun assertRefused(block: suspend () -> Unit) {
         try {
             block()
-            error("should have been refused")
+            fail("A protected device must refuse PIN removal")
         } catch (_: IllegalStateException) {
         }
     }

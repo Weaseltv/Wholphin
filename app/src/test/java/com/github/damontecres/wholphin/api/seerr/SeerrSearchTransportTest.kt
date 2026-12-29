@@ -1,7 +1,9 @@
 package com.github.damontecres.wholphin.api.seerr
 
+import com.github.damontecres.wholphin.api.seerr.infrastructure.ServerException
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
@@ -12,11 +14,12 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -27,7 +30,7 @@ class SeerrSearchTransportTest {
     private val executor = Executors.newCachedThreadPool()
     private val requests = ConcurrentLinkedQueue<HttpExchange>()
     private val calls = ConcurrentLinkedQueue<Call>()
-    private val received = CountDownLatch(1)
+    private val received = CompletableDeferred<Unit>()
     private val releaseResponse = CountDownLatch(1)
     private lateinit var server: HttpServer
     private lateinit var client: SeerrApiClient
@@ -41,7 +44,7 @@ class SeerrSearchTransportTest {
         server.executor = executor
         server.createContext("/") {
             requests.add(it)
-            received.countDown()
+            received.complete(Unit)
             handler(it)
         }
         server.start()
@@ -109,10 +112,7 @@ class SeerrSearchTransportTest {
                 respond(it)
             }
             val old = async { client.search("old") }
-            // Yield to the child without blocking its coroutine dispatcher.
-            withTimeout(5_000) {
-                while (received.count > 0) kotlinx.coroutines.delay(10)
-            }
+            withTimeout(5_000) { received.await() }
             old.cancelAndJoin()
             assertTrue(calls.first().isCanceled())
             withTimeout(5_000) { client.search("new") }
@@ -120,41 +120,35 @@ class SeerrSearchTransportTest {
         }
 
     @Test
-    fun `a stalled search has a 15 second total deadline and is not retried`() =
-        runBlocking {
-            handler = {
-                releaseResponse.await(25, TimeUnit.SECONDS)
-                respond(it)
-            }
-            val started = System.nanoTime()
-            var failed = false
-            try {
-                withTimeout(20_000) { client.search("dragon") }
-            } catch (_: IOException) {
-                failed = true
-            }
-            assertTrue("Expected a transport timeout", failed)
-            assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) in 14..19)
-            assertEquals(TimeUnit.SECONDS.toNanos(15), calls.single().timeout().timeoutNanos())
-            assertEquals(1, requests.size)
+    fun `a stalled search has a 15 second total deadline and is not retried`() {
+        val deadlines = ConcurrentLinkedQueue<Pair<Long, Int>>()
+        val transport =
+            OkHttpClient
+                .Builder()
+                .addNetworkInterceptor { chain ->
+                    // Inspect the real search call, then fail it without waiting for a socket timer.
+                    deadlines.add(chain.call().timeout().timeoutNanos() to chain.readTimeoutMillis())
+                    throw SocketTimeoutException("stalled search")
+                }.build()
+        val stalled = SeerrApiClient("http://127.0.0.1:${server.address.port}/api/v1", "test-key", transport)
+
+        assertThrows(SocketTimeoutException::class.java) {
+            runBlocking { stalled.search("dragon") }
         }
+        assertEquals(TimeUnit.SECONDS.toNanos(15) to 15_000, deadlines.single())
+    }
 
     @Test
-    fun `an unavailable server is not retried automatically even with retry after zero`() =
-        runBlocking {
-            handler = {
-                it.responseHeaders.add("Retry-After", "0")
-                respond(it, status = 503, body = "{}")
-            }
-            var failed = false
-            try {
-                client.search("dragon")
-            } catch (_: com.github.damontecres.wholphin.api.seerr.infrastructure.ServerException) {
-                failed = true
-            }
-            assertTrue(failed)
-            assertEquals(1, requests.size)
+    fun `an unavailable server is not retried automatically even with retry after zero`() {
+        handler = {
+            it.responseHeaders.add("Retry-After", "0")
+            respond(it, status = 503, body = "{}")
         }
+        assertThrows(ServerException::class.java) {
+            runBlocking { client.search("dragon") }
+        }
+        assertEquals(1, requests.size)
+    }
 
     private fun respond(
         exchange: HttpExchange,

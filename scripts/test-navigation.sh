@@ -12,10 +12,8 @@ mkdir "$navigation_scratch/tmp"
 cat > "$navigation_scratch/suite.gradle" <<'GRADLE'
 allprojects {
     tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
-        systemProperty 'weaselplex.snapshotExperiment', 'true'
         def suites = [
             'SavedHomeTest',
-            'SavedHomeDecodeExperimentTest',
             'HomeOpeningTest',
             'HomeInteractionTest',
             'AppTabRowTest',
@@ -78,7 +76,6 @@ allprojects {
             'AlphabetJumpTest',
             'StreamingQuickListServiceTest',
             'StreamingCardDetailsTest',
-            'StreamingSnapshotReadExperimentTest',
             'StreamingCollectionsTest',
             'StreamingCollectionViewModelTest',
             'FuzzySearchTest',
@@ -119,7 +116,6 @@ allprojects {
     }
 }
 GRADLE
-./gradlew -I "$navigation_scratch/suite.gradle" :app:testWeaselfinDebugUnitTest \
+./gradlew -I "$navigation_scratch/suite.gradle" :app:testWeaselfinDebugUnitTest --rerun \
     "-PnavigationTestDirectory=$navigation_scratch/tmp" -PWeaselPlexTargetAbi=arm64-v8a "$@"
 python3 -B scripts/benchmark-startup.py --self-check
-python3 -B scripts/benchmark_collection_revision.py

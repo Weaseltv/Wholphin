@@ -8,131 +8,27 @@ import org.junit.Test
 
 class TestSeerr {
     @Test
-    fun testCreateUrls() {
-        val urls =
-            createUrls("jellyseerr.com")
-                .map { it.toString() }
+    fun `candidate URLs preserve explicit schemes, ports and paths in fallback order`() {
+        fun candidates(
+            input: String,
+            vararg expected: String,
+        ) = assertEquals(input, expected.toList(), createUrls(input).map { it.toString() })
 
-        val expected =
-            listOf(
-                "http://jellyseerr.com/",
-                "https://jellyseerr.com/",
-                "http://jellyseerr.com:5055/",
-                "https://jellyseerr.com:5055/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls2() {
-        val urls =
-            createUrls("https://jellyseerr.com")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "https://jellyseerr.com/",
-                "https://jellyseerr.com:5055/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls3() {
-        val urls =
-            createUrls("http://jellyseerr.com")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "http://jellyseerr.com/",
-                "http://jellyseerr.com:5055/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls4() {
-        val urls =
-            createUrls("jellyseerr.com:5055")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "http://jellyseerr.com:5055/",
-                "https://jellyseerr.com:5055/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls5() {
-        val urls =
-            createUrls("10.0.0.2:443")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "http://10.0.0.2:443/",
-                "https://10.0.0.2/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls6() {
-        val urls =
-            createUrls("10.0.0.2:8080")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "http://10.0.0.2:8080/",
-                "https://10.0.0.2:8080/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls7() {
-        val urls =
-            createUrls("http://10.0.0.2:80")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "http://10.0.0.2/",
-                "http://10.0.0.2:5055/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun testCreateUrls8() {
-        val urls =
-            createUrls("https://10.0.0.2:443")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "https://10.0.0.2/",
-                "https://10.0.0.2:5055/",
-            )
-        assertEquals(expected, urls)
-    }
-
-    @Test
-    fun `Test createUrls for path`() {
-        val urls =
-            createUrls("https://jellyseerr.com/seerr/")
-                .map { it.toString() }
-
-        val expected =
-            listOf(
-                "https://jellyseerr.com/seerr/",
-                "https://jellyseerr.com:5055/seerr/",
-            )
-        assertEquals(expected, urls)
+        candidates(
+            "jellyseerr.com",
+            "http://jellyseerr.com/",
+            "https://jellyseerr.com/",
+            "http://jellyseerr.com:5055/",
+            "https://jellyseerr.com:5055/",
+        )
+        candidates("https://jellyseerr.com", "https://jellyseerr.com/", "https://jellyseerr.com:5055/")
+        candidates("http://jellyseerr.com", "http://jellyseerr.com/", "http://jellyseerr.com:5055/")
+        candidates("jellyseerr.com:5055", "http://jellyseerr.com:5055/", "https://jellyseerr.com:5055/")
+        candidates("10.0.0.2:443", "http://10.0.0.2:443/", "https://10.0.0.2/")
+        candidates("10.0.0.2:8080", "http://10.0.0.2:8080/", "https://10.0.0.2:8080/")
+        candidates("http://10.0.0.2:80", "http://10.0.0.2/", "http://10.0.0.2:5055/")
+        candidates("https://10.0.0.2:443", "https://10.0.0.2/", "https://10.0.0.2:5055/")
+        candidates("https://jellyseerr.com/seerr/", "https://jellyseerr.com/seerr/", "https://jellyseerr.com:5055/seerr/")
     }
 
     @Test

@@ -5,9 +5,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class PacerFallbackTest {
@@ -32,26 +33,19 @@ class PacerFallbackTest {
         }
     }
 
-    @Test fun `hello has a three second total deadline with no duplicate retry`() {
-        val count = AtomicInteger()
-        val release = java.util.concurrent.CountDownLatch(1)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/weaselplex/pacer/v1/hello") { exchange ->
-            count.incrementAndGet()
-            release.await(10, java.util.concurrent.TimeUnit.SECONDS)
-            exchange.close()
-        }
-        server.start()
-        try {
-            val client = PacerClient(OkHttpClient(), "http://127.0.0.1:${server.address.port}".toHttpUrl(), "test")
-            val start = System.nanoTime()
-            assertFalse(client.hello())
-            val elapsed = (System.nanoTime() - start) / 1e9
-            assertTrue("deadline elapsed=$elapsed seconds", elapsed < 5.0)
-            assertEquals(1, count.get())
-        } finally {
-            release.countDown()
-            server.stop(0)
-        }
+    @Test
+    fun `hello has a three second total deadline with no duplicate retry`() {
+        val deadlines = mutableListOf<Pair<Long, Int>>()
+        val transport =
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    deadlines.add(chain.call().timeout().timeoutNanos() to chain.readTimeoutMillis())
+                    throw SocketTimeoutException("stalled hello")
+                }.build()
+
+        val client = PacerClient(transport, "http://127.0.0.1/".toHttpUrl(), "test")
+        assertFalse(client.hello())
+        assertEquals(TimeUnit.SECONDS.toNanos(3) to 3_000, deadlines.single())
     }
 }

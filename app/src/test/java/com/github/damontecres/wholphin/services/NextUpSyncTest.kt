@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.services
 
+import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.model.BaseItem
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -100,18 +101,20 @@ class NextUpSyncTest {
             ),
         )
 
-    @Test fun `Alpha reads customer TV removals and imports its old removals once`() =
+    @Test fun `only non-release builds import legacy dismissals and only once`() =
         runTest {
             seed("Wholphin", series to removedAt)
             seed("Wholphin (Debug)", otherSeries to removedAt)
             val manager = service()
-            assertEquals(setOf(series, otherSeries), manager.getRemovedFromNextUp(user).keys)
+            val importsLegacy = BuildConfig.BUILD_TYPE != "release"
+            val expected = if (importsLegacy) setOf(series, otherSeries) else setOf(series)
+            assertEquals(expected, manager.getRemovedFromNextUp(user).keys)
             assertEquals("keep this layout", document(user, "Wholphin").customPrefs["homeSettings"])
             assertEquals("keep this layout", document(user, "Wholphin (Debug)").customPrefs["homeSettings"])
             manager.allowSeriesRemovedFromNextUp(user, otherSeries)
             // Even another process must not reimport a restored legacy removal.
             assertEquals(setOf(series), service().getRemovedFromNextUp(user).keys)
-            assertEquals(1, writes.count { it == "Wholphin (Debug)" })
+            assertEquals(if (importsLegacy) 1 else 0, writes.count { it == "Wholphin (Debug)" })
         }
 
     @Test fun `new dismissal uses shared storage and UTC rather than an Alpha namespace`() =
@@ -166,12 +169,12 @@ class NextUpSyncTest {
 
     @Test fun `migration and removals are isolated by server and user`() =
         runTest {
-            seed("Wholphin (Debug)", series to removedAt)
+            seed(DisplayPreferencesService.DEFAULT_CLIENT, series to removedAt)
             val manager = service()
             assertEquals(setOf(series), manager.getRemovedFromNextUp(user).keys)
             assertTrue(manager.getRemovedFromNextUp(otherUser).isEmpty())
             server = "https://second.example"
-            seed("Wholphin (Debug)", otherSeries to removedAt)
+            seed(DisplayPreferencesService.DEFAULT_CLIENT, otherSeries to removedAt)
             assertEquals(setOf(otherSeries), manager.getRemovedFromNextUp(user).keys)
             assertTrue(manager.getRemovedFromNextUp(otherUser).isEmpty())
         }

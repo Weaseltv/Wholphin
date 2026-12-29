@@ -9,43 +9,13 @@ import org.junit.Test
 
 class RefreshRateAndDiagnosticsTest {
     @Test
-    fun `23_976 stream matches 23_98 display mode instead of falling back to 59_94`() {
-        val modes =
-            listOf(
-                DisplayMode(modeId = 1, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 59.940f),
-                DisplayMode(modeId = 2, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 23.980f),
-                DisplayMode(modeId = 3, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 24.000f),
-            )
-        val picked =
-            RefreshRateService.findDisplayMode(
-                displayModes = modes,
-                streamWidth = 1920,
-                streamHeight = 1080,
-                targetFrameRate = 23.976025f,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        assertEquals(2, picked?.modeId)
-    }
-
-    @Test
-    fun `exact 23_976 display mode is preferred over 23_98`() {
-        val modes =
-            listOf(
-                DisplayMode(modeId = 1, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 59.940f),
-                DisplayMode(modeId = 2, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 23.980f),
-                DisplayMode(modeId = 3, physicalWidth = 3840, physicalHeight = 2160, refreshRate = 23.976f),
-            )
-        val picked =
-            RefreshRateService.findDisplayMode(
-                displayModes = modes,
-                streamWidth = 1920,
-                streamHeight = 1080,
-                targetFrameRate = 23.976025f,
-                refreshRateSwitch = true,
-                resolutionSwitch = false,
-            )
-        assertEquals(3, picked?.modeId)
+    fun `a 23_976 stream prefers the exact mode then 23_98 over 24 or 59_94`() {
+        val high = DisplayMode(1, 3840, 2160, 59.940f)
+        val near = DisplayMode(2, 3840, 2160, 23.980f)
+        val rounded = DisplayMode(3, 3840, 2160, 24.000f)
+        val exact = DisplayMode(4, 3840, 2160, 23.976f)
+        assertEquals(near, pickWithoutResolutionSwitch(high, near, rounded))
+        assertEquals(exact, pickWithoutResolutionSwitch(high, near, exact))
     }
 
     private fun pickWithoutResolutionSwitch(vararg modes: DisplayMode) =

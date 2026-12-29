@@ -4,6 +4,7 @@ import android.app.Application
 import com.github.damontecres.wholphin.BuildConfig
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,10 +22,14 @@ import org.robolectric.shadows.ShadowLog
 class PerfTraceTest {
     private fun request(path: String) = Request.Builder().url("https://example.invalid/$path").build()
 
+    @After
+    fun stopTracing() = PerfTrace.stopAlpha()
+
     @Test
     fun filterTimingWaitsForTheChosenGridEvenWhenTheFirstMovieIsUnchanged() {
-        assumeTrue(BuildConfig.DEBUG)
+        assumeTrue(BuildConfig.BUILD_TYPE != "release")
         PerfTrace.processLaunch()
+        PerfTrace.startAlpha()
         PerfTrace.begin("benchmark_filter_1", expectedStreamingCount = 1737)
         val movies = requireNotNull(PerfTrace.token())
         assertNull(PerfTrace.streamingToken(2296))

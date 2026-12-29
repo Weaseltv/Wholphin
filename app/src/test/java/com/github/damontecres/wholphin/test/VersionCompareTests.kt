@@ -34,58 +34,37 @@ class VersionCompareTests {
     }
 
     @Test
-    fun testIsAtLeast() {
-        Assert.assertTrue(V_0_2_0.isAtLeast(V_0_2_0))
-        Assert.assertTrue(V_0_2_0.isAtLeast(V_0_1_0))
-        Assert.assertTrue(V_0_1_1.isAtLeast(V_0_1_0))
-        Assert.assertFalse(V_0_1_0.isAtLeast(V_0_2_0))
-        Assert.assertFalse(V_0_1_1.isAtLeast(V_0_2_0))
+    fun `version ordering respects minor, patch and commit distance including zero`() {
+        fun ordering(
+            left: Version,
+            right: Version,
+            expected: Int,
+        ) {
+            val pair = "$left (${left.numCommits}) vs $right (${right.numCommits})"
+            Assert.assertEquals(pair, expected >= 0, left.isAtLeast(right))
+            Assert.assertEquals(pair, expected > 0, left.isGreaterThan(right))
+            Assert.assertEquals(pair, expected <= 0, left.isEqualOrBefore(right))
+            Assert.assertEquals(pair, expected < 0, left.isLessThan(right))
+        }
 
-        Assert.assertTrue(V_0_2_0.isAtLeast(V_0_2_0_0))
-        Assert.assertTrue(V_0_2_0_0.isAtLeast(V_0_2_0))
-        Assert.assertTrue(V_0_1_0_7.isAtLeast(V_0_1_0_7))
-        Assert.assertTrue(V_0_1_0_7.isAtLeast(V_0_1_0_6))
-
-        Assert.assertFalse(V_0_1_0_6.isAtLeast(V_0_1_0_7))
-    }
-
-    @Test
-    fun testisGreaterThan() {
-        Assert.assertFalse(V_0_2_0.isGreaterThan(V_0_2_0))
-        Assert.assertTrue(V_0_2_0.isGreaterThan(V_0_1_0))
-        Assert.assertTrue(V_0_1_1.isGreaterThan(V_0_1_0))
-        Assert.assertFalse(V_0_1_0.isGreaterThan(V_0_2_0))
-
-        Assert.assertFalse(V_0_2_0.isGreaterThan(V_0_2_0_0))
-        Assert.assertFalse(V_0_2_0_0.isGreaterThan(V_0_2_0))
-        Assert.assertFalse(V_0_1_0_7.isGreaterThan(V_0_1_0_7))
-        Assert.assertTrue(V_0_1_0_7.isGreaterThan(V_0_1_0_6))
-
-        Assert.assertTrue(V_0_2_0_7.isGreaterThan(V_0_2_0_0))
-        Assert.assertTrue(V_0_1_1_4.isGreaterThan(V_0_1_0_6))
-        Assert.assertTrue(V_0_1_1_4.isGreaterThan(V_0_1_0))
-        Assert.assertFalse(V_0_1_1_4.isGreaterThan(V_0_1_1_5))
-        Assert.assertTrue(V_0_1_1_5.isGreaterThan(V_0_1_1_4))
-    }
-
-    @Test
-    fun testEqualOrBefore() {
-        Assert.assertTrue(V_0_2_0.isEqualOrBefore(V_0_2_0))
-        Assert.assertTrue(V_0_1_1.isEqualOrBefore(V_0_2_0))
-        Assert.assertTrue(V_0_1_1.isEqualOrBefore(V_0_1_1_5))
-        Assert.assertTrue(V_0_1_1_4.isEqualOrBefore(V_0_1_1_5))
-
-        Assert.assertFalse(V_0_2_0.isEqualOrBefore(V_0_1_1))
-    }
-
-    @Test
-    fun testLessThan() {
-        Assert.assertFalse(V_0_2_0.isLessThan(V_0_2_0))
-        Assert.assertTrue(V_0_1_1.isLessThan(V_0_2_0))
-        Assert.assertTrue(V_0_1_1.isLessThan(V_0_1_1_5))
-        Assert.assertTrue(V_0_1_1_4.isLessThan(V_0_1_1_5))
-
-        Assert.assertFalse(V_0_2_0.isLessThan(V_0_1_1))
+        ordering(V_0_2_0, V_0_2_0, 0)
+        ordering(V_0_2_0, V_0_2_0_0, 0)
+        ordering(V_0_2_0_0, V_0_2_0, 0)
+        ordering(V_0_1_0_7, V_0_1_0_7, 0)
+        for ((older, newer) in listOf(
+            V_0_1_0 to V_0_2_0,
+            V_0_1_0 to V_0_1_1,
+            V_0_1_1 to V_0_2_0,
+            V_0_2_0_0 to V_0_2_0_7,
+            V_0_1_0_6 to V_0_1_0_7,
+            V_0_1_0_6 to V_0_1_1_4,
+            V_0_1_0 to V_0_1_1_4,
+            V_0_1_1 to V_0_1_1_5,
+            V_0_1_1_4 to V_0_1_1_5,
+        )) {
+            ordering(older, newer, -1)
+            ordering(newer, older, 1)
+        }
     }
 
     @Test

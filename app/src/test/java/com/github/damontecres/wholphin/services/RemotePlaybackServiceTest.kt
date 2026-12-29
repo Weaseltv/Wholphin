@@ -20,9 +20,11 @@ import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifySequence
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import io.mockk.verifySequence
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -265,12 +267,14 @@ class RemotePlaybackServiceTest {
             assertTrue(service.onGeneralCommand(command(GeneralCommandType.SET_VOLUME, mapOf("Volume" to "42"))))
             assertFalse(service.onGeneralCommand(command(GeneralCommandType.SET_VOLUME, mapOf("Volume" to "x"))))
 
-            coVerify(exactly = 1) { volumeService.adjust(true) }
-            coVerify(exactly = 1) { volumeService.adjust(false) }
-            coVerify(exactly = 1) { volumeService.setMuted(true) }
-            coVerify(exactly = 1) { volumeService.setMuted(false) }
-            coVerify(exactly = 1) { volumeService.toggleMute() }
-            coVerify(exactly = 1) { volumeService.setVolume(42) }
+            coVerifySequence {
+                volumeService.adjust(true)
+                volumeService.adjust(false)
+                volumeService.setMuted(true)
+                volumeService.setMuted(false)
+                volumeService.toggleMute()
+                volumeService.setVolume(42)
+            }
         }
 
     @Test
@@ -304,9 +308,11 @@ class RemotePlaybackServiceTest {
             assertTrue(service.onGeneralCommand(command(GeneralCommandType.GO_TO_SEARCH)))
             assertFalse(service.onGeneralCommand(command(GeneralCommandType.TAKE_SCREENSHOT)))
 
-            verify(exactly = 1) { navigationManager.goToHome() }
-            verify(exactly = 1) { navigationManager.goBack() }
-            verify(exactly = 1) { navigationManager.navigateTo(Destination.Search()) }
+            verifySequence {
+                navigationManager.goToHome()
+                navigationManager.goBack()
+                navigationManager.navigateTo(Destination.Search())
+            }
         }
 
     @Test

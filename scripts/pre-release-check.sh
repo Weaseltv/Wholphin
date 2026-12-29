@@ -45,7 +45,7 @@ fi
 
 if [[ "$SMOKE_ONLY" -eq 1 ]]; then
   echo "==> Running deterministic screen-smoke & update flow tests"
-  ./gradlew :app:testWeaselfinDebugUnitTest \
+  ./gradlew :app:testWeaselfinDebugUnitTest --rerun \
     -PWeaselPlexTargetAbi=arm64-v8a \
     --tests "com.github.damontecres.wholphin.leanback.settings.SettingsAllScreensSmokeTest" \
     --tests "com.github.damontecres.wholphin.smoke.LayoutAndDestinationSmokeTest" \
@@ -62,7 +62,7 @@ if [[ "$SMOKE_ONLY" -eq 1 ]]; then
     "${EXTRA_ARGS[@]}"
 else
   echo "==> Running full deterministic unit + screen-smoke test suite"
-  ./gradlew :app:testWeaselfinDebugUnitTest \
+  ./gradlew :app:testWeaselfinDebugUnitTest --rerun \
     -PWeaselPlexTargetAbi=arm64-v8a \
     "${EXTRA_ARGS[@]}"
 fi

@@ -8,67 +8,27 @@ import org.junit.Test
 
 class TestSeerrPermission {
     @Test
-    fun `Is Admin`() {
-        val user =
-            SeerrUserConfig(
-                id = 0,
-                permissions = 2,
-            )
-        Assert.assertTrue(user.hasPermission(SeerrPermission.ADMIN))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_MOVIE))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_TV))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K))
-    }
+    fun `admin and combined 4K permissions grant the right individual requests`() {
+        val admin = SeerrPermission.ADMIN
+        val all = SeerrPermission.REQUEST_4K
+        val movie = SeerrPermission.REQUEST_4K_MOVIE
+        val tv = SeerrPermission.REQUEST_4K_TV
+        val permissions = setOf(admin, all, movie, tv)
 
-    @Test
-    fun `Request any 4k has request movie 4k`() {
-        val user =
-            SeerrUserConfig(
-                id = 0,
-                permissions = 1024,
-            )
-        Assert.assertFalse(user.hasPermission(SeerrPermission.ADMIN))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_MOVIE))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_TV))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K))
-    }
+        fun granted(
+            mask: Int,
+            vararg expected: SeerrPermission,
+        ) {
+            val user = SeerrUserConfig(id = 0, permissions = mask)
+            Assert.assertEquals("mask $mask", expected.toSet(), permissions.filter { user.hasPermission(it) }.toSet())
+        }
 
-    @Test
-    fun `Request movie 4k and does not have request tv 4k`() {
-        val user =
-            SeerrUserConfig(
-                id = 0,
-                permissions = 2048,
-            )
-        Assert.assertFalse(user.hasPermission(SeerrPermission.ADMIN))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_MOVIE))
-        Assert.assertFalse(user.hasPermission(SeerrPermission.REQUEST_4K_TV))
-        Assert.assertFalse(user.hasPermission(SeerrPermission.REQUEST_4K))
-    }
-
-    @Test
-    fun `Has explicit request 4k and children`() {
-        val user =
-            SeerrUserConfig(
-                id = 0,
-                permissions = 7168,
-            )
-        Assert.assertFalse(user.hasPermission(SeerrPermission.ADMIN))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_MOVIE))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_TV))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K))
-    }
-
-    @Test
-    fun `Has explicit request 4k children`() {
-        val user =
-            SeerrUserConfig(
-                id = 0,
-                permissions = 6144,
-            )
-        Assert.assertFalse(user.hasPermission(SeerrPermission.ADMIN))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_MOVIE))
-        Assert.assertTrue(user.hasPermission(SeerrPermission.REQUEST_4K_TV))
-        Assert.assertFalse(user.hasPermission(SeerrPermission.REQUEST_4K))
+        granted(0)
+        granted(2, admin, all, movie, tv)
+        granted(1024, all, movie, tv)
+        granted(2048, movie)
+        granted(4096, tv)
+        granted(6144, movie, tv)
+        granted(7168, all, movie, tv)
     }
 }

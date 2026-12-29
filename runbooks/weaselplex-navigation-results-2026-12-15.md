@@ -30,7 +30,7 @@ The earlier Shield numbers remain useful targets for follow-up. Home reached a f
 
 ## Verification
 
-[Run the targeted suite](../scripts/test-navigation.sh) with the Weaselfin debug variant. Its case list also runs the [benchmark self-checks](../scripts/test_benchmark.py) and the offline revision contract. The final local run used the same suite selection, a single test process and two Gradle workers on `srv1160496`.
+The [targeted suite](../scripts/test-navigation.sh) used the Weaselfin debug variant. At the time, it also ran the [benchmark self-checks](../scripts/test_benchmark.py) and the [offline revision prototype](weaselplex-collection-revision.md). The final local run used the same suite selection, a single test process and two Gradle workers on `srv1160496`.
 
 * 240 Android tests passed in 27 test classes, with zero failures. The only skip was the pre-existing ungated account restore case, disabled in builds with gated profiles. All 30 gated repository tests and all three resume checks ran.
 * Eight Home and seven Collections Robolectric view tests passed. These exercise real card clicks, deferred binding, focus handoff, deliberate movement and cancellation. The first run exposed a focus jump to Name. The fix keeps the focused loading view transparent until the card is attached, then removes it.

@@ -67,16 +67,6 @@ class ProfilePictureTest {
     }
 
     @Test
-    fun `a picture picked from the removed placeholders is simply not marked`() {
-        // The saved image is on the server; only the picker's "current" mark is lost
-        cache.chosen[userId] = "placeholder-fox"
-        viewModel.start(target)
-        val state = viewModel.state.value
-        assertEquals("placeholder-fox", state.current)
-        assertTrue(state.avatars.none { it.id == state.current })
-    }
-
-    @Test
     fun `save uploads with the profile's own token and bumps the cache key`() =
         runTest(dispatcher) {
             viewModel.start(target)

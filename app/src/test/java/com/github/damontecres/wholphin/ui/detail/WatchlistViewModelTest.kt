@@ -126,34 +126,26 @@ class WatchlistViewModelTest {
             val model = create()
             model.refresh()
             advanceUntilIdle()
-            assertEquals(WatchlistViewModel.WatchlistTypes, requests.last().includeItemTypes)
+            val shows = listOf(BaseItemKind.SERIES, BaseItemKind.SEASON, BaseItemKind.EPISODE)
+            val all = requireNotNull(requests.last().includeItemTypes)
+            assertTrue(all.containsAll(shows))
 
-            WatchlistTypeFilters.forEach { option ->
+            val expected = listOf(all, listOf(BaseItemKind.MOVIE), shows)
+            assertEquals(expected.size, WatchlistTypeFilters.size)
+            WatchlistTypeFilters.forEachIndexed { index, option ->
                 model.onFilterChange(
                     model.state.value.filter
                         .copy(includeItemTypes = option.types),
                     true,
                 )
                 advanceUntilIdle()
-                assertEquals(option.types ?: WatchlistViewModel.WatchlistTypes, requests.last().includeItemTypes)
+                assertEquals(expected[index], requests.last().includeItemTypes)
             }
             requests.forEach {
                 assertEquals(true, it.isFavorite)
                 assertEquals(true, it.recursive)
             }
         }
-
-    @Test
-    fun `Seasons and episodes added from a long press show up under ALL and SHOWS`() {
-        val shows = WatchlistTypeFilters.first { it.types?.contains(BaseItemKind.SERIES) == true }
-        listOf(BaseItemKind.SEASON, BaseItemKind.EPISODE).forEach { kind ->
-            assertTrue(kind in shows.types!!)
-            assertTrue(kind in WatchlistViewModel.WatchlistTypes)
-        }
-        WatchlistTypeFilters.forEach { option ->
-            option.types?.forEach { assertTrue(it in WatchlistViewModel.WatchlistTypes) }
-        }
-    }
 
     @Test
     fun `A saved filter can't turn off the watchlist restriction or widen the types`() {
@@ -204,13 +196,21 @@ class WatchlistViewModelTest {
     @Test
     fun `Remove from Watchlist in the long press menu removes it instead of marking it unwatched`() =
         runTest(dispatcher) {
+            val removed = title("Removed")
+            val titles = mutableListOf(removed, title("Kept"))
+            coEvery { GetItemsRequestHandler.execute(api, any()) } answers { successQueryResult(titles.toList()) }
+            coEvery { favoriteWatchManager.setFavorite(removed.id, false) } answers {
+                titles.remove(removed)
+                mockk()
+            }
             val model = create()
             model.refresh()
             advanceUntilIdle()
-            val itemId = UUID.randomUUID()
-            model.setFavorite(0, itemId, false)
+            assertEquals(listOf("Removed", "Kept"), model.names())
+            model.setFavorite(0, removed.id, false)
             advanceUntilIdle()
-            coVerify(exactly = 1) { favoriteWatchManager.setFavorite(itemId, false) }
+            assertEquals(listOf("Kept"), model.names())
+            coVerify(exactly = 1) { favoriteWatchManager.setFavorite(removed.id, false) }
             coVerify(exactly = 0) { favoriteWatchManager.setWatched(any(), any()) }
         }
 

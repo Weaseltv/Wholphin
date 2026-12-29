@@ -20,19 +20,20 @@ spec.loader.exec_module(runner)
 
 class Fixtures(unittest.TestCase):
     def test_first_collection_group_preserves_folder_order(self):
-        fixture = Fixture()
-        all_sets = fixture.items({"parentid": uid(10)}, False)
-        subset = fixture.items({"parentid": uid(10), "tags": "WeaselPlex Group: New & Trending"}, False)
+        all_sets = self.fixture.items({"parentid": uid(10)}, False)
+        subset = self.fixture.items({"parentid": uid(10), "tags": "WeaselPlex Group: New & Trending"}, False)
         self.assertEqual(all_sets[:40], subset)
         self.assertGreater(len(all_sets), len(subset))
 
     def setUp(self):
         self.fixture = Fixture()
-        stack = contextlib.ExitStack()
-        self.addCleanup(stack.close)
-        self.ports = {s: stack.enter_context(serve(self.fixture, s)) for s in (MEDIA, REQUESTS)}
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.ports = {}
 
     def call(self, service, path, post=None, headers=None, expected=200):
+        if service not in self.ports:
+            self.ports[service] = self.stack.enter_context(serve(self.fixture, service))
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.ports[service], timeout=3)) as client:
             client.request("GET" if post is None else "POST", path,
                            None if post is None else json.dumps(post), headers or {})

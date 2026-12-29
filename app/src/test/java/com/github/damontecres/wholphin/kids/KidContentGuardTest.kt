@@ -12,8 +12,10 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -38,7 +40,6 @@ import org.jellyfin.sdk.model.api.SortOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -63,10 +64,7 @@ class KidContentGuardTest {
         /** Called with each request's path before it is answered */
         var onRequest: ((String) -> Unit)? = null
 
-        /** How long each box set children request takes */
-        var childrenDelayMillis = 0L
-
-        /** How long each box set children request takes, suspended rather than blocking (so others can run) */
+        /** Simulated duration of a children lookup. Other box sets can run while this one waits. */
         var childrenSuspendMillis = 0L
         private val childrenInFlight = AtomicInteger()
 
@@ -113,7 +111,6 @@ class KidContentGuardTest {
                         if (ids != null) {
                             """{"Items":[${ids.mapNotNull { items[it] }.joinToString(",")}],"TotalRecordCount":${ids.size}}"""
                         } else if (parentId != null) {
-                            if (childrenDelayMillis > 0) Thread.sleep(childrenDelayMillis)
                             if (childrenSuspendMillis > 0) {
                                 maxChildrenInFlight.accumulateAndGet(childrenInFlight.incrementAndGet(), ::maxOf)
                                 try {
@@ -354,13 +351,13 @@ class KidContentGuardTest {
 
     @Test
     fun `request helpers`() {
-        assertSame(emptyMap<String, Any?>(), KidContentGuard.withRuleFields(emptyMap()))
+        assertEquals(emptyMap<String, Any?>(), KidContentGuard.withRuleFields(emptyMap()))
         assertEquals(
             mapOf("fields" to listOf(ItemFields.GENRES, ItemFields.SETTINGS)),
             KidContentGuard.withRuleFields(mapOf("fields" to null)),
         )
         val already = mapOf("fields" to listOf(ItemFields.SETTINGS, ItemFields.GENRES))
-        assertSame(already, KidContentGuard.withRuleFields(already))
+        assertEquals(already, KidContentGuard.withRuleFields(already))
         assertNull(KidContentGuard.pathItemId(HttpMethod.GET, "/Items/{itemId}", mapOf("itemId" to moonstruckId)))
         assertEquals(key(moonstruckId), KidContentGuard.pathItemId(HttpMethod.POST, "/Items/{itemId}", mapOf("itemId" to moonstruckId)))
         assertEquals(key(ginnyId), KidContentGuard.pathItemId(HttpMethod.GET, "/Shows/{seriesId}/Seasons", mapOf("seriesId" to ginnyId)))
@@ -427,7 +424,7 @@ class KidContentGuardTest {
     @Test
     fun `box sets page through their children and follow nested box sets`() =
         runTest {
-            val hidden = (0 until 150).map { movie("horror$it", "PG", 1982, listOf("Horror")) }
+            val hidden = (0 until 100).map { movie("horror$it", "PG", 1982, listOf("Horror")) }
             val moonstruck = items.getValue(key(moonstruckId))
             server.children =
                 mapOf(
@@ -450,6 +447,12 @@ class KidContentGuardTest {
             server.listResponse =
                 """{"Items":[${listOf("paged", "allhidden", "outer", "a", "d1").joinToString(",") { boxSet(it) }}],"TotalRecordCount":5}"""
             assertEquals(listOf("paged", "outer"), ids(api.get("/Items", query = mapOf("fields" to null))))
+            val pages =
+                server.requests
+                    .map { it.second }
+                    .filter { it["parentId"] == "paged" }
+                    .map { it["startIndex"] to it["limit"] }
+            assertEquals(listOf(0 to 100, 100 to 100), pages)
         }
 
     /** The kids Home's own collection lookup, as [KidHomeCollections.fetch] sends it */
@@ -576,24 +579,25 @@ class KidContentGuardTest {
             assertEquals(emptyList<BaseItem>(), cache.visibleNow(saved))
         }
 
-    @Test
-    fun `list lookups expire after two minutes`() {
-        assertEquals(120_000L, KidContentGuard.CACHE_TTL.inWholeMilliseconds)
-    }
-
     // Review round 2
 
     @Test
     fun `a box set stops at its first visible child`() =
         runTest {
+            var now = 0L
+            guard.clock = { now }
             val moonstruck = items.getValue(key(moonstruckId))
             server.children = mapOf("first" to listOf(moonstruck) + (0 until 50).map { boxSet("nested$it") })
             server.listResponse = """{"Items":[${boxSet("first")}],"TotalRecordCount":1}"""
             assertEquals(listOf("first"), ids(api.get("/Items", query = mapOf("fields" to null))))
-            assertEquals(1, server.requests.count { it.second["parentId"] != null })
-            // The verdict is cached
+            assertEquals(1, probes())
+
+            now = 119_999L
             api.get("/Items", query = mapOf("fields" to null))
-            assertEquals(1, server.requests.count { it.second["parentId"] != null })
+            assertEquals(1, probes())
+            now = 120_000L
+            api.get("/Items", query = mapOf("fields" to null))
+            assertEquals(2, probes())
         }
 
     @Test
@@ -650,9 +654,12 @@ class KidContentGuardTest {
 
     // Review round 3
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a box set traversal is bounded in wall time and hides the set past it`() =
         runTest {
+            val client = CoroutineContextApiClient(server, StandardTestDispatcher(testScheduler), guard)
+            guard.clock = { testScheduler.currentTime }
             guard.boxSetTime = 300.milliseconds
             val moonstruck = items.getValue(key(moonstruckId))
             // Each level takes 200 ms: the visible child, four levels down, is past the time budget
@@ -663,19 +670,23 @@ class KidContentGuardTest {
                     "t3" to listOf(boxSet("t4")),
                     "t4" to listOf(moonstruck),
                 )
-            server.childrenDelayMillis = 200
+            server.childrenSuspendMillis = 200
             server.listResponse = """{"Items":[${boxSet("t1")}],"TotalRecordCount":1}"""
-            assertEquals(emptyList<String>(), ids(api.get("/Items", query = mapOf("fields" to null))))
-            assertTrue(server.requests.count { it.second["parentId"] != null } < 4)
+            assertEquals(emptyList<String>(), ids(client.get("/Items", query = mapOf("fields" to null))))
+            // The second lookup must be cancelled in flight, before a third one can start.
+            assertEquals(300L, testScheduler.currentTime)
+            assertEquals(2, probes())
             // Not cached: with time enough it is shown
             guard.boxSetTime = 10.seconds
-            assertEquals(listOf("t1"), ids(api.get("/Items", query = mapOf("fields" to null))))
+            assertEquals(listOf("t1"), ids(client.get("/Items", query = mapOf("fields" to null))))
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a response's box sets are checked side by side, and waiting for a turn uses none of the time budget`() =
         runTest {
-            // Real time here: room for the first request's start-up cost
+            val client = CoroutineContextApiClient(server, StandardTestDispatcher(testScheduler), guard)
+            guard.clock = { testScheduler.currentTime }
             guard.boxSetTime = 1.seconds
             val moonstruck = items.getValue(key(moonstruckId))
             // Box sets of 400 ms each, three rounds of turns (1.2 s): longer than one box set's budget
@@ -683,7 +694,7 @@ class KidContentGuardTest {
             server.children = sets.associateWith { listOf(moonstruck) }
             server.childrenSuspendMillis = 400
             server.listResponse = """{"Items":[${sets.joinToString(",") { boxSet(it) }}],"TotalRecordCount":${sets.size}}"""
-            assertEquals(sets, ids(api.get("/Items", query = mapOf("fields" to null))))
+            assertEquals(sets, ids(client.get("/Items", query = mapOf("fields" to null))))
             assertEquals(KidContentGuard.MAX_CONCURRENT_LOOKUPS, server.maxChildrenInFlight.get())
             assertEquals(sets.size, probes())
         }

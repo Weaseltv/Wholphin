@@ -176,22 +176,13 @@ class ServerRepositoryTest {
     }
 
     @Test
-    fun `Test overriding state`() {
-        val serverRepository = create()
-        Assert.assertNull(serverRepository.currentServer)
-        Assert.assertNull(serverRepository.currentUser)
-        setUpCurrentUser(serverRepository, currentUser = user)
-        Assert.assertEquals(serverId, serverRepository.currentServer?.id)
-        Assert.assertEquals(userId, serverRepository.currentUser?.id)
-    }
-
-    @Test
     fun `Test changeUser`() =
         runTest {
             every { mockJellyfinServerDao.addOrUpdateServer(any()) } just Runs
             every { mockJellyfinServerDao.addOrUpdateUser(user) } returns user
 
             val serverRepository = create()
+            Assert.assertNull(serverRepository.currentServer)
             Assert.assertNull(serverRepository.currentUser)
 
             serverRepository.changeUser(server, user, authorize = {})

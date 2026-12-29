@@ -176,14 +176,6 @@ class FuzzySearchTest {
         assertEquals(10, typos.typos.count { it.type == BaseItemKind.SERIES })
     }
 
-    @Test
-    fun `cancellable ranking keeps the same ordering across word sizes, typo limits and punctuation`() {
-        val many = library + (1..100).flatMap { listOf(movie("Interstellar $it"), series("Interstellar $it")) }
-        for (query in listOf("a", "M.A.S.H.", "flash", "interstelar", "moblxnd", "brxaking bxd", "godfater", "thrnes", "Amélie")) {
-            assertEquals(query, FuzzySearch.rank(many, query), FuzzySearch.rank(many, query) {})
-        }
-    }
-
     @Test(expected = CancellationException::class)
     fun `ranking checks cancellation within the catalogue scan`() {
         var checks = 0

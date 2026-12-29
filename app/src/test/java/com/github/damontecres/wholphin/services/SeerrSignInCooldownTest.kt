@@ -14,7 +14,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, manifest = Config.NONE, sdk = [33])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [34])
 class SeerrSignInCooldownTest {
     private fun freshGate() = SeerrSignInCooldown(RuntimeEnvironment.getApplication())
 
@@ -50,9 +50,12 @@ class SeerrSignInCooldownTest {
         runBlocking {
             val gate = freshGate()
             assertTrue(gate.begin(1, 7))
+            val before = System.currentTimeMillis()
             gate.cancelled(1, 7)
+            val after = System.currentTimeMillis()
             assertFalse(freshGate().begin(1, 7))
-            assertTrue(freshGate().waitEndsAt(1, 7)!! <= System.currentTimeMillis() + 15_000L)
+            val deadline = requireNotNull(freshGate().waitEndsAt(1, 7))
+            assertTrue(deadline in (before + 15_000L)..(after + 15_000L))
         }
 
     @Test

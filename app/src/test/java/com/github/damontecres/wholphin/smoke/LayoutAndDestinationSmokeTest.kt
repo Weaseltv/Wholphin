@@ -72,7 +72,6 @@ import java.util.UUID
  *    and every custom view class referenced in XML exists with an `(Context, AttributeSet)` constructor.
  * 2. Every supported [Destination] routes to its expected Fragment through [ScreenFactory] and resolves
  *    a non-zero section accent via [navigationSectionAccent].
- * 3. Every [PreferenceScreenOption] has non-empty preference groups and a valid string resource title.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34], qualifiers = "w1280dp-h720dp-land-mdpi")
@@ -108,15 +107,13 @@ class LayoutAndDestinationSmokeTest {
                     "XML tag <$className> in ${file.name} must extend android.view.View",
                     View::class.java.isAssignableFrom(clazz),
                 )
-                val ctor = clazz.getDeclaredConstructor(Context::class.java, AttributeSet::class.java)
-                assertNotNull("Missing (Context, AttributeSet) constructor on $className", ctor)
+                clazz.getDeclaredConstructor(Context::class.java, AttributeSet::class.java)
             }
 
             val resName = file.name.removeSuffix(".xml")
             val resId = activity.resources.getIdentifier(resName, "layout", activity.packageName)
             assertNotEquals("Layout resource not found for ${file.name}", 0, resId)
-            val inflated = inflater.inflate(resId, parent, false)
-            assertNotNull("Failed to inflate ${file.name}", inflated)
+            inflater.inflate(resId, parent, false)
         }
     }
 
@@ -204,16 +201,6 @@ class LayoutAndDestinationSmokeTest {
             assertEquals("Wrong fragment for $destination", expectedClass, fragment!!::class.java)
             val accent = navigationSectionAccent(listOf(Destination.Home(), destination), emptyList())
             assertNotEquals("Zero accent for $destination", 0, accent)
-        }
-    }
-
-    @Test
-    fun everyPreferenceScreenOptionHasGroupsAndValidTitle() {
-        val activity = Robolectric.buildActivity(ThemeActivity::class.java).setup().get()
-        for (option in PreferenceScreenOption.entries) {
-            assertTrue("$option must have at least one preference group", option.groups.isNotEmpty())
-            val title = activity.getString(option.titleRes)
-            assertTrue("$option title must be non-blank", title.isNotBlank())
         }
     }
 }

@@ -594,10 +594,10 @@ class PlaybackViewModelTests {
             }
             viewModel.playNextUp()
             viewModel.playNextUp()
-            testScheduler.advanceUntilIdle()
+            testScheduler.runCurrent()
 
             viewModel.onPlaybackStateChanged(Player.STATE_ENDED)
-            testScheduler.advanceUntilIdle()
+            testScheduler.runCurrent()
 
             viewModel.state.value.also { state ->
                 Assert.assertNull(state.nextUp)
