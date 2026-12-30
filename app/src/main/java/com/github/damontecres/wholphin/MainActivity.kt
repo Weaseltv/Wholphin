@@ -724,13 +724,16 @@ class MainActivityViewModel
                     delay(UPGRADE_CHECK_DELAY_MS)
                     val needUpgrade = appUpgradeHandler.needUpgrade()
                     if (needUpgrade) {
-                        showToast(
-                            context,
-                            context.getString(
-                                R.string.updated_toast,
-                                appUpgradeHandler.currentVersion.toString(),
-                            ),
-                        )
+                        // Not again when it only finishes an upgrade that was interrupted
+                        if (appUpgradeHandler.isNewVersion()) {
+                            showToast(
+                                context,
+                                context.getString(
+                                    R.string.updated_toast,
+                                    appUpgradeHandler.currentVersion.toString(),
+                                ),
+                            )
+                        }
                         appUpgradeHandler.run()
                     }
                     appUpgradeHandler.copySubfont(false)

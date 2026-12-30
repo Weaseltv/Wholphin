@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.datastore.core.DataStore
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.MainActivityViewModel
+import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.CurrentUser
 import com.github.damontecres.wholphin.data.JellyfinServerDao
 import com.github.damontecres.wholphin.data.ServerRepository
@@ -26,6 +27,7 @@ import com.github.damontecres.wholphin.services.SetupDestination
 import com.github.damontecres.wholphin.services.SetupNavigationManager
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.toServerString
+import com.github.damontecres.wholphin.util.Version
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
@@ -158,6 +160,34 @@ class TestMainActivityViewModel {
                 assertEquals(currentUser, destination.current)
             }
         }
+
+    private fun startWithUpgrade(isNewVersion: Boolean) =
+        runTest(testDispatcher) {
+            setupPreferences { signInAutomatically = false }
+            every { serverRepository.current } returns MutableStateFlow(null)
+            every { appUpgradeHandler.needUpgrade() } returns true
+            every { appUpgradeHandler.isNewVersion() } returns isNewVersion
+            every { appUpgradeHandler.currentVersion } returns Version(1, 2, 60)
+            coEvery { appUpgradeHandler.run() } returns Unit
+            every { context.getString(R.string.updated_toast, any()) } returns "updated"
+
+            viewModel.appStart(null)
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { appUpgradeHandler.run() }
+        }
+
+    @Test
+    fun `the first start of a new version says the app was updated`() {
+        startWithUpgrade(isNewVersion = true)
+        verify(exactly = 1) { Toast.makeText(any(), "updated", any()) }
+    }
+
+    @Test
+    fun `finishing an interrupted upgrade does not say again that the app was updated`() {
+        startWithUpgrade(isNewVersion = false)
+        verify(exactly = 0) { Toast.makeText(any(), any<CharSequence>(), any()) }
+    }
 
     @Test
     fun `Test auto sign disabled in with current server`() =
