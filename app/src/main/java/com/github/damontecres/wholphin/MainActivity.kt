@@ -452,15 +452,16 @@ class MainActivity :
     }
 
     /**
-     * Kid profiles (plan 4.5): on a TV with more than one profile, hide the last profile's screen when the app
-     * stops so it never flashes on return, unless the stop is for the external player or one of the app's own
-     * activities
+     * Whether the profile screen comes up on return, so the last profile's screen is hidden when the app stops and never
+     * flashes: without "Sign in automatically", and (kid profiles, plan 4.5) on a TV with more than one profile. A stop
+     * for the external player or one of the app's own activities is exempt if that profile carries on after it.
      */
     private fun hideContentOnStop(): Boolean =
-        profileChooserLock.enabled &&
-            profileChooserLock.multiProfile.value &&
-            !playExternalViewModel.launched.value &&
-            !profileChooserLock.transientLaunchPending
+        if (playExternalViewModel.launched.value || profileChooserLock.transientLaunchPending) {
+            !profileChooserLock.carriesOnAfterExemptStop(signInAutomatically)
+        } else {
+            !signInAutomatically || (profileChooserLock.enabled && profileChooserLock.multiProfile.value)
+        }
 
     override fun clearBackdrop() = shell.clearBackdrop()
 
@@ -923,7 +924,9 @@ class MainActivityViewModel
                 }
                 return
             }
-            if (fromBackground && exemptReturn && current != null) {
+            if (fromBackground && exemptReturn && current != null &&
+                profileChooserLock.carriesOnAfterExemptStop(prefs.signInAutomatically)
+            ) {
                 // Back from the external player or a transient activity: carry on where we were
                 return
             }

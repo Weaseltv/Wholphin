@@ -106,7 +106,7 @@ internal class AppShell(
         val homeSettingsService: HomeSettingsService,
         val serverRepository: ServerRepository,
         val userPreferences: StateFlow<UserPreferences?>,
-        /** Kid profiles (plan 4.5): also hide the profile's screen on stop when the profile screen will show on return */
+        /** Whether to hide the profile's screen on stop because the profile screen will show on return */
         val hideContentOnStop: () -> Boolean,
         /** Sets up Coil's image loader once the preferences are first read (the old `CoilConfig` composable) */
         val installImageLoader: (UserPreferences) -> Unit,
@@ -642,8 +642,7 @@ internal class AppShell(
     private val lifecycleObserver =
         object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {
-                val prefs = preferences ?: return
-                if (appActive && (!prefs.appPreferences.signInAutomatically || deps.hideContentOnStop())) {
+                if (appActive && deps.hideContentOnStop()) {
                     // The profile's screen never flashes on return: a spinner until the next setup screen
                     leaveAppContent(immediately = true)
                     loadingLayer.animate().cancel()
