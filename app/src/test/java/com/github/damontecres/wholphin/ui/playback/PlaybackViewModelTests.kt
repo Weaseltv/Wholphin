@@ -3,8 +3,16 @@ package com.github.damontecres.wholphin.ui.playback
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.PlaceholderDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.test.core.app.ApplicationProvider
 import com.github.damontecres.wholphin.data.ItemPlaybackDao
 import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.ServerRepository
@@ -15,8 +23,10 @@ import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.Playlist
 import com.github.damontecres.wholphin.data.model.TrackIndex
 import com.github.damontecres.wholphin.kids.KidContentGuard
+import com.github.damontecres.wholphin.mpv.MpvPlayer
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.PlaybackPreferences
+import com.github.damontecres.wholphin.preferences.PlayerBackend
 import com.github.damontecres.wholphin.preferences.ShowNextUpWhen
 import com.github.damontecres.wholphin.preferences.SkipSegmentBehavior
 import com.github.damontecres.wholphin.preferences.UserPreferences
@@ -44,6 +54,7 @@ import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -71,6 +82,7 @@ import org.jellyfin.sdk.model.UUID
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.MediaSegmentDtoQueryResult
 import org.jellyfin.sdk.model.api.MediaSegmentType
+import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.api.PlaybackInfoResponse
 import org.jellyfin.sdk.model.api.UserDto
@@ -412,6 +424,194 @@ class PlaybackViewModelTests {
 
             viewModel.release()
             Assert.assertNull("Releasing should unregister", activePlaybackRegistry.active.value)
+        }
+
+    /**
+     * A real ExoPlayer with nothing to load from, so it stays in the state the app left it in. Forwarded, because the app
+     * samples diagnostics from an ExoPlayer for as long as it lives, which the test's clock would wait for forever.
+     */
+    private fun exoPlayer(): Player {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val player =
+            ExoPlayer
+                .Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory { PlaceholderDataSource.INSTANCE }))
+                .build()
+        return ForwardingPlayer(player).also {
+            coEvery { mockPlayerFactory.createVideoPlayer(any(), any()) } returns PlayerCreation(it)
+        }
+    }
+
+    /** The server offers [source] for [movie], with the tracks chosen by [audio] and [subtitle] */
+    private fun setupTracks(
+        source: MediaSourceInfo,
+        audio: Int,
+        subtitle: Int?,
+    ) {
+        coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+        coEvery { mockStreamChoiceService.chooseSource(any(), any()) } returns source
+        coEvery { mockStreamChoiceService.chooseAudioStream(any(), any(), any(), any(), any()) } returns source.mediaStreams!![audio]
+        coEvery { mockStreamChoiceService.chooseSubtitleStream(any(), any(), any(), any(), any(), any()) } returns
+            subtitle?.let { source.mediaStreams!![it] }
+        coEvery { mockStreamChoiceService.resolveSubtitleIndex(any(), any(), any(), any(), any()) } answers { arg(3) }
+        every { mockApi.createUrl(any(), any(), any(), any()) } answers { "http://localhost:8096" + firstArg<String>() }
+        offer(source)
+    }
+
+    private fun offer(source: MediaSourceInfo) {
+        coEvery { mockMediaInfoApi.getPostedPlaybackInfo(any(), any()) } returns
+            successResponse(PlaybackInfoResponse(mediaSources = listOf(source), playSessionId = playSessionId))
+    }
+
+    private val transcoded =
+        TestTracks
+            .Builder()
+            .addVideo()
+            .addAudio(2)
+            .buildMediaSourceInfo()
+            .copy(supportsDirectPlay = false, supportsDirectStream = false, transcodingUrl = "/videos/master.m3u8")
+
+    @Test
+    fun `Changing the audio of a converted video keeps it playing at the same position`() =
+        runTest(testDispatcher) {
+            setupPreferences { }
+            setupTracks(transcoded, audio = 1, subtitle = null)
+            val player = exoPlayer()
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            val before = player.currentMediaItem
+            player.seekTo(90_000)
+
+            offer(transcoded.copy(transcodingUrl = "/videos/master.m3u8?AudioStreamIndex=2"))
+            viewModel.changeAudioStream(2)
+            testScheduler.advanceUntilIdle()
+
+            Assert.assertNotEquals(before, player.currentMediaItem)
+            Assert.assertEquals(Player.STATE_BUFFERING, player.playbackState)
+            Assert.assertTrue(player.playWhenReady)
+            Assert.assertEquals(90_000, player.currentPosition)
+        }
+
+    @Test
+    fun `Changing the audio of a paused converted video leaves it paused and ready to resume`() =
+        runTest(testDispatcher) {
+            setupPreferences { }
+            setupTracks(transcoded, audio = 1, subtitle = null)
+            val player = exoPlayer()
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            player.seekTo(90_000)
+            player.pause()
+
+            viewModel.changeAudioStream(2)
+            testScheduler.advanceUntilIdle()
+
+            Assert.assertEquals(Player.STATE_BUFFERING, player.playbackState)
+            Assert.assertFalse(player.playWhenReady)
+            Assert.assertEquals(90_000, player.currentPosition)
+        }
+
+    @Test
+    fun `Choosing an external subtitle keeps the video playing at the same position`() =
+        runTest(testDispatcher) {
+            val source =
+                TestTracks
+                    .Builder()
+                    .addVideo()
+                    .addAudio()
+                    .addExternalSubtitle()
+                    .buildMediaSourceInfo()
+                    .let { it.copy(mediaStreams = it.mediaStreams!!.map { stream -> stream.copy(deliveryUrl = "/subtitle.srt") }) }
+            setupPreferences { }
+            setupTracks(source, audio = 1, subtitle = null)
+            val player = exoPlayer()
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            player.seekTo(90_000)
+
+            viewModel.changeSubtitleStream(2)
+            testScheduler.advanceUntilIdle()
+
+            Assert.assertEquals(
+                "http://localhost:8096/subtitle.srt",
+                player.currentMediaItem!!
+                    .localConfiguration!!
+                    .subtitleConfigurations
+                    .single()
+                    .uri
+                    .toString(),
+            )
+            Assert.assertEquals(Player.STATE_BUFFERING, player.playbackState)
+            Assert.assertTrue(player.playWhenReady)
+            Assert.assertEquals(90_000, player.currentPosition)
+        }
+
+    /** mpv pauses when it stops, and loading another file does not start it again */
+    private fun mpvPlayer(): MpvPlayer {
+        var playing = false
+        val player = mockk<MpvPlayer>(relaxed = true)
+        every { player.playWhenReady } answers { playing }
+        every { player.playWhenReady = any() } answers { playing = firstArg() }
+        every { player.play() } answers { playing = true }
+        every { player.pause() } answers { playing = false }
+        every { player.stop() } answers { playing = false }
+        every { player.currentTracks } returns Tracks.EMPTY
+        every { player.trackSelectionParameters } returns TrackSelectionParameters.DEFAULT
+        every { player.currentPosition } returns 90_000
+        coEvery { mockPlayerFactory.createVideoPlayer(any(), any()) } returns PlayerCreation(player)
+        return player
+    }
+
+    @Test
+    fun `Changing the audio in mpv keeps playing or paused as it was`() =
+        runTest(testDispatcher) {
+            setupPreferences { playerBackend = PlayerBackend.MPV }
+            setupTracks(transcoded, audio = 1, subtitle = null)
+            val player = mpvPlayer()
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            Assert.assertTrue(player.playWhenReady)
+
+            viewModel.changeAudioStream(2)
+            testScheduler.advanceUntilIdle()
+            verify(exactly = 1) { player.setMediaItem(any(), 90_000L) }
+            Assert.assertTrue(player.playWhenReady)
+
+            player.pause()
+            viewModel.changeAudioStream(1)
+            testScheduler.advanceUntilIdle()
+            verify(exactly = 2) { player.setMediaItem(any(), 90_000L) }
+            Assert.assertFalse(player.playWhenReady)
+        }
+
+    @Test
+    fun `Tracks inside a video that plays directly change without loading it again`() =
+        runTest(testDispatcher) {
+            val tracks =
+                TestTracks
+                    .Builder()
+                    .addVideo()
+                    .addAudio(2)
+                    .addSubtitle(2)
+            val source = tracks.buildMediaSourceInfo()
+            setupPreferences { }
+            setupTracks(source, audio = 1, subtitle = 3)
+            every { mockPlayer.currentTracks } returns tracks.buildForExoPlayer().toTracks()
+            every { mockPlayer.trackSelectionParameters } returns TrackSelectionParameters.DEFAULT
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            verify(exactly = 1) { mockPlayer.setMediaItem(any(), any<Long>()) }
+            clearMocks(mockPlayer, answers = false)
+
+            viewModel.changeAudioStream(2)
+            testScheduler.advanceUntilIdle()
+            viewModel.changeSubtitleStream(4)
+            testScheduler.advanceUntilIdle()
+
+            verify(exactly = 2) { mockPlayer.trackSelectionParameters = any() }
+            verify(exactly = 0) {
+                mockPlayer.stop()
+                mockPlayer.setMediaItem(any(), any<Long>())
+                mockPlayer.prepare()
+                mockPlayer.play()
+                mockPlayer.pause()
+                mockPlayer.playWhenReady = any()
+            }
         }
 
     private fun setupForPlaylist() {
