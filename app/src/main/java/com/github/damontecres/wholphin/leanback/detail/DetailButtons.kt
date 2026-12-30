@@ -238,7 +238,8 @@ object DetailButtons {
                 context.resources,
                 mediaSources,
                 chosenStreams?.source?.id?.toUUIDOrNull(),
-            ) { index -> onChooseVersion(mediaSources[index]) }
+                onChooseVersion,
+            )
         MenuDialog(context, params, dismissOnClick = true, opener = anchor).show()
     }
 }

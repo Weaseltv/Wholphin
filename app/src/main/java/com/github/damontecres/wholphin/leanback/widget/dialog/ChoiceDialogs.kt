@@ -22,20 +22,20 @@ import java.util.UUID
  */
 
 /**
- * "Choose version": one row per source with an id: name (or path, or id), the video title and bitrate below, the
- * rounded runtime at the end, a dot on [chosenSourceId]. [onClick] gets the row index.
+ * "Choose version": one row per source with an id that can be saved: name (or path, or id), the video title and bitrate
+ * below, the rounded runtime at the end, a dot on [chosenSourceId]. [onClick] gets the row's source.
  */
 fun chooseVersionParams(
     resources: Resources,
     sources: List<MediaSourceInfo>,
     chosenSourceId: UUID?,
-    onClick: (Int) -> Unit,
+    onClick: (MediaSourceInfo) -> Unit,
 ): MenuParams =
     MenuParams(
         fromLongClick = false,
         title = resources.getString(R.string.choose_stream, resources.getString(R.string.version)),
         items =
-            sources.filter { it.id.isNotNullOrBlank() }.mapIndexed { index, source ->
+            sources.filter { it.id?.toUUIDOrNull() != null }.map { source ->
                 val uuid = source.id?.toUUIDOrNull()
                 val videoStream = source.mediaStreams?.firstOrNull { it.type == MediaStreamType.VIDEO }
                 MenuItem(
@@ -51,7 +51,7 @@ fun chooseVersionParams(
                             ?.ticks
                             ?.roundMinutes
                             .toString(),
-                    onClick = { onClick.invoke(index) },
+                    onClick = { onClick.invoke(source) },
                 )
             },
     )
