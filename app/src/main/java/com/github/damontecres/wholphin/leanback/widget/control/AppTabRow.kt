@@ -27,7 +27,9 @@ import com.github.damontecres.wholphin.leanback.theme.withAlpha
  *
  * Neon look: outline buttons 16dp apart (uppercase label, 12dp side padding, 40dp tall) whose rest outline and label
  * are the accent when selected; the row reaches 20dp past its slot on both sides (`bleedHorizontal`) with 20dp
- * content padding, [topContentPaddingDp] / [bottomContentPaddingDp] above and below. Stock look: 16sp labels (half
+ * content padding, [topContentPaddingDp] / [bottomContentPaddingDp] above and below. Pages let their children draw
+ * past their edges for the focus glow, so the row cuts scrolled tabs off at its own start edge: without that they
+ * show over the side menu. Stock look: 16sp labels (half
  * transparent unless the row has focus or the tab is selected) over a 2dp indicator that is a quarter of the tab wide,
  * or the whole tab in the border colour while focused, and the onSurface colour when selected.
  *
@@ -52,6 +54,8 @@ class AppTabRow
                 gravity = Gravity.CENTER_VERTICAL
             }
         private val tabs = mutableListOf<View>()
+        private val glowRoom = if (neon) context.dp(20) else 0
+        private val scrollRect = Rect()
         private var bleedApplied = false
         private var scrollAfterLayout = false
 
@@ -214,6 +218,24 @@ class AppTabRow
             val max = (strip.width - width).coerceAtLeast(0)
             val x = target.coerceIn(0, max)
             if (animate) smoothScrollTo(x, 0) else scrollTo(x, 0)
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            val saved = canvas.save()
+            // Only the start edge: the glow above and below stays, and the row runs on to the end of the screen
+            if (layoutDirection == LAYOUT_DIRECTION_RTL) {
+                canvas.clipRect(scrollX - width, -height, scrollX + width, 2 * height)
+            } else {
+                canvas.clipRect(scrollX, -height, scrollX + 2 * width, 2 * height)
+            }
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(saved)
+        }
+
+        /** Keep the focused tab clear of the edges, so its glow is not cut off */
+        override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect): Int {
+            scrollRect.set(rect.left - glowRoom, rect.top, rect.right + glowRoom, rect.bottom)
+            return super.computeScrollDeltaToGetChildRectOnScreen(scrollRect)
         }
 
         override fun onAttachedToWindow() {
