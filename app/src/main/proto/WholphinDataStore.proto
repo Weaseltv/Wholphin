@@ -237,4 +237,6 @@ message AppPreferences {
   reserved 13;
   reserved "music_preferences";
   ExperimentalPreferences experimental_preferences = 14;
+  // The steps of AppUpgradeHandler.upgradeApp saved here, so an upgrade that was interrupted doesn't repeat them
+  repeated string finished_upgrade_steps = 15;
 }
