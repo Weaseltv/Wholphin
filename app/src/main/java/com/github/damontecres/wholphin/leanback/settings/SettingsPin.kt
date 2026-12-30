@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -343,8 +344,11 @@ internal class SettingsPinDialog(
                         }
                     if (current) {
                         elevation = ctx.dpF(8f)
-                        outlineSpotShadowColor = PinColors.LIME
-                        outlineAmbientShadowColor = PinColors.LIME
+                        // Older versions keep the ordinary black shadow
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            outlineSpotShadowColor = PinColors.LIME
+                            outlineAmbientShadowColor = PinColors.LIME
+                        }
                     }
                 }
             when {

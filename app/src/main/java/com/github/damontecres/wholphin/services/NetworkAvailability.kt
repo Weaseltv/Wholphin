@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,20 +46,26 @@ class NetworkAvailability
 
         init {
             // Followed for the app's lifetime (a singleton), so a comeback is never missed between a load and its error
-            try {
-                connectivity?.registerDefaultNetworkCallback(
-                    object : ConnectivityManager.NetworkCallback() {
-                        override fun onAvailable(network: Network) {
-                            if (!_connected.getAndUpdate { true }) comebacks.update { it + 1 }
-                        }
+            val callback =
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (!_connected.getAndUpdate { true }) comebacks.update { it + 1 }
+                    }
 
-                        override fun onLost(network: Network) {
-                            // A switch to another network can report the old one lost after the new one is available
-                            val active = runCatching { connectivity?.activeNetwork }.getOrNull()
-                            _connected.value = active != null && active != network && readConnected()
-                        }
-                    },
-                )
+                    override fun onLost(network: Network) {
+                        // A switch to another network can report the old one lost after the new one is available
+                        val active = runCatching { connectivity?.activeNetwork }.getOrNull()
+                        _connected.value = active != null && active != network && readConnected()
+                    }
+                }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    connectivity?.registerDefaultNetworkCallback(callback)
+                } else {
+                    // Android 6 can't follow only the default network, but it can follow every one with internet access
+                    val internet = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+                    connectivity?.registerNetworkCallback(internet, callback)
+                }
             } catch (ex: Exception) {
                 Timber.w(ex, "Can't follow the network state")
                 _connected.value = true
