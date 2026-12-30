@@ -38,6 +38,9 @@ class PlayExternalFragment : DestinationFragment() {
     private lateinit var root: FrameLayout
     private var shown: Any? = null
 
+    /** The player was started from this page, so only this page gets its result */
+    private var started = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         launcher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { viewModel.onResult(it) }
@@ -87,7 +90,10 @@ class PlayExternalFragment : DestinationFragment() {
                     Timber.i("Launching external playback")
                     viewModel.launched.update { true }
                     try {
-                        if (viewModel.mayLaunch()) launcher.launch(state.intent)
+                        if (viewModel.mayLaunch()) {
+                            launcher.launch(state.intent)
+                            started = true
+                        }
                     } catch (ex: Exception) {
                         viewModel.reportException(ex)
                     }
@@ -113,6 +119,13 @@ class PlayExternalFragment : DestinationFragment() {
 
     private fun sendLogs() {
         viewLifecycleOwner.lifecycleScope.launchIO { serverReportService.sendAppLogs() }
+    }
+
+    override fun onDestroy() {
+        // Removed with the player still open (a stop can hide the profile's pages): the result can't come back, so
+        // don't keep the next video waiting for it
+        if (started && isRemoving) viewModel.launched.update { false }
+        super.onDestroy()
     }
 
     override fun onScreenFocus(restoring: Boolean) {
