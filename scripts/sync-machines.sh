@@ -14,7 +14,8 @@ On each machine it fetches every remote and fast-forwards the main checkout and
 the local default branch (GitHub's default, e.g. main or weaselfin) when that is
 safe. It never discards changes, rebases, or touches another thread's worktree;
 anything it cannot update safely is reported instead. A machine that cannot be
-reached is reported and the others are still updated.
+reached is reported and the others are still updated. It exits non-zero when a
+main checkout was not brought up to date.
 
 The same script is kept in every WeaselTV repo; keep the copies identical.
 EOF
@@ -60,7 +61,8 @@ case "$main_checkout" in
 esac
 # Where the main checkout can be on a machine, relative to $HOME: the same place
 # as here, the usual folders in ~/work, or $HOME itself, where T3 has it on the
-# laptop. A machine can have more than one; all of them are updated.
+# laptop. A machine can have more than one; all of them are updated. The origin
+# is checked, because a folder with the right name can hold another repository.
 repo=$(basename "$main_checkout")
 places=("$rel_checkout")
 for place in "work/weaseltv/$repo" "work/weaselfin/$repo" "$repo"; do
@@ -72,32 +74,59 @@ if [[ -z "$branch" ]]; then
     exit 1
 fi
 
-# Runs on each machine with the branch and the possible checkout paths as arguments.
+# owner/name, however the address is written; never print the address, it can hold a token
+repo_id() {
+    local url=${1%/} owner
+    url=${url%.git}
+    owner=${url%/*}
+    url=${owner##*[:/]}/${url##*/}
+    echo "${url,,}"
+}
+origin_id=$(repo_id "$(git remote get-url origin)")
+
+# Runs on each machine with the repository, branch and possible checkout paths as arguments.
 # shellcheck disable=SC2016
-refresh='
+refresh=$(declare -f repo_id)'
 set -uo pipefail
-branch=$1
-shift
+expected=$1 branch=$2
+shift 2
 refresh() {
-    local place=$1 target current from holder
+    local place=$1 failed=0 target current from holder ahead error
     cd "$HOME/$place" || return 1
+    if [[ "$(repo_id "$(git remote get-url origin 2>/dev/null)")" != "$expected" ]]; then
+        echo "  ~/$place is not a checkout of $expected; left as is"
+        return 1
+    fi
     git fetch --all --prune --quiet || { echo "  ~/$place: fetch failed"; return 1; }
-    target=$(git rev-parse --short "origin/$branch")
+    target=$(git rev-parse --short "origin/$branch") || { echo "  ~/$place: no origin/$branch"; return 1; }
+    current=$(git symbolic-ref --quiet --short HEAD || true)
     if [[ -n "$(git status --porcelain)" ]]; then
         echo "  ~/$place has uncommitted changes; left as is (fetched only)"
-    else
-        current=$(git symbolic-ref --quiet --short HEAD || true)
-        if [[ "$current" == "$branch" ]] || { [[ -n "$current" ]] && git switch --quiet "$branch" 2>/dev/null; }; then
-            if git merge --ff-only --quiet "origin/$branch"; then
-                [[ "$current" == "$branch" ]] && from= || from="$current -> "
-                echo "  ~/$place $from$branch at $target"
-            else
-                echo "  ~/$place $branch has local commits; not fast-forwarded"
-            fi
+        failed=1
+    elif [[ -z "$current" && -z "$(git for-each-ref --count=1 --contains HEAD)" ]]; then
+        # Moving HEAD would leave these commits reachable only from the reflog
+        echo "  ~/$place is detached with commits that are on no branch; left as is (fetched only)"
+        failed=1
+    elif [[ "$current" == "$branch" ]] || { [[ -n "$current" ]] && git switch --quiet --no-overwrite-ignore "$branch" 2>/dev/null; }; then
+        [[ "$current" == "$branch" ]] && from= || from="$current -> "
+        if error=$(git merge --ff-only --quiet --no-overwrite-ignore "origin/$branch" 2>&1); then
+            ahead=$(git rev-list --count "origin/$branch..HEAD")
+            ((ahead)) && ahead=", plus $ahead local commit(s) not on GitHub" || ahead=
+            echo "  ~/$place $from$branch at $target$ahead"
         else
-            # Detached, or the branch is checked out in another worktree
-            git switch --quiet --detach "origin/$branch" && echo "  ~/$place ${current:+$current -> }origin/$branch at $target"
+            if git merge-base --is-ancestor HEAD "origin/$branch"; then
+                echo "  ~/$place $from$branch could not be fast-forwarded: ${error:-git gave no reason}"
+            else
+                echo "  ~/$place $from$branch has local commits; not fast-forwarded"
+            fi
+            failed=1
         fi
+    elif error=$(git switch --quiet --no-overwrite-ignore --detach "origin/$branch" 2>&1); then
+        # Was detached already, or the branch is checked out in another worktree
+        echo "  ~/$place ${current:+$current -> }origin/$branch at $target"
+    else
+        echo "  ~/$place ${current:-(detached)} could not be switched to $branch: ${error:-git gave no reason}"
+        failed=1
     fi
     if [[ "$(git symbolic-ref --quiet --short HEAD || true)" != "$branch" ]]; then
         if git fetch --quiet origin "$branch:$branch" 2>/dev/null; then
@@ -108,6 +137,7 @@ refresh() {
         fi
     fi
     echo "  latest: $(git log -1 --format="%h %cd %s" --date=short "origin/$branch")"
+    return "$failed"
 }
 found= status=0
 for place in "$@"; do
@@ -121,12 +151,12 @@ exit "$status"
 
 status=0
 echo "$(basename "$main_checkout") on $this (this machine):"
-bash -c "$refresh" refresh "$branch" "${places[@]}" || status=1
+bash -c "$refresh" refresh "$origin_id" "$branch" "${places[@]}" || status=1
 for peer in "${peers[@]}"; do
     read -r alias name <<<"$peer"
     echo "$(basename "$main_checkout") on $name:"
-    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$alias" bash -s -- "$(printf '%q ' "$branch" "${places[@]}")" <<<"$refresh"; then
-        echo "  could not refresh the $name; report this to the owner" >&2
+    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$alias" bash -s -- "$(printf '%q ' "$origin_id" "$branch" "${places[@]}")" <<<"$refresh"; then
+        echo "  $name was not fully refreshed; report this to the owner" >&2
         status=1
     fi
 done
