@@ -293,13 +293,19 @@ class SeriesOverviewFragment : DetailPageFragment() {
         fromLongClick: Boolean,
         kid: Boolean,
     ) {
+        // Right after moving to [ep], the page still has the previous episode's tracks. A choice must never be saved over
+        // those, nor over [ep]'s own before they are read, so until then the menu has no entries for tracks.
+        val chosenStreams =
+            viewModel.state.value.chosenStreams
+                ?.takeIf { it.itemId == ep.id }
+        if (chosenStreams == null) viewModel.lookUpChosenTracks(ep.id, ep)
         showContextMenu(
             ContextMenu.ForBaseItem(
                 fromLongClick = fromLongClick,
                 item = ep,
-                chosenStreams = viewModel.state.value.chosenStreams,
+                chosenStreams = chosenStreams,
                 showGoTo = false,
-                showStreamChoices = true,
+                showStreamChoices = chosenStreams != null,
                 canDelete = viewModel.canDelete(ep, preferences.appPreferences),
                 canRemoveContinueWatching = false,
                 canRemoveNextUp = false,
