@@ -305,7 +305,7 @@ class MissingPolicyFallbackTest {
             val switch = async { repository.changeUser(server, copy, authorize = {}) }
             runCurrent()
             // Meanwhile Settings saves a subtitle language and the UI language
-            repository.updateUserAppPreferences(kid.rowId, copy.appPreferences.copy(preferredSubtitleLanguage = "spa"))
+            repository.updateUserAppPreferences(kid.rowId) { it.copy(preferredSubtitleLanguage = "spa") }
             requireNotNull(repository.updateCurrentUserLanguage(entered, "fr"))
             barrier.complete(Unit)
             val session = switch.await()
