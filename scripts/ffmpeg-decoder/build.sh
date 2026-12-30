@@ -9,6 +9,8 @@
 # swr_convert), because its resampler was never rebuilt for the new layout.
 #
 # Usage: scripts/ffmpeg-decoder/build.sh [work dir, default /tmp/weaselplex-ffmpeg]
+# A media checkout already in the work dir is used, unless it has uncommitted changes other than the ones this script
+# made in its last build. Its own local.properties is kept.
 set -euo pipefail
 
 MEDIA3_VERSION="1.11.1"
@@ -29,11 +31,22 @@ cd "$WORK_DIR"
 [[ -d ffmpeg ]] || git clone -q --depth 1 -b "$FFMPEG_BRANCH" https://github.com/FFmpeg/FFmpeg ffmpeg
 
 cd media
-git checkout -q -- .
+changes() { git diff --binary --no-ext-diff --no-color HEAD; }
+# The changes of the last build here, kept out of the checkout itself
+OWN_CHANGES="$(git rev-parse --git-path weaselplex-decoder-build.diff)"
+if [[ -n "$(changes)" ]]; then
+  if ! changes | cmp -s - "$OWN_CHANGES"; then
+    echo "$WORK_DIR/media has uncommitted changes that this script did not make. Nothing was changed." >&2
+    echo "Commit them there, or run this again with another work dir." >&2
+    exit 1
+  fi
+  git checkout -q HEAD -- .
+fi
 git apply "$SCRIPT_DIR/channel-changes.patch"
 # FFmpeg 8+ no longer has libpostproc
 sed -i '/--disable-postproc/d' libraries/decoder_ffmpeg/src/main/jni/build_ffmpeg.sh
-echo "sdk.dir=$SDK_DIR" > local.properties
+changes > "$OWN_CHANGES"
+[[ -e local.properties ]] || echo "sdk.dir=$SDK_DIR" > local.properties
 
 JNI_DIR="$WORK_DIR/media/libraries/decoder_ffmpeg/src/main/jni"
 ln -sfn "$WORK_DIR/ffmpeg" "$JNI_DIR/ffmpeg"
