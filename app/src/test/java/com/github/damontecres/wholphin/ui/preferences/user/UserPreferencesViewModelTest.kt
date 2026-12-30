@@ -81,10 +81,12 @@ class UserPreferencesViewModelTest {
         WholphinDispatchers.reset()
     }
 
+    /** Its queries run on the test's thread, so none is still running when the database closes */
     private fun openDatabase() =
         Room
             .databaseBuilder(context, AppDatabase::class.java, DATABASE)
             .allowMainThreadQueries()
+            .setQueryExecutor(Runnable::run)
             .build()
 
     /** The app started and signed in to the saved profile */
