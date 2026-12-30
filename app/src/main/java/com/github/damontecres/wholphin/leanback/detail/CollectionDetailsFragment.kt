@@ -29,11 +29,11 @@ import com.github.damontecres.wholphin.leanback.theme.forHomeRowCard
 import com.github.damontecres.wholphin.leanback.theme.typeAccent
 import com.github.damontecres.wholphin.leanback.widget.card.BannerCardView
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
+import com.github.damontecres.wholphin.leanback.widget.card.CardGridAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridConfig
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridView
 import com.github.damontecres.wholphin.leanback.widget.card.CardImageScale
-import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowStyle
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
 import com.github.damontecres.wholphin.leanback.widget.card.CardViewHolder
@@ -332,7 +332,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
         private var boundTheme = AppTheme.theme
         private var rows: DetailPageList? = null
         private val rowViews = mutableMapOf<BaseItemKind, View>()
-        private val rowAdapters = mutableMapOf<BaseItemKind, CardRowAdapter<BaseItem>>()
+        private val rowAdapters = mutableMapOf<BaseItemKind, CardGridAdapter<BaseItem>>()
 
         private var warming = false
         private var gridBound = false
@@ -920,7 +920,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
             val section = pageStyle.sectionAccent
             val adapter =
                 rowAdapters.getOrPut(type) {
-                    CardRowAdapter(
+                    CardGridAdapter(
                         cardPresenter<BaseItem, BannerCardView>(::BannerCardView) { card, item, _, _ ->
                             bindHomeCard(card, item, viewOptions, section)
                         },
@@ -940,13 +940,22 @@ class CollectionDetailsFragment : DetailPageFragment() {
                         }
                     },
                 )
-            rowView.setup(
-                row.title.getString(ctx),
-                section,
-                pageStyle.forHomeRowCard(viewOptions, null),
-                CardRowStyle.forHomeRow(viewOptions, ctx.neonGutterStartPx(), ctx.neonGutterEndPx()),
-            )
-            rowView.setCards(adapter, row.items)
+            val show = {
+                rowView.showPaged(
+                    row.title.getString(ctx),
+                    section,
+                    pageStyle.forHomeRowCard(viewOptions, null),
+                    CardRowStyle.forHomeRow(viewOptions, ctx.neonGutterStartPx(), ctx.neonGutterEndPx()),
+                    adapter,
+                    row.items,
+                )
+            }
+            show()
+            watchPager("row-$type", row.items) {
+                show()
+                // The focused card may have been waiting for its title
+                if (rowView.strip.hasFocus()) onFocusItem(adapter.itemAt(rowView.selectedIndex))
+            }
         }
 
         /** `HomePageCardContent` for a collection row: the row's card look, accents as a Home row without a type */
