@@ -15,6 +15,7 @@ import com.github.damontecres.wholphin.kids.FakePreferencesDataStore
 import com.github.damontecres.wholphin.kids.KidProtectionStore
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.SubtitleModePreference
+import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.ui.successResponse
 import com.github.damontecres.wholphin.ui.toServerString
 import com.github.damontecres.wholphin.util.WholphinDispatchers
@@ -24,6 +25,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -81,10 +83,12 @@ class UserPreferencesViewModelTest {
         WholphinDispatchers.reset()
     }
 
+    /** Its queries run on the test's thread, so none is still running when the database closes */
     private fun openDatabase() =
         Room
             .databaseBuilder(context, AppDatabase::class.java, DATABASE)
             .allowMainThreadQueries()
+            .setQueryExecutor(Runnable::run)
             .build()
 
     /** The app started and signed in to the saved profile */
@@ -166,6 +170,24 @@ class UserPreferencesViewModelTest {
             settings.updatePreferences { it.copy(subtitleMode = SubtitleModePreference.ALWAYS) }
             advanceUntilIdle()
             assertEquals(JellyfinUserPreferences(preferredAudioLanguage = "jpn", subtitleMode = SubtitleModePreference.ALWAYS), saved())
+        }
+
+    @Test
+    fun `the next video and page use languages and a subtitle mode changed in the same session`() =
+        runTest(dispatcher) {
+            val session = signIn()
+            val service = UserPreferencesService(session, mockk { every { data } returns flowOf(AppPreferences.getDefaultInstance()) })
+            assertEquals(JellyfinUserPreferences(), service.getCurrent().userPreferences)
+
+            val settings = settings(session)
+            settings.updatePreferences {
+                it.copy(preferredAudioLanguage = "jpn", preferredSubtitleLanguage = "eng", subtitleMode = SubtitleModePreference.ALWAYS)
+            }
+            advanceUntilIdle()
+
+            val chosen = JellyfinUserPreferences("jpn", "eng", SubtitleModePreference.ALWAYS)
+            assertEquals(chosen, saved())
+            assertEquals(chosen, service.getCurrent().userPreferences)
         }
 
     private companion object {
