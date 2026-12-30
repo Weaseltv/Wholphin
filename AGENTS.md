@@ -9,10 +9,12 @@
 
 ## Machines: work on the machine the thread was opened on (owner, 2026-10-12)
 
-The owner works on this project from three T3 machines and spreads threads between
+The owner works on this project from four T3 machines and spreads threads between
 them to balance load: the VPS (`srv1160496`, `100.72.23.45`), the ThinkCentre
-(`justin-ThinkCentre-M73`, SSH alias `thinkcentre`, `100.87.100.109`) and the
-OVH worker (`t3-ovh`, SSH alias `t3-ovh`, `100.115.38.48`; added 2026-10-31).
+(`justin-ThinkCentre-M73`, SSH alias `thinkcentre`, `100.87.100.109`), the
+OVH worker (`t3-ovh`, SSH alias `t3-ovh`, `100.115.38.48`; added 2026-10-31) and
+the owner's laptop (`dell-laptop`, SSH alias `dell-laptop`, `100.117.114.40`; added
+2026-12-29).
 None is the default. Follow these rules even when Notion is unavailable or has
 not been read.
 
@@ -30,24 +32,25 @@ not been read.
   APK transfer and Shield install through the ThinkCentre. Keep the source
   and build on the thread's machine.
 
-### Keep all three machines' code current
+### Keep all four machines' code current
 
-All three machines keep a main checkout at `~/work/weaselfin/Wholphin`, and T3
+All four machines keep a main checkout at `~/work/weaselfin/Wholphin`, and T3
 worktrees branch from it. That copy must never be more than a day behind GitHub.
 On 2026-10-12 the ThinkCentre's copy was four weeks old.
+On the laptop, T3 worktrees branch from `~/Wholphin`; the script updates that copy too.
 
 - Start every task from fresh code: `git fetch --all --prune`, then branch from
   `origin/weaselfin`, not a local `weaselfin` that may be stale. If the main
   checkout is more than a day behind, run `./scripts/sync-machines.sh` first.
-- Finishing a task that pushed or merged code includes refreshing all three
+- Finishing a task that pushed or merged code includes refreshing all four
   machines: push your branch first (GitHub is the only transfer; never copy code
   between machines), then run `./scripts/sync-machines.sh`. It updates this
-  machine and the other two (VPS, ThinkCentre and t3-ovh). If one can't be
-  reached, it says so and still updates the other.
+  machine and the other three (of VPS, ThinkCentre, t3-ovh and laptop). If one
+  can't be reached, it says so and still updates the others.
 - The script never discards changes or touches other threads' worktrees. Report
   anything it couldn't update, and say in your report if a machine
   could not be reached.
-- All three machines sign Alpha builds with the same non-production debug key
+- All four machines sign Alpha builds with the same non-production debug key
   (`~/.android/debug.keystore`, mode 0600; synced 2026-10-12, copied to t3-ovh
   2026-10-31 with the owner's approval), so an Alpha from any of them installs
   over the others'. Never commit it. The release key is separate: see
