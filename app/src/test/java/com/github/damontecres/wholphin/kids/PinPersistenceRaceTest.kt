@@ -422,7 +422,7 @@ class PinPersistenceRaceTest {
             val older = enterAdult()
             repository.updateUserAuth(older, "1234", false)
 
-            dao.updateUserAppPreferences(older.rowId, older.appPreferences.copy(preferredAudioLanguage = "fra"))
+            dao.updateUserAppPreferences(older.rowId) { it.copy(preferredAudioLanguage = "fra") }
 
             assertEquals("fra", saved().appPreferences.preferredAudioLanguage)
             assertEquals("1234", saved().pin)

@@ -1176,15 +1176,16 @@ class ServerRepository
             }
 
         /**
-         * Sets only the app preferences of the saved profile [rowId] (review round 10). Kid profiles (review round 11):
-         * under the session lock, so it never lands between a switch's read of that row and its write.
+         * Applies [change] to only the app preferences of the saved profile [rowId] (review round 10), as saved by then:
+         * [current] still has the ones from the start of its session. Kid profiles (review round 11): under the session
+         * lock, so it never lands between a switch's read of that row and its write.
          */
         suspend fun updateUserAppPreferences(
             rowId: Int,
-            appPreferences: JellyfinUserPreferences,
+            change: (JellyfinUserPreferences) -> JellyfinUserPreferences,
         ) {
             sessionMutex.withLock {
-                withContext(ioDispatcher) { serverDao.updateUserAppPreferences(rowId, appPreferences) }
+                withContext(ioDispatcher) { serverDao.updateUserAppPreferences(rowId, change) }
             }
         }
 

@@ -102,15 +102,16 @@ interface JellyfinServerDao {
 
     /**
      * Sets only the app preferences of a saved profile (review round 10): the rest of its row is read in the same
-     * transaction, so a PIN or login requirement saved meanwhile is kept
+     * transaction, so a PIN or login requirement saved meanwhile is kept. [change] is given the preferences saved by
+     * then, so one it doesn't touch keeps its last saved value.
      */
     @Transaction
     fun updateUserAppPreferences(
         rowId: Int,
-        appPreferences: JellyfinUserPreferences,
+        change: (JellyfinUserPreferences) -> JellyfinUserPreferences,
     ) {
         val saved = getUserByRowId(rowId) ?: return
-        updateUser(saved.copy(appPreferences = appPreferences))
+        updateUser(saved.copy(appPreferences = change(saved.appPreferences)))
     }
 
     @Query("SELECT * FROM users WHERE rowId = :rowId")

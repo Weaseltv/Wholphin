@@ -138,11 +138,11 @@ class UserPreferencesViewModel
         fun updatePreferences(block: (JellyfinUserPreferences) -> JellyfinUserPreferences) {
             viewModelScope.launchIO {
                 mutex.withLock {
-                    val user = currentUser.first { it != null }!!
-                    val newAppPrefs = block.invoke(user.appPreferences)
-                    // Only these columns (review round 10): [user] may be older than a PIN or policy saved meanwhile.
+                    // [user] is the copy from the start of the session: older than a preference, PIN or policy saved
+                    // since. So only its row is used, and [block] changes the preferences saved there (review round 10).
                     // Under the session lock (review round 11), so a switch never saves an older copy over them.
-                    serverRepository.updateUserAppPreferences(user.rowId, newAppPrefs)
+                    val user = currentUser.first { it != null }!!
+                    serverRepository.updateUserAppPreferences(user.rowId, block)
                 }
             }
         }
