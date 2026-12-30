@@ -162,9 +162,10 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         super.onScreenFocus(restoring)
     }
 
+    /** Plays the playlist from [item] at [index], or from its first entry without one */
     private fun play(
         index: Int,
-        item: BaseItem,
+        item: BaseItem?,
         shuffle: Boolean,
     ) {
         val state = viewModel.state.value
@@ -178,7 +179,7 @@ class PlaylistDetailsFragment : DetailPageFragment() {
                     Destination.PlaybackList(
                         itemId = requireDestination<Destination.MediaItem>().itemId,
                         startIndex = index,
-                        startItemId = item.id.takeUnless { shuffle },
+                        startItemId = item?.id.takeUnless { shuffle },
                         shuffle = shuffle,
                         filter = state.filterAndSort.filter,
                         sortAndDirection = state.filterAndSort.sortAndDirection,
@@ -238,11 +239,11 @@ class PlaylistDetailsFragment : DetailPageFragment() {
         // Left: the header
         private val playButton =
             DetailButtons.play(context, R.string.play, R.drawable.lb_widget_ctl_ic_play_arrow) {
-                viewModel.whenVerified { if (isPageActive) play(0, it, false) }
+                viewModel.whenVerified { if (isPageActive) play(0, null, false) }
             }
         private val shuffleButton =
             DetailButtons.fa(context, R.string.shuffle, R.string.fa_shuffle) {
-                viewModel.whenVerified { if (isPageActive) play(0, it, true) }
+                viewModel.whenVerified { if (isPageActive) play(0, null, true) }
             }
         private val filterButton =
             FilterButton(this@PlaylistDetailsFragment, context, DefaultPlaylistItemsOptions, viewModel::getFilterOptionValues) { filter ->
