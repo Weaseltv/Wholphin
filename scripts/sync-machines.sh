@@ -103,15 +103,16 @@ refresh() {
     if [[ -n "$(git status --porcelain)" ]]; then
         echo "  ~/$place has uncommitted changes; left as is (fetched only)"
         failed=1
-    elif [[ -z "$current" && -z "$(git for-each-ref --count=1 --contains HEAD)" ]]; then
-        # Moving HEAD would leave these commits reachable only from the reflog
+    elif [[ -z "$current" && -z "$(git for-each-ref --count=1 --contains HEAD refs/heads refs/remotes refs/tags)" ]]; then
+        # Moving HEAD would leave these commits hard to find. A stash or a T3
+        # checkpoint can still hold them, but those go away, so they do not count.
         echo "  ~/$place is detached with commits that are on no branch; left as is (fetched only)"
         failed=1
     elif [[ "$current" == "$branch" ]] || { [[ -n "$current" ]] && git switch --quiet --no-overwrite-ignore "$branch" 2>/dev/null; }; then
         [[ "$current" == "$branch" ]] && from= || from="$current -> "
         if error=$(git merge --ff-only --quiet --no-overwrite-ignore "origin/$branch" 2>&1); then
             ahead=$(git rev-list --count "origin/$branch..HEAD")
-            ((ahead)) && ahead=", plus $ahead local commit(s) not on GitHub" || ahead=
+            ((ahead)) && ahead=", plus $ahead local commit(s) not on origin/$branch" || ahead=
             echo "  ~/$place $from$branch at $target$ahead"
         else
             if git merge-base --is-ancestor HEAD "origin/$branch"; then
@@ -129,11 +130,16 @@ refresh() {
         failed=1
     fi
     if [[ "$(git symbolic-ref --quiet --short HEAD || true)" != "$branch" ]]; then
-        if git fetch --quiet origin "$branch:$branch" 2>/dev/null; then
+        if error=$(git fetch --quiet . "refs/remotes/origin/$branch:refs/heads/$branch" 2>&1); then
             echo "  local $branch branch at $target"
         else
-            holder=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '\''/^worktree /{w=$2} $0=="branch "b{print w}'\'')
-            echo "  local $branch branch not updated (${holder:+checked out in $holder, or }has local commits); branch from origin/$branch"
+            holder=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '\''/^worktree /{w=substr($0, 10)} $0=="branch "b{print w}'\'')
+            if [[ -n "$holder" ]]; then
+                error="checked out in $holder"
+            elif [[ -n "$(git rev-list -n 1 "origin/$branch..refs/heads/$branch" 2>/dev/null)" ]]; then
+                error="has local commits"
+            fi
+            echo "  local $branch branch not updated (${error:-git gave no reason}); branch from origin/$branch"
         fi
     fi
     echo "  latest: $(git log -1 --format="%h %cd %s" --date=short "origin/$branch")"
@@ -155,7 +161,7 @@ bash -c "$refresh" refresh "$origin_id" "$branch" "${places[@]}" || status=1
 for peer in "${peers[@]}"; do
     read -r alias name <<<"$peer"
     echo "$(basename "$main_checkout") on $name:"
-    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$alias" bash -s -- "$(printf '%q ' "$origin_id" "$branch" "${places[@]}")" <<<"$refresh"; then
+    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "$alias" bash -s -- "$(printf '%q ' "$origin_id" "$branch" "${places[@]}")" <<<"$refresh"; then
         echo "  $name was not fully refreshed; report this to the owner" >&2
         status=1
     fi
