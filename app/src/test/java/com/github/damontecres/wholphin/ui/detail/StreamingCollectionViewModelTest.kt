@@ -155,7 +155,6 @@ class StreamingCollectionViewModelTest {
             api = api,
             serverRepository = repository,
             navigationManager = nav,
-            preferencesService = mockk(relaxed = true),
             themeSongPlayer = themeSongPlayer,
             mediaManagementService = mockk(relaxed = true),
             favoriteWatchManager = favoriteWatchManager,

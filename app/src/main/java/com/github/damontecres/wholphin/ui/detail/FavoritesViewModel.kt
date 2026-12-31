@@ -352,7 +352,6 @@ class FavoritesViewModel
         ): GetItemsRequest =
             filter.applyTo(
                 GetItemsRequest(
-                    isFavorite = true,
                     recursive = true,
                     includeItemTypes = listOf(type),
                     fields = SlimItemFields,
@@ -365,7 +364,6 @@ class FavoritesViewModel
         private fun createGetPersonsRequest(filter: GetItemsFilter): GetPersonsRequest =
             filter.applyTo(
                 GetPersonsRequest(
-                    isFavorite = true,
                     fields = SlimItemFields,
                 ),
             )

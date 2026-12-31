@@ -33,7 +33,6 @@ import com.github.damontecres.wholphin.services.StreamingCollections
 import com.github.damontecres.wholphin.services.StreamingQuickList
 import com.github.damontecres.wholphin.services.StreamingQuickListService
 import com.github.damontecres.wholphin.services.ThemeSongPlayer
-import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.ui.DEFAULT_PAGE_SIZE
 import com.github.damontecres.wholphin.ui.SlimItemFields
@@ -109,7 +108,6 @@ class CollectionViewModel
         private val api: ApiClient,
         val serverRepository: ServerRepository,
         private val navigationManager: NavigationManager,
-        private val preferencesService: UserPreferencesService,
         private val themeSongPlayer: ThemeSongPlayer,
         private val mediaManagementService: MediaManagementService,
         private val favoriteWatchManager: FavoriteWatchManager,
