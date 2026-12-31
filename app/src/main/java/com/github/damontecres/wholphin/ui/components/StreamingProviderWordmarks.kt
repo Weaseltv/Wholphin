@@ -1,9 +1,5 @@
 package com.github.damontecres.wholphin.ui.components
 
-import coil3.request.ImageRequest
-import coil3.svg.SvgDecoder
-import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.data.model.BaseItem
 import java.util.Locale
 
 /*

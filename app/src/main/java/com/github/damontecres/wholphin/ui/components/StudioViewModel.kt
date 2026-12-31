@@ -7,7 +7,6 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.PolicyState
 import com.github.damontecres.wholphin.data.model.alphabetSortName
-import com.github.damontecres.wholphin.data.model.createStudioDestination
 import com.github.damontecres.wholphin.kids.KidContentGuard
 import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.services.NavDrawerService
