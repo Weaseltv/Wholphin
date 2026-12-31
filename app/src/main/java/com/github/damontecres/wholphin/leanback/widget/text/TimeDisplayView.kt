@@ -12,7 +12,6 @@ import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.ui.formatTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -61,7 +60,6 @@ class TimeDisplayView
             text = formatTime(context, LocalDateTime.now())
         }
 
-        @OptIn(ExperimentalCoroutinesApi::class)
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             job = mainScope.launch { AppClock.now.collect { text = formatTime(context, it) } }

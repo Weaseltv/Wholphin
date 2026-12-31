@@ -340,7 +340,6 @@ internal class CoachMarkOverlayView(
             hole.set(t)
             holePlaced = true
             scrim.invalidate()
-            requestLayout()
             return
         }
         holeFrom.set(hole)

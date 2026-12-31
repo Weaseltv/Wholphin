@@ -195,7 +195,6 @@ class ConfirmDeleteDialog(
     val cancelButton: AppButton =
         AppButton(context).apply {
             setLabel(R.string.cancel)
-            labelView.gravity = Gravity.CENTER
             setOnClickListener { onCancel() }
         }
 

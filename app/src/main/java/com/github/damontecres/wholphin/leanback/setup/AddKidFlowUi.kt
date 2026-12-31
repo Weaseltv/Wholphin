@@ -69,7 +69,6 @@ internal class AddKidFlowUi(
     private var lockTicker: Job? = null
     private var nameField: KidTextFieldView? = null
     private var nameError: View? = null
-    private var formError: View? = null
     private var formErrorHolder: LinearLayout? = null
     private var levelCards: Map<KidLevel, KidOptionCardView> = emptyMap()
     private var picker: AvatarPickerView? = null
@@ -684,7 +683,6 @@ internal class AddKidFlowUi(
                 addView(context.kidErrorText(errorText(it)), matchWidth())
             }
         }
-        formError = formErrorHolder
     }
 
     private fun openFirstPin(step: AddKidStep.CreateFirstPin) {

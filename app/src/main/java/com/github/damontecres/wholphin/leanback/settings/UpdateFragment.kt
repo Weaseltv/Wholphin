@@ -51,8 +51,6 @@ class UpdateFragment : DestinationFragment() {
     private var installNowDone = false
     private var downloadDialog: Dialog? = null
     private var downloadText: TextView? = null
-    private var downloadProgress: ProgressBar? = null
-    private var shownRelease: Release? = null
 
     private lateinit var root: FrameLayout
     private var content: View? = null
@@ -373,7 +371,6 @@ class UpdateFragment : DestinationFragment() {
         dialog.setOnCancelListener { viewModel.cancelDownload() }
         downloadDialog = dialog
         downloadText = bytes
-        downloadProgress = progress
         dialog.show()
     }
 
@@ -395,7 +392,6 @@ class UpdateFragment : DestinationFragment() {
         downloadDialog?.dismiss()
         downloadDialog = null
         downloadText = null
-        downloadProgress = null
     }
 
     override fun onScreenFocus(restoring: Boolean) {

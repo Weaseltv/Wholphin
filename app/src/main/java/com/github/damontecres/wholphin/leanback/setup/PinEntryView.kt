@@ -122,7 +122,6 @@ internal class PinEntryView(
     private val forgotGap = context.gap(16f)
     private val dpad = SqueezableColumn(context)
     private val middle = MiddleColumn(context)
-    private val okHint = TextView(context)
     private val okHintRow: LinearLayout
     private val removeNote: TextView =
         context.setupText(context.getString(R.string.will_remove_pin), KidPalette.FAINT) { kidBody(12f) }

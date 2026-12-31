@@ -180,7 +180,6 @@ internal fun showConfirmDialog(
     title: CharSequence,
     body: CharSequence?,
     bodyColor: Int? = null,
-    onCancel: () -> Unit = {},
     focusCancel: Boolean = false,
     onConfirm: () -> Unit,
 ): Dialog {
@@ -216,7 +215,6 @@ internal fun showConfirmDialog(
     val cancel =
         settingsButton(context, context.getString(R.string.cancel), accent) {
             dialog.dismiss()
-            onCancel()
         }
     val confirm =
         settingsButton(context, context.getString(R.string.confirm), accent) {
@@ -240,7 +238,6 @@ internal fun showConfirmDialog(
             topMargin = context.dp(if (bold) SettingsDialogLook.SECTION_GAP_DP else 16)
         },
     )
-    dialog.setOnCancelListener { onCancel() }
     dialog.show()
     // The old dialog opened on its confirm button; a warning opens on Cancel
     (if (focusCancel) cancel else confirm).requestFocus()

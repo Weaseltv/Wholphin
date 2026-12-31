@@ -202,11 +202,6 @@ internal class SetupButton(
             spinner.visibility = if (value) View.VISIBLE else View.GONE
         }
 
-    fun setText(text: String) {
-        label.text = text
-        contentDescription = text
-    }
-
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
         recolor()

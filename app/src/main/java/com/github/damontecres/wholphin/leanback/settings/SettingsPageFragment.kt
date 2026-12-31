@@ -143,7 +143,6 @@ abstract class SettingsPageFragment :
     private var heading: SettingsPageHeading? = null
     private var columns: SettingsColumnsLayout? = null
     private var levelLayer: LinearLayout? = null
-    private var overlayLayer: FrameLayout? = null
 
     /** Each open overlay with the view that had the focus when it opened (it gets it back when the overlay closes) */
     private val overlayReturns = mutableListOf<Pair<Fragment, WeakReference<View>?>>()
@@ -240,7 +239,6 @@ abstract class SettingsPageFragment :
                 id = R.id.lb_settings_overlay
                 clipChildren = false
             }
-        overlayLayer = overlays
         panel.addView(level, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         panel.addView(overlays, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
@@ -285,7 +283,6 @@ abstract class SettingsPageFragment :
         heading = null
         columns = null
         levelLayer = null
-        overlayLayer = null
         super.onDestroyView()
     }
 

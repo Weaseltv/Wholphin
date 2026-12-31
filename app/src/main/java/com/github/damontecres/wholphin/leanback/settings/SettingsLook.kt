@@ -307,24 +307,6 @@ internal object SettingsLook {
         accent: Int,
     ): Drawable = SettingsRowBackground(context, accent)
 
-    /** Applies the row background and the focus scale of the stock tv-material3 list item (Neon rows do not scale) */
-    fun decorateRow(
-        row: View,
-        accent: Int,
-    ) {
-        row.background = rowBackground(row.context, accent)
-        if (!neon) {
-            row.setOnFocusChangeListener { v, hasFocus ->
-                v
-                    .animate()
-                    .scaleX(if (hasFocus) LIST_ITEM_FOCUS_SCALE else 1f)
-                    .scaleY(if (hasFocus) LIST_ITEM_FOCUS_SCALE else 1f)
-                    .setDuration(NeonColors.FOCUS_MS)
-                    .start()
-            }
-        }
-    }
-
     /** A filled surface with the given corner radius, for dialogs, cards and the notes pane */
     fun surface(
         context: Context,

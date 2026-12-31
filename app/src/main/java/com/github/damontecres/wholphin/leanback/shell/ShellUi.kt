@@ -13,7 +13,6 @@ import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.View
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
 import com.github.damontecres.wholphin.leanback.theme.AppFonts
@@ -84,9 +83,6 @@ internal object ShellType {
 
     /** `NeonType.rowSubtitle()`: 14 / 400 */
     fun rowSubtitle(view: TextView) = exo(view, 14f, 400, 1.3f, 0f, TextRole.BODY_MEDIUM)
-
-    /** `NeonType.small()`: 13 / 400 */
-    fun small(view: TextView) = exo(view, 13f, 400, 1.4f, 0f, TextRole.BODY_SMALL)
 
     /** `NeonType.numeral(size)`: SemiBold */
     fun numeral(
@@ -303,9 +299,4 @@ internal fun surfaceAtElevation(elevationDp: Float): Int {
     if (elevationDp <= 0f) return p.surface
     val alpha = ((4.5f * kotlin.math.ln(elevationDp + 1f)) + 2f) / 100f
     return compositeOver(withAlpha(p.primary, alpha), p.surface)
-}
-
-/** Ignore every key while [block] says so (used for views that only show) */
-internal fun View.setKeyBlocker(block: () -> Boolean) {
-    setOnKeyListener { _, _, _ -> block() }
 }

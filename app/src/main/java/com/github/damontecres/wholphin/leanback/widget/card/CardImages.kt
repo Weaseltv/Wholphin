@@ -353,7 +353,6 @@ open class CardImageView(
         val vh = (height - paddingTop - paddingBottom).toFloat()
         if (dw <= 0f || dh <= 0f || vw <= 0f || vh <= 0f) return
         val scale = if (imageScale == CardImageScale.FILL_WIDTH) vw / dw else vh / dh
-        fillMatrix.reset()
         fillMatrix.setScale(scale, scale)
         fillMatrix.postTranslate((vw - dw * scale) / 2f, (vh - dh * scale) / 2f)
         imageMatrix = fillMatrix

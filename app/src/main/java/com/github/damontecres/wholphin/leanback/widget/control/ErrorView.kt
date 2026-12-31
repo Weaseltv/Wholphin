@@ -100,7 +100,6 @@ class ErrorView(
                             setColor(0)
                             setStroke(context.dp(1), NeonColors.RED)
                         }
-                    layoutParams = LinearLayout.LayoutParams(context.dp(80), context.dp(80))
                     addView(
                         ImageView(context).apply {
                             setImageResource(R.drawable.lb_widget_ctl_ic_warning)

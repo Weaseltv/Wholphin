@@ -472,7 +472,6 @@ internal class NavHost(
         try {
             while (next != null) {
                 val current = next
-                next = null
                 applyNow(current)
                 if (!active || fm.isDestroyed) {
                     pendingStack = null
