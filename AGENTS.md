@@ -206,7 +206,7 @@ adb -s 192.168.0.24:5555 install -r "$apk"
 - If the connection fails, stop and report the problem. A paused install
   stays paused until the owner resumes it.
 
-### Fast releases: never repeat a check on the same code (owner, 2026-12-31)
+### Fast releases: never repeat a check on the same code (added 2026-12-31)
 
 The owner needs a fix released the same day. Tests that already passed on identical code add
 waiting, not safety.
