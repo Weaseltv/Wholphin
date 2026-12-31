@@ -196,12 +196,6 @@ object StreamingCollections {
         val nonEmptyIds: Set<UUID>,
     )
 
-    internal data class FastResult(
-        val visible: List<BaseItemDto>,
-        val probedNonEmpty: Set<UUID>,
-        val probedEmpty: Set<UUID>,
-    )
-
     suspend fun fetch(
         api: ApiClient,
         userId: UUID,
@@ -298,50 +292,6 @@ object StreamingCollections {
             }
         val byId = chunks.flatten().associateBy { it.id }
         return ids.mapNotNull { id -> byId[id]?.takeIf { it.childCount?.let { c -> c > 0 } ?: true } }
-    }
-
-    /**
-     * Fast live fetch for verified adult Home loads when a fresh non-empty IDs cache exists.
-     * Omits [ItemFields.CHILD_COUNT] (which takes ~2s on Jellyfin for 23 large BoxSets) and
-     * probes inline only for brand-new or rebuilt collection IDs not yet in [knownIds].
-     */
-    internal suspend fun fetchFast(
-        api: ApiClient,
-        userId: UUID,
-        knownIds: Set<UUID>,
-        nonEmptyIds: Set<UUID>,
-    ): FastResult {
-        val request =
-            GetItemsRequest(
-                userId = userId,
-                includeItemTypes = listOf(BaseItemKind.BOX_SET),
-                recursive = true,
-                tags = listOf(TAG),
-                fields = listOf(ItemFields.OVERVIEW, ItemFields.TAGS),
-                sortBy = listOf(ItemSortBy.SORT_NAME),
-                sortOrder = listOf(SortOrder.ASCENDING),
-                enableUserData = false,
-                enableTotalRecordCount = false,
-                imageTypeLimit = 1,
-            )
-        val collections = GetItemsRequestHandler.execute(api, request).content.items
-        val unknown = collections.filter { it.id !in knownIds }
-        val probedNonEmpty = HashSet<UUID>()
-        val probedEmpty = HashSet<UUID>()
-        if (unknown.isNotEmpty()) {
-            val probed =
-                coroutineScope {
-                    unknown
-                        .map { collection ->
-                            async { collection.id to probeNonEmpty(api, userId, collection.id) }
-                        }.awaitAll()
-                }
-            for ((id, hasItems) in probed) {
-                if (hasItems) probedNonEmpty.add(id) else probedEmpty.add(id)
-            }
-        }
-        val visible = collections.filter { it.id in nonEmptyIds || it.id in probedNonEmpty }
-        return FastResult(visible, probedNonEmpty, probedEmpty)
     }
 
     private suspend fun probeNonEmpty(

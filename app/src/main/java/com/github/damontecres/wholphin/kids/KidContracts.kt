@@ -1,7 +1,6 @@
 package com.github.damontecres.wholphin.kids
 
 import com.github.damontecres.wholphin.data.CurrentUser
-import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow

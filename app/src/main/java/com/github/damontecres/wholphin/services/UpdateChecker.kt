@@ -145,10 +145,6 @@ class UpdateChecker
                         nowMillis - it.fetchedAtMs in 0 until RELEASE_CACHE_TTL_MS
                 }?.release
 
-        internal fun clearCachedRelease() {
-            lastFetchedRelease = null
-        }
-
         private val _prompt = MutableStateFlow<Release?>(null)
 
         /**

@@ -27,7 +27,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -47,7 +46,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
@@ -403,7 +401,6 @@ class StreamingQuickListService
         )
 
         private data class CompletedPrevalidation(
-            val collectionId: UUID,
             val session: PrevalidationSession,
             val startedAtNanos: Long,
             val hasSnapshot: Boolean,
@@ -755,7 +752,6 @@ class StreamingQuickListService
                                 if (stillFresh) {
                                     prevalidatedCache[collectionId] =
                                         CompletedPrevalidation(
-                                            collectionId = collectionId,
                                             session = session,
                                             startedAtNanos = now,
                                             hasSnapshot = hasSnap,

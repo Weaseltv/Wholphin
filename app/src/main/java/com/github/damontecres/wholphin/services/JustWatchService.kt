@@ -212,7 +212,6 @@ class JustWatchService
                 "query(\$country: Country!, \$language: Language!, \$first: Int!, \$after: String, " +
                     "\$sortBy: PopularTitlesSorting!, \$filter: TitleFilter) { " +
                     "popularTitles(country: \$country, first: \$first, after: \$after, sortBy: \$sortBy, filter: \$filter) { " +
-                    "pageInfo { hasNextPage endCursor } " +
                     "edges { node { objectType content(country: \$country, language: \$language) { externalIds { tmdbId } } } } } }"
 
             private const val CHART_QUERY =

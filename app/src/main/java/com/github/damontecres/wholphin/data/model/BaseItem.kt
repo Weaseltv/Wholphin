@@ -29,7 +29,6 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.extensions.ticks
-import java.util.Locale
 import java.util.UUID
 import kotlin.time.Duration
 
@@ -245,14 +244,6 @@ data class BaseItem(
                     )
                 }
         }
-
-    private fun dateAsIndex(): Int? =
-        data.premiereDate
-            ?.let {
-                it.year.toString() +
-                    it.monthValue.toString().padStart(2, '0') +
-                    it.dayOfMonth.toString().padStart(2, '0')
-            }?.toIntOrNull()
 
     /**
      * Convert this [BaseItem] into a [Destination] to navigate to its page in the app
