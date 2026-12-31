@@ -11,9 +11,10 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.view.children
+import androidx.core.view.descendants
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
@@ -24,23 +25,27 @@ import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.WholphinApplication
-import com.github.damontecres.wholphin.leanback.shell.UpdatePromptPanel
+import com.github.damontecres.wholphin.leanback.shell.UpdatePromptController
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.RailAccents
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.AppThemeColors
+import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.Release
+import com.github.damontecres.wholphin.services.UpdateChecker
 import com.github.damontecres.wholphin.ui.components.ViewOptions
 import com.github.damontecres.wholphin.ui.detail.collection.CollectionViewOptions
+import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.preferences.PreferenceScreenOption
 import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.Version
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -51,8 +56,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowDialog
 import java.lang.ref.WeakReference
 import java.net.SocketTimeoutException
+import java.time.Duration
 
 /**
  * Deterministic UI smoke suite covering every Settings screen, column split, preference type,
@@ -349,26 +356,34 @@ class SettingsAllScreensSmokeTest {
     }
 
     @Test
-    fun updatePromptPanelRendersAndWiresBothActions() {
+    fun updateNoticeShowsVersionAndStartsInstallOnceWithoutInput() {
         val activity = Robolectric.buildActivity(TestHostActivity::class.java).setup().get()
-        var accepted = false
-        var dismissed = false
-        val (panel, content) =
-            UpdatePromptPanel.panel(
-                context = activity,
-                version = Version(1, 2, 60),
-                picture = false,
-                onUpdate = { accepted = true },
-                onNotNow = { dismissed = true },
-            )
-        assertSame(panel, content.parent)
-        assertTrue(content.updateButton.isFocusable)
-        val notNow = content.children.single { it.isFocusable && it !== content.updateButton }
-        content.updateButton.performClick()
-        assertTrue("Update should only accept", accepted && !dismissed)
-        accepted = false
-        notNow.performClick()
-        assertTrue("Not now should only dismiss", dismissed && !accepted)
+        val pending = MutableStateFlow<Release?>(Release(Version(1, 2, 60), "https://example.org/update.apk", null, null, emptyList()))
+        val checker =
+            mockk<UpdateChecker> {
+                every { prompt } returns pending
+                every { resumeInstall } returns MutableStateFlow(false)
+                every { dismissPrompt() } answers { pending.value = null }
+            }
+        val navigation =
+            mockk<NavigationManager>(relaxUnitFun = true) {
+                every { backStackFlow } returns MutableStateFlow(listOf(Destination.Home()))
+            }
+        val controller = UpdatePromptController(activity, checker, navigation)
+        val main = shadowOf(Looper.getMainLooper())
+        controller.start(activity.lifecycleScope)
+        main.idle()
+        val dialog = requireNotNull(ShadowDialog.getLatestDialog())
+        val content = requireNotNull(dialog.findViewById<ViewGroup>(android.R.id.content))
+        val texts = collectTexts(content)
+        assertTrue(texts.any { it.contains("1.2.60") })
+        assertTrue(activity.getString(R.string.update_prompt_automatic) in texts)
+        assertTrue(content.descendants.none { it.isFocusable || it.isClickable })
+        main.idleFor(Duration.ofSeconds(3))
+        assertTrue(!dialog.isShowing)
+        assertNull(pending.value)
+        verify(exactly = 1) { navigation.navigateTo(Destination.UpdateApp(installNow = true)) }
+        controller.stop()
     }
 
     private fun collectPreferences(group: androidx.preference.PreferenceGroup): List<Preference> {

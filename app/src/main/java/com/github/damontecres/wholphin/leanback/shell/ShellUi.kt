@@ -224,11 +224,11 @@ internal class ShellBoxDrawable(
 }
 
 /**
- * A text button for the shell's own prompts (update popup, What's New), with the old Compose `Button` looks: on the
+ * A text button for What's New, with the old Compose `Button` looks: on the
  * WeaselTV theme an outline button (1dp `line2` at rest; accent border, `chipOn` fill, accent label and glow when
  * focused), elsewhere a pill that turns `onSurface` when focused. It never scales.
  */
-internal open class ShellButton(
+internal class ShellButton(
     context: Context,
 ) : AppCompatTextView(context) {
     private val box = ShellBoxDrawable(context)

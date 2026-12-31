@@ -261,8 +261,8 @@ sealed class Destination(
     ) : Destination(false)
 
     /**
-     * @param installNow WeaselFin: start downloading as soon as the page opens. Set by the
-     * "Update" button in the update popup; Settings opens the page without it.
+     * @param installNow Start the download when the automatic update notice closes.
+     * Settings opens this page with manual controls.
      */
     @Serializable
     data class UpdateApp(

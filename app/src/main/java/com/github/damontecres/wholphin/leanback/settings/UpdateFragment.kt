@@ -35,8 +35,8 @@ import java.net.SocketTimeoutException
  * left 60% (focusable; UP/DOWN scroll them), and beside them "Update available", the version change and the
  * "Download & Update" / Cancel buttons. While downloading the page dims behind a progress dialog (BACK cancels).
  *
- * WeaselFin: with `installNow` (the update popup's "Update") the download starts on its own once per visit for a newer
- * release; back from "Install unknown apps" with it now allowed, it carries on without a second press.
+ * With `installNow` the download starts automatically once per visit for a newer release.
+ * After Android grants "Install unknown apps" permission, the update continues here.
  */
 @AndroidEntryPoint
 class UpdateFragment : DestinationFragment() {
@@ -177,8 +177,7 @@ class UpdateFragment : DestinationFragment() {
                         page,
                         FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
                     )
-                    // WeaselFin: the popup's "Update" already asked, so don't make the user press "Download & Update"
-                    // as well. Once per visit, and only for a newer release.
+                    // Automatic updates use the same download and permission flow as manual installs.
                     if (installNow && !installNowDone && release.version.isGreaterThan(viewModel.currentVersion)) {
                         installNowDone = true
                         onInstallRelease(release)

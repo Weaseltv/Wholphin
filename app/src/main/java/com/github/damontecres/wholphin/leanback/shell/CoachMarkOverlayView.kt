@@ -255,11 +255,11 @@ internal class CoachMarkOverlayView(
 
     private fun updatePicture(step: CoachMarkStep) {
         if (step.picture && picture == null) {
-            // The "update available" popup as it looks when WeaselPlex opens, offering the next version; only a picture
+            // The tour shows the next version as an example, without starting an update.
             val version =
                 Version.fromStringLenient(BuildConfig.VERSION_NAME)?.let { it.copy(patch = it.patch + 1, numCommits = null, hash = null) }
                     ?: Version(1, 3, 0)
-            val (panel, _) = UpdatePromptPanel.panel(context, version, picture = true)
+            val panel = updatePromptPanel(context, version)
             picture = panel
             addView(panel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
             // Tagged like the real things, so the spotlight finds it the same way

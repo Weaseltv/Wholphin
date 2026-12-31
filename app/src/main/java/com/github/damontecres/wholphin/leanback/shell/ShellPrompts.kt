@@ -22,6 +22,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatDialog
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.isPlayback
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
@@ -33,7 +36,6 @@ import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.neonGlowAccent
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
 import com.github.damontecres.wholphin.services.NavigationManager
-import com.github.damontecres.wholphin.services.Release
 import com.github.damontecres.wholphin.services.UpdateChecker
 import com.github.damontecres.wholphin.services.WhatsNewEntry
 import com.github.damontecres.wholphin.services.WhatsNewService
@@ -140,18 +142,18 @@ internal class ShellPanel(
     }
 }
 
-/** A popup window around [content]: floating, framed by nothing, dimmed by [dimAmount] when given; BACK calls [onBack] */
+/** A popup window around [content]: floating, framed by nothing, dismissible only when [onBack] is supplied */
 internal class ShellDialog(
     context: Context,
     content: View,
     dimAmount: Float? = null,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) : AppCompatDialog(context, R.style.LbShellDialog) {
     init {
         setContentView(content)
-        setCancelable(true)
-        setCanceledOnTouchOutside(true)
-        setOnCancelListener { onBack() }
+        setCancelable(onBack != null)
+        setCanceledOnTouchOutside(onBack != null)
+        if (onBack != null) setOnCancelListener { onBack() }
         window?.let { w ->
             w.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             if (dimAmount != null) {
@@ -164,154 +166,99 @@ internal class ShellDialog(
     }
 }
 
-/**
- * The update popup's content (the old `UpdatePromptContent`): "WEASELPLEX 1.2.6 IS AVAILABLE." and two full-width
- * buttons, Update and Not now, that keep their size when focused. With [picture] (the WeaselPlex tour) nothing can be
- * focused and Update looks chosen.
- */
-@SuppressLint("ViewConstructor")
-internal class UpdatePromptPanel(
+/** Shared by the automatic update notice and the tour. Only the controller can start an install. */
+internal fun updatePromptPanel(
     context: Context,
     version: Version,
-    picture: Boolean,
-    onUpdate: () -> Unit,
-    onNotNow: () -> Unit,
-) : LinearLayout(context) {
-    val updateButton: ShellButton
-
-    init {
-        orientation = VERTICAL
-        val p = context.dp(24)
-        setPadding(p, p, p, p)
-        val title =
-            TextView(context).apply {
-                text =
-                    context
-                        .getString(
-                            R.string.update_prompt_title,
-                            context.getString(R.string.app_name),
-                            version.run { "$major.$minor.$patch" },
-                        ).neonUpper()
-                if (AppTheme.isNeon) ShellType.dialogTitle(this) else applyTextRole(TextRole.TITLE_LARGE)
-                setTextColor(AppTheme.palette.onSurface)
-            }
-        addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(8) })
-        updateButton = promptButton(R.string.update, onUpdate, picture, looksFocused = picture)
-        addView(updateButton, buttonParams(context.dp(16)))
-        addView(promptButton(R.string.not_now, onNotNow, picture, looksFocused = false), buttonParams(context.dp(16)))
-    }
-
-    private fun buttonParams(top: Int) = LayoutParams(context.dp(520 - 48), context.dp(40)).apply { topMargin = top }
-
-    private fun promptButton(
-        text: Int,
-        onClick: () -> Unit,
-        picture: Boolean,
-        looksFocused: Boolean,
-    ): ShellButton =
-        object : ShellButton(context) {
-            override fun isFocused(): Boolean = looksFocused || super.isFocused()
-        }.apply {
-            setText(text)
-            val ph = context.dp(8)
-            setPadding(ph, context.dp(4), ph, context.dp(4))
-            if (picture) {
-                isFocusable = false
-                isClickable = false
-            } else {
-                setOnClickListener { onClick() }
-            }
-            refresh()
+): ShellPanel {
+    val column =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = context.dp(24)
+            setPadding(p, p, p, p)
         }
-
-    companion object {
-        /** The popup as a [ShellPanel] (elevation 6) */
-        fun panel(
-            context: Context,
-            version: Version,
-            picture: Boolean,
-            onUpdate: () -> Unit = {},
-            onNotNow: () -> Unit = {},
-        ): Pair<ShellPanel, UpdatePromptPanel> {
-            val content = UpdatePromptPanel(context, version, picture, onUpdate, onNotNow)
-            val panel = ShellPanel(context, elevationDp = 6f)
-            panel.addView(content, FrameLayout.LayoutParams(context.dp(520), FrameLayout.LayoutParams.WRAP_CONTENT))
-            return panel to content
-        }
+    column.addView(
+        TextView(context).apply {
+            text =
+                context
+                    .getString(
+                        R.string.update_prompt_title,
+                        context.getString(R.string.app_name),
+                        version.run { "$major.$minor.$patch" },
+                    ).neonUpper()
+            if (AppTheme.isNeon) ShellType.dialogTitle(this) else applyTextRole(TextRole.TITLE_LARGE)
+            setTextColor(AppTheme.palette.onSurface)
+        },
+    )
+    column.addView(
+        TextView(context).apply {
+            setText(R.string.update_prompt_automatic)
+            applyTextRole(TextRole.BODY_LARGE)
+            setTextColor(AppTheme.palette.onSurface)
+        },
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(16)
+        },
+    )
+    return ShellPanel(context).apply {
+        addView(column, FrameLayout.LayoutParams(context.dp(520), FrameLayout.LayoutParams.WRAP_CONTENT))
     }
 }
 
-/**
- * WeaselFin: shows the "update available" popup when [UpdateChecker.maybePromptForUpdate] finds a newer release. It
- * waits while something is playing, and never covers the update page itself. An update that was waiting on "Install
- * unknown apps", now allowed, opens the update page to carry on.
- */
+/** Start the existing update flow after a brief notice. Permission returns skip the notice. */
 internal class UpdatePromptController(
-    private val context: Context,
+    private val activity: FragmentActivity,
     private val updateChecker: UpdateChecker,
     private val navigationManager: NavigationManager,
 ) {
-    private var dialog: ShellDialog? = null
-    private var shown: Release? = null
-    private var jobs = emptyList<Job>()
+    private var job: Job? = null
 
     fun start(scope: CoroutineScope) {
         stop()
-        val current = navigationManager.backStackFlow.map { it.lastOrNull() }
-        jobs =
-            listOf(
-                scope.launch {
-                    combine(updateChecker.resumeInstall, current) { resume, top -> resume to top }.collect { (resume, top) ->
-                        if (resume && !top.isPlayback) {
-                            updateChecker.consumeResumeInstall()
+        job =
+            scope.launch {
+                activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    combine(updateChecker.prompt, updateChecker.resumeInstall, navigationManager.backStackFlow) { release, resume, stack ->
+                        Triple(release, resume, stack.lastOrNull())
+                    }.distinctUntilChanged()
+                        .collectLatest { (release, resume, top) ->
+                            if (top == null || top.isPlayback || (release == null && !resume)) return@collectLatest
+                            if (!resume && release != null && top !is Destination.UpdateApp) {
+                                showNotice(release.version)
+                            }
+                            // A navigation or permission change can land just as the notice expires.
+                            if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                                navigationManager.backStackFlow.value.lastOrNull() != top ||
+                                updateChecker.prompt.value != release ||
+                                updateChecker.resumeInstall.value != resume
+                            ) {
+                                return@collectLatest
+                            }
+                            if (resume) updateChecker.consumeResumeInstall()
                             updateChecker.dismissPrompt()
+                            // An open update page already handles permission returns and manual installs.
                             if (top !is Destination.UpdateApp) {
                                 navigationManager.navigateTo(Destination.UpdateApp(installNow = true))
                             }
                         }
-                    }
-                },
-                scope.launch {
-                    combine(updateChecker.prompt, current) { release, top -> release to top }.collect { (release, top) ->
-                        if (release != null && !top.isPlayback && top !is Destination.UpdateApp) show(release) else hide()
-                    }
-                },
-            )
-    }
-
-    fun stop() {
-        jobs.forEach { it.cancel() }
-        jobs = emptyList()
-        hide()
-    }
-
-    private fun show(release: Release) {
-        if (dialog?.isShowing == true && shown == release) return
-        hide()
-        shown = release
-        val (panel, content) =
-            UpdatePromptPanel.panel(
-                context,
-                release.version,
-                picture = false,
-                onUpdate = {
-                    updateChecker.dismissPrompt()
-                    navigationManager.navigateTo(Destination.UpdateApp(installNow = true))
-                },
-                onNotNow = { updateChecker.dismissPrompt() },
-            )
-        dialog =
-            ShellDialog(context, panel, onBack = { updateChecker.dismissPrompt() }).also {
-                it.setOnShowListener { content.updateButton.requestFocus() }
-                it.show()
+                }
             }
     }
 
-    private fun hide() {
-        dialog?.setOnCancelListener(null)
-        dialog?.dismiss()
-        dialog = null
-        shown = null
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    private suspend fun showNotice(version: Version) {
+        val dialog = ShellDialog(activity, updatePromptPanel(activity, version))
+        dialog.show()
+        try {
+            delay(2_000)
+        } finally {
+            // Leaving the foreground, switching profiles or starting playback cancels the handoff.
+            dialog.dismiss()
+        }
     }
 }
 
