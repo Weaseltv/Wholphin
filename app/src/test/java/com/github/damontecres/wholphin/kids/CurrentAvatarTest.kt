@@ -13,15 +13,12 @@ import com.github.damontecres.wholphin.util.configure
 import com.github.damontecres.wholphin.util.reset
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -121,14 +118,12 @@ class CurrentAvatarTest {
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(dispatcher)
         WholphinDispatchers.configure(dispatcher)
         viewModel = ProfilePictureViewModel(service, mockk<ServerRepository>(relaxed = true), finder)
     }
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
         WholphinDispatchers.reset()
     }
 

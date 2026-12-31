@@ -5,14 +5,9 @@ import android.content.res.Resources
 import com.github.damontecres.wholphin.data.ExtrasItem
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.successResponse
-import com.github.damontecres.wholphin.util.WholphinDispatchers
-import com.github.damontecres.wholphin.util.configure
-import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
@@ -22,14 +17,11 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ExtraType
 import org.jellyfin.sdk.model.api.ImageType
-import org.junit.After
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Test
 
 class ExtrasServiceTest {
-    private val testDispatcher = StandardTestDispatcher()
-
     private val mockContext = mockk<Context>()
     private val mockApiClient = mockk<ApiClient>()
     private val mockImageUrlService = mockk<ImageUrlService>()
@@ -39,11 +31,8 @@ class ExtrasServiceTest {
 
     private val extrasService = ExtrasService(mockApiClient, mockContext, mockImageUrlService)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Before
     fun setup() {
-        WholphinDispatchers.configure(testDispatcher)
-
         every { mockApiClient.userLibraryApi } returns mockUserLibraryApi
         every { mockContext.resources } returns mockResources
         every { mockResources.getString(any()) } returns "Interviews"
@@ -52,12 +41,6 @@ class ExtrasServiceTest {
 
         every { mockImageUrlService.getItemImageUrl(any<BaseItem>(), ImageType.PRIMARY, any(), any(), any()) } returns
             "https://localhost/image.jpg"
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @After
-    fun tearDown() {
-        WholphinDispatchers.reset()
     }
 
     @Test

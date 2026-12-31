@@ -132,16 +132,10 @@ class FakeKidSessionGate : KidSessionGate {
             result
         }
 
-    /** [checkOwnPin] calls; they never grant an unlock */
-    val ownPinChecks = mutableListOf<Pair<JellyfinUser, String>>()
-
     override suspend fun checkOwnPin(
         user: JellyfinUser,
         pin: String,
-    ): PinCheckResult {
-        ownPinChecks += user to pin
-        return pinResults.removeFirstOrNull() ?: if (user.pin == pin) PinCheckResult.Correct else PinCheckResult.Wrong(3)
-    }
+    ): PinCheckResult = pinResults.removeFirstOrNull() ?: if (user.pin == pin) PinCheckResult.Correct else PinCheckResult.Wrong(3)
 
     /** The grown-ups who go without a PIN by choice (owner 2026-12-24) */
     val noPin = mutableSetOf<UUID>()
@@ -232,7 +226,6 @@ class FakeKidQuickConnect : KidQuickConnect {
     var initiated = 0
     var pollsUntilAuthenticated = 1
     var pollsSeen = 0
-    var initiateError: Exception? = null
     val kidUserId: UUID = UUID.randomUUID()
 
     /** Runs on every poll (eg to let the parent unlock expire mid-flow) */
@@ -262,7 +255,6 @@ class FakeKidQuickConnect : KidQuickConnect {
     val responseDelays = ArrayDeque<Long>()
 
     override suspend fun initiate(serverUrl: String): QuickConnectCode {
-        initiateError?.let { throw it }
         initiated++
         return QuickConnectCode("00000$initiated", "secret-$initiated")
     }

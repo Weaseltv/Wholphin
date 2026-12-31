@@ -110,7 +110,6 @@ class ChooserFlowTest {
         coEvery { store.isProtected() } returns true
         coEvery { store.choseNoPin(any(), any()) } returns false
         coEvery { store.setNoPin(any(), any(), any()) } returns Unit
-        coEvery { gate.hasOpenGrownUp(any()) } returns false
         coEvery { gate.evaluate(any()) } returns GateDecision.Allow
         coEvery { gate.switchTo(server, any(), any(), any()) } coAnswers {
             publish(CurrentUser(server, secondArg()), thirdArg())

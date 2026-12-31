@@ -209,7 +209,6 @@ class MissingPolicyFallbackTest {
             // A sibling at 14 is above the kid's 10: it needs a parent's PIN
             assertEquals(GateDecision.NeedsParentUnlock, gate.evaluate(saved(sibling)))
             nextDto = dto(sibling, rating(14))
-            fetched = CompletableDeferred(Unit)
             assertEquals(GateDecision.NeedsParentUnlock, gateRefusal { gate.switchTo(server, saved(sibling)) })
             assertEquals(kid.id, repository.currentUser!!.id)
             assertEquals(ProfileCeiling.Rating(10), store.sessionCeiling())

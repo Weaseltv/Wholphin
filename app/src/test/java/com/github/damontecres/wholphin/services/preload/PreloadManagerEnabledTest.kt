@@ -66,7 +66,6 @@ class PreloadManagerEnabledTest {
     fun `enabled factory owns one item and low-storage deletion resumes an open reader on the original network path`() =
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Application>()
-            Shadows.shadowOf(context).grantPermissions(context.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
             ShadowStatFs.registerStats(context.filesDir.absolutePath, 2_000_000, 1_500_000, 1_500_000)
             val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
             val hello = AtomicInteger()

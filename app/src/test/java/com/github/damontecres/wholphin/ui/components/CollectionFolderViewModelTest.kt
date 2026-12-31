@@ -108,7 +108,6 @@ class CollectionFolderViewModelTest {
     private val mockKidContentGuard = mockk<KidContentGuard>(relaxed = true)
     private val toast = mockk<Toast>(relaxed = true)
     private lateinit var mockContext: Context
-    private lateinit var libraryDisplayInfoCache: LibraryDisplayInfoCache
     private lateinit var savedCollectionsStore: SavedCollections
     private lateinit var streamingServicesCache: StreamingServicesCache
 
@@ -136,10 +135,6 @@ class CollectionFolderViewModelTest {
             }
         coEvery { mockKidContentGuard.currentPolicy() } returns null
         coEvery { mockKidContentGuard.sessionOf(mockApi) } returns null
-        libraryDisplayInfoCache =
-            LibraryDisplayInfoCache(mockLibraryDisplayInfoDao, CoroutineScope(testDispatcher)).apply {
-                debounceMs = 0L
-            }
         savedCollectionsStore =
             SavedCollections(
                 context = mockContext,

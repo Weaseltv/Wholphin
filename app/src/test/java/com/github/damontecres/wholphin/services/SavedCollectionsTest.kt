@@ -167,7 +167,6 @@ class SavedCollectionsTest {
             }
         every { serverRepository.currentUser } returns user
         every { serverRepository.currentUserDto } returns dto
-        every { serverRepository.currentServer } returns server
     }
 
     @Before

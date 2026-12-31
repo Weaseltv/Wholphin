@@ -157,7 +157,6 @@ class AbandonedPublicationTest {
         rows.forEach { every { serverDao.getUser(serverId, it.id) } returns it }
         every { serverDao.getServer(serverId) } returns JellyfinServerUsers(server, rows)
         every { serverDao.getUsersFlow(serverId) } returns flowOf(rows)
-        every { serverDao.countKidUsers() } returns 3
         every { setupNavigationManager.navigateTo(any()) } answers {
             (firstArg<SetupDestination>() as? SetupDestination.AppContent)?.let { navigated += it.current }
         }
@@ -178,7 +177,6 @@ class AbandonedPublicationTest {
 
     private suspend fun protect(sessionCeiling: ProfileCeiling) {
         store.markProtected(sessionCeiling)
-        store.setSessionCeiling(sessionCeiling)
     }
 
     private fun TestScope.chooser(gate: KidSessionGateImpl): Pair<SwitchUserViewModel, ProfileChooserLock> {
@@ -584,7 +582,6 @@ class AbandonedPublicationTest {
         runTest(dispatcher) {
             protect(ProfileCeiling.Rating(10))
             val (viewModel, lock) = chooser(gate())
-            every { navigationManager.backStack } returns mutableListOf()
             val parsed = CompletableDeferred<Unit>()
             holdParentTile(lock, parsed)
 

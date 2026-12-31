@@ -150,7 +150,6 @@ class KidSessionGateTest {
             gate.clearParentUnlock()
             assertEquals(GateDecision.LockedAdult, gate.evaluate(pinlessAdult))
             // The gated restore used by cold start and intents refuses it before any switch
-            current.value = null
             assertNull(gate.restoreGated(serverId, pinlessAdult.id))
             coVerify(exactly = 0) { serverRepository.changeUser(any(), any<JellyfinUser>(), any(), any()) }
         }
