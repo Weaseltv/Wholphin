@@ -25,5 +25,7 @@ class UserPreferencesService
                 UserPreferences(appPrefs, user?.appPreferences)
             }
 
-        suspend fun getCurrent(): UserPreferences = flow.first()
+        /** The settings as saved now. The first value of [flow] can still be the ones the session started with. */
+        suspend fun getCurrent(): UserPreferences =
+            UserPreferences(preferencesDataStore.data.first(), serverRepository.getSavedCurrentUser()?.appPreferences)
     }

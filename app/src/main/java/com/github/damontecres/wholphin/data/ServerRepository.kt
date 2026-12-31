@@ -144,6 +144,10 @@ class ServerRepository
                         }
                     }
 
+        /** The current user as saved now; [current] keeps the settings the session started with */
+        suspend fun getSavedCurrentUser(): JellyfinUser? =
+            currentUser?.let { user -> withContext(ioDispatcher) { serverDao.getUser(user.serverId, user.id) } ?: user }
+
         internal suspend fun isDeviceProtected(): Boolean = BuildConfig.KID_PROFILES_ENABLED && kidProtectionStore.isProtected()
 
         /**
