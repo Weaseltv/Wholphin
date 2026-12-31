@@ -110,8 +110,7 @@ object ContextMenuDialog {
                             resources,
                             item.data.mediaSources.orEmpty(),
                             chosenStreams?.source?.id?.toUUIDOrNull(),
-                        ) { idx ->
-                            val source = item.data.mediaSources!![idx]
+                        ) { source ->
                             actions.onChooseVersion.invoke(item, source)
                             closeAll()
                         }
