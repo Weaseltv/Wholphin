@@ -9,15 +9,11 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.libraryApi
@@ -25,14 +21,11 @@ import org.jellyfin.sdk.api.operations.LibraryApi
 import org.jellyfin.sdk.model.UUID
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
-import org.junit.After
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Test
 
 class MediaManagementServiceTest {
-    private val testDispatcher = StandardTestDispatcher()
-
     private val mockContext = mockk<Context>()
     private val mockApiClient = mockk<ApiClient>()
     private val mockUserPreferencesService = mockk<UserPreferencesService>()
@@ -42,18 +35,9 @@ class MediaManagementServiceTest {
     private val mediaManagementService =
         MediaManagementService(mockContext, mockApiClient, mockUserPreferencesService)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Before
     fun setup() {
-        Dispatchers.setMain(testDispatcher)
-
         every { mockApiClient.libraryApi } returns mockLibraryApi
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
     }
 
     private val movie =

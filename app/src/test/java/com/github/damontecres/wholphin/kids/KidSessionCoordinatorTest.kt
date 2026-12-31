@@ -17,7 +17,6 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.AppPreferencesSerializer
 import com.github.damontecres.wholphin.ui.successResponse
 import com.github.damontecres.wholphin.ui.toServerString
-import com.github.damontecres.wholphin.util.WholphinDispatchers
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.every

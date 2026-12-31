@@ -18,7 +18,6 @@ import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
-import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.Playlist
 import com.github.damontecres.wholphin.data.model.TrackIndex
@@ -175,8 +174,6 @@ class PlaybackViewModelTests {
 
     private val serverId = UUID.randomUUID()
     private val userId = UUID.randomUUID()
-    private val server =
-        JellyfinServer(serverId, "test server", "http://localhost:8096", "10.11.11")
     private val user =
         JellyfinUser(
             rowId = 1,
@@ -775,7 +772,6 @@ class PlaybackViewModelTests {
             Assert.assertEquals(movie2.id.toString(), mediaItems[3].mediaId)
         }
 
-    @OptIn(InternalCoroutinesApi::class)
     @Test
     fun `Show next up at end of playback`() =
         runTest(testDispatcher) {

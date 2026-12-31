@@ -964,28 +964,22 @@ fun subtitle(
         title = title,
     )
 
-private fun itemPlayback(
-    audioIndex: Int = TrackIndex.UNSPECIFIED,
-    subtitleIndex: Int = TrackIndex.UNSPECIFIED,
-): ItemPlayback =
+private fun itemPlayback(subtitleIndex: Int = TrackIndex.UNSPECIFIED): ItemPlayback =
     ItemPlayback(
         rowId = 1,
         userId = 1,
         itemId = UUID.randomUUID(),
         sourceId = UUID.randomUUID(),
-        audioIndex = audioIndex,
         subtitleIndex = subtitleIndex,
     )
 
 private fun plc(
-    audioLang: String? = null,
     subtitleLang: String? = null,
     subtitlesDisabled: Boolean? = if (subtitleLang != null) false else null,
 ): PlaybackLanguageChoice =
     PlaybackLanguageChoice(
         userId = 1,
         seriesId = UUID.randomUUID(),
-        audioLanguage = audioLang,
         subtitleLanguage = subtitleLang,
         subtitlesDisabled = subtitlesDisabled,
     )

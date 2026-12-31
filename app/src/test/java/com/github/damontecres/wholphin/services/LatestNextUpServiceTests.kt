@@ -1,22 +1,11 @@
-@file:UseSerializers(
-    UUIDSerializer::class,
-    DateTimeSerializer::class,
-)
-
 package com.github.damontecres.wholphin.services
 
-import com.github.damontecres.wholphin.util.WholphinDispatchers
-import com.github.damontecres.wholphin.util.configure
-import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.UseSerializers
 import kotlinx.serialization.json.Json
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.Response
@@ -29,9 +18,6 @@ import org.jellyfin.sdk.model.api.ScrollDirection
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import org.jellyfin.sdk.model.api.request.GetNextUpRequest
-import org.jellyfin.sdk.model.serializer.DateTimeSerializer
-import org.jellyfin.sdk.model.serializer.UUIDSerializer
-import org.junit.After
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Test
@@ -39,8 +25,6 @@ import java.time.LocalDateTime
 import java.util.UUID
 
 class LatestNextUpServiceTests {
-    private val testDispatcher = StandardTestDispatcher()
-
     private val userId = UUID.randomUUID()
     private val seriesId1 = UUID.randomUUID()
     private val seriesId2 = UUID.randomUUID()
@@ -54,17 +38,9 @@ class LatestNextUpServiceTests {
     private val latestNextUpService =
         LatestNextUpService(mockApi, mockDatePlayedService, mockDisplayPreferencesService)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Before
     fun setUp() {
-        WholphinDispatchers.configure(testDispatcher)
         every { mockApi.tvShowsApi } returns mockTvShowsApi
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @After
-    fun tearDown() {
-        WholphinDispatchers.reset()
     }
 
     @Test

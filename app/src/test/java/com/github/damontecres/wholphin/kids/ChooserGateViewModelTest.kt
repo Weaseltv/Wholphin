@@ -19,18 +19,13 @@ import com.github.damontecres.wholphin.util.reset
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
-import io.mockk.just
 import io.mockk.mockk
-import io.mockk.runs
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.AuthenticationResult
@@ -91,7 +86,6 @@ class ChooserGateViewModelTest {
     @Before
     fun setUp() {
         Assume.assumeTrue(BuildConfig.KID_PROFILES_ENABLED)
-        Dispatchers.setMain(dispatcher)
         WholphinDispatchers.configure(dispatcher)
         every { serverDao.getServer(serverId) } returns
             JellyfinServerUsers(server, listOf(parent, pinlessAdult, kid, olderKid, kidWithPin, unknownProfile))
@@ -99,7 +93,6 @@ class ChooserGateViewModelTest {
         coEvery { store.choseNoPin(any(), any()) } returns false
         coEvery { store.setNoPin(any(), any(), any()) } returns Unit
         coEvery { gate.hasOpenGrownUp(any()) } returns false
-        coEvery { serverRepository.removeUser(any(), any()) } just runs
         coEvery { serverRepository.removePinlessUser(any(), any(), any()) } returns true
         viewModel =
             SwitchUserViewModel(
@@ -124,7 +117,6 @@ class ChooserGateViewModelTest {
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
         WholphinDispatchers.reset()
     }
 
@@ -224,7 +216,6 @@ class ChooserGateViewModelTest {
     fun `create a PIN signs that profile in again, then sets its PIN and goes in`() =
         runTest(dispatcher) {
             coEvery { gate.evaluate(pinlessAdult) } returns GateDecision.LockedAdult
-            every { serverDao.getUser(serverId, pinlessAdult.id) } returns pinlessAdult
             coEvery { serverRepository.changeUser(any<String>(), any(), any(), any(), any(), any(), any(), any()) } returns
                 CurrentUser(server, pinlessAdult)
             viewModel.onProfileSelected(pinlessAdult)
@@ -402,7 +393,6 @@ class ChooserGateViewModelTest {
             // The kid was picked, then "use server sign-in" was approved by an adult not saved on this TV
             val adultId = UUID.randomUUID()
             every { serverDao.getUser(serverId, adultId) } returns null
-            every { serverDao.getUser(serverId, kidWithPin.id) } returns kidWithPin
             val auth =
                 AuthenticationResult(
                     user =

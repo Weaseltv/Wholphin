@@ -124,7 +124,6 @@ class MovieNavigationTest {
         coEvery { preferences.getCurrent() } returns prefs
         coEvery { playback.loadItemPlayback(id) } returns null
         coEvery { playback.resolveSelectedTracks(any(), any(), prefs) } returns null
-        coEvery { playback.getSelectedTracks(id, any(), prefs) } returns null
         coEvery { extras.getExtras(id) } returns emptyList()
         coEvery { cast.getPeopleFor(any()) } returns emptyList()
         every { trailers.getRemoteTrailers(any()) } returns emptyList()

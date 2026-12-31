@@ -9,8 +9,6 @@ import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.leanback.widget.control.SearchEditTextBox
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
-import com.github.damontecres.wholphin.services.RequestProgressState
-import com.github.damontecres.wholphin.services.RequestsState
 import com.github.damontecres.wholphin.ui.discover.DiscoverSearchViewModel
 import com.github.damontecres.wholphin.ui.discover.RequestsQueueUiState
 import com.github.damontecres.wholphin.ui.discover.SeerrRequestsViewModel
@@ -47,9 +45,6 @@ class DiscoverSubmitTest {
         every { model.seerrResults } returns state
         every { model.userPreferencesService.flow } returns flowOf(UserPreferences(AppPreferences.getDefaultInstance(), null))
         val requests = mockk<SeerrRequestsViewModel>(relaxed = true)
-        every { requests.requests.state } returns MutableStateFlow(RequestsState())
-        every { requests.requests.progress.state } returns MutableStateFlow(RequestProgressState())
-        every { requests.actionError } returns MutableStateFlow(null)
         every { requests.queueState } returns MutableStateFlow(RequestsQueueUiState())
         every { requests.currentQueueSnapshot() } returns RequestsQueueUiState()
 

@@ -195,7 +195,6 @@ class IntentServiceTest {
                 currentUserId = ""
             }
             every { serverRepository.current } returns MutableStateFlow<CurrentUser?>(null)
-            coEvery { serverRepository.serverDao.getUser(serverId, userId) } returns currentUser.user
             coEvery { serverRepository.restoreSession(serverId, userId) } returns currentUser
 
             val intent =
@@ -309,7 +308,6 @@ class IntentServiceTest {
                 signInAutomatically = false
             }
             every { serverRepository.current } returns MutableStateFlow<CurrentUser?>(currentUser)
-            coEvery { serverRepository.serverDao.getUser(serverId, userId) } returns currentUser.user
             coEvery { serverRepository.restoreSession(serverId, userId) } returns currentUser
             val movie = movie()
             val other = movie()

@@ -21,7 +21,6 @@ import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.ClientInfo
 import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
-import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.PlayMethod
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -63,9 +62,6 @@ class PreloadFallbackIntegrationTest {
             }
             server.start()
             val context = ApplicationProvider.getApplicationContext<Application>()
-            org.robolectric.Shadows
-                .shadowOf(context)
-                .grantPermissions(context.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
             val base = "http://127.0.0.1:${server.address.port}"
             val api = mockk<ApiClient>(relaxed = true)
             every { api.baseUrl } returns base
