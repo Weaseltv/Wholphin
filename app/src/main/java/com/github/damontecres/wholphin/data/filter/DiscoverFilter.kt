@@ -10,10 +10,7 @@ import com.github.damontecres.wholphin.api.seerr.model.TvShowStatus
 import com.github.damontecres.wholphin.ui.data.flip
 import kotlinx.serialization.Serializable
 import org.jellyfin.sdk.model.api.SortOrder
-import java.time.format.DateTimeFormatter
 import kotlin.time.Duration
-
-private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-M-d")
 
 enum class DiscoverSort(
     val key: String,

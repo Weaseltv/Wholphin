@@ -20,23 +20,9 @@ class MediaCodecCapabilitiesTest(
 
     // Map common Dolby Vision Profiles to their corresponding CodecProfileLevel constant
     private object DolbyVisionProfiles {
-        val Profile5: Int by lazy {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                CodecProfileLevel.DolbyVisionProfileDvheStn
-            } else {
-                -1
-            }
-        }
         val Profile7: Int by lazy {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 CodecProfileLevel.DolbyVisionProfileDvheDtb
-            } else {
-                -1
-            }
-        }
-        val Profile8: Int by lazy {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                CodecProfileLevel.DolbyVisionProfileDvheSt
             } else {
                 -1
             }

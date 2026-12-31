@@ -548,15 +548,11 @@ sealed interface AppPreference<Pref, T> {
         val InstalledVersion =
             AppClickablePreference<AppPreferences>(
                 title = R.string.installed_version,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val Update =
             AppClickablePreference<AppPreferences>(
                 title = R.string.check_for_updates,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val AutoCheckForUpdates =
@@ -732,16 +728,12 @@ sealed interface AppPreference<Pref, T> {
         val ClearImageCache =
             AppClickablePreference<AppPreferences>(
                 title = R.string.clear_image_cache,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val UserPinnedNavDrawerItems =
             AppClickablePreference<AppPreferences>(
                 title = R.string.nav_drawer_pins,
                 summary = if (BuildConfig.FLAVOR == "weaselfin") null else R.string.nav_drawer_pins_summary,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val CustomizeHome =
@@ -762,8 +754,6 @@ sealed interface AppPreference<Pref, T> {
         val UserInterfaceLanguage =
             AppClickablePreference<AppPreferences>(
                 title = R.string.user_interface_language,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val SendCrashReports =
@@ -790,8 +780,6 @@ sealed interface AppPreference<Pref, T> {
             AppClickablePreference<AppPreferences>(
                 title = R.string.send_app_logs,
                 summary = R.string.send_app_logs_summary,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val NavDrawerSwitchOnFocus =
@@ -975,7 +963,6 @@ sealed interface AppPreference<Pref, T> {
         val MpvConfFile =
             AppClickablePreference<AppPreferences>(
                 title = R.string.mpv_conf,
-                summary = null,
             )
 
         val DebugLogging =
@@ -1035,23 +1022,17 @@ sealed interface AppPreference<Pref, T> {
         val RequestNotifications =
             AppClickablePreference<AppPreferences>(
                 title = R.string.request_notifications,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val SeerrIntegration =
             AppClickablePreference<AppPreferences>(
                 title = R.string.seerr_integration,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val QuickConnect =
             AppClickablePreference<AppPreferences>(
                 title = R.string.quick_connect,
                 summary = R.string.quick_connect_summary,
-                getter = { },
-                setter = { prefs, _ -> prefs },
             )
 
         val SlideshowDuration =

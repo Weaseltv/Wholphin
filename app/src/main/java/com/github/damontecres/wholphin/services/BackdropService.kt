@@ -19,7 +19,6 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.BackdropStyle
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.firstOrNull
@@ -40,7 +39,6 @@ import kotlin.math.roundToInt
  * This is usually the backdrop of the currently focused media
  */
 @Singleton
-@OptIn(FlowPreview::class)
 class BackdropService
     @Inject
     constructor(
@@ -276,8 +274,6 @@ class BackdropService
                 val lightVibrant = palette.lightVibrantSwatch
                 val muted = palette.mutedSwatch
                 val darkMuted = palette.darkMutedSwatch
-                val lightMuted = palette.lightMutedSwatch
-                val dominant = palette.dominantSwatch
 
                 // Primary (Bottom-Right)
                 val primaryColor = toColor(darkVibrant ?: darkMuted, .4f)

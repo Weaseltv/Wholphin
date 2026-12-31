@@ -28,7 +28,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -36,19 +35,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -471,7 +464,6 @@ class RequestStatusRepository
                         item = cachedMeta?.first,
                         fresh = fresh,
                         availabilityDate = availDate,
-                        requestedAt = parseRequestedAt(req.createdAt),
                     )
                 }
             return items to saved.savedAtMillis
@@ -1201,7 +1193,6 @@ class RequestStatusRepository
                                         item = cachedMeta?.first,
                                         fresh = false,
                                         availabilityDate = cachedMeta?.second,
-                                        requestedAt = parseRequestedAt(request.createdAt),
                                     )
                                 }
                             mutex.withLock {

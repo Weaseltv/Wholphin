@@ -3,7 +3,6 @@
 package com.github.damontecres.wholphin.services.preload
 
 import androidx.media3.datasource.cache.CacheSpan
-import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -131,8 +130,6 @@ internal class PreloadStore(
     ) {
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, value) })
     }
-
-    fun length(key: String): Long = ContentMetadata.getContentLength(cache.getContentMetadata(key))
 
     fun spans(): List<CacheSpan> = cache.keys.flatMap { cache.getCachedSpans(it) }
 

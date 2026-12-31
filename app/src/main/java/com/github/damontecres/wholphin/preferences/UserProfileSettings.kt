@@ -25,16 +25,11 @@ object UserProfileSettings {
     val PreferredAudioLang =
         AppClickablePreference<JellyfinUserPreferences>(
             title = R.string.preferred_audio_language,
-            getter = { },
-            setter = { prefs, _ -> prefs },
         )
 
     val PreferredSubtitleLang =
         AppClickablePreference<JellyfinUserPreferences>(
             title = R.string.preferred_subtitle_language,
-            summary = null,
-            getter = { },
-            setter = { prefs, _ -> prefs },
         )
 
     val SubtitleModePref =
