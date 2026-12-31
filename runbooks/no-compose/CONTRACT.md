@@ -18,7 +18,7 @@ All new UI code is under `app/src/main/java/com/github/damontecres/wholphin/lean
 
 | Package | Owner | Contents |
 |---|---|---|
-| `leanback.shell` | SHELL | `MainActivity` content, `NavHost` (fragment back stack), side menu (nav drawer), backdrop, setup layer host, overlays (screensaver, dim, coach marks, update / What's New prompts, request chips), `ScreenFactory`, `DestinationFragment` |
+| `leanback.shell` | SHELL | `MainActivity` content, `NavHost` (fragment back stack), side menu (nav drawer), backdrop, setup layer host, overlays (screensaver, dim, update / What's New prompts, request chips), `ScreenFactory`, `DestinationFragment` |
 | `leanback.theme` | orchestrator (start), CARDS, CONTROLS | `AppTheme`, `AppPalette`, `NeonColors`, `NeonSections`, `TextRole`, `AppFonts`, `Accents.kt`/`PageStyle`; CARDS adds `NeonCards.kt` (card focus/glow/badge/progress drawables), CONTROLS adds `NeonControls.kt` (button/surface/list-item/chip recipes) |
 | `leanback.widget.card` | CARDS | every card type, card rows, card grids (adapters/presenters), image loading helpers, loading row, view-more card. Documented in `runbooks/no-compose/WIDGETS-CARDS.md` |
 | `leanback.widget.control`, `.dialog`, `.text` | CONTROLS | buttons, chips, tabs, inputs, dropdowns, dialogs, context menu, item info dialog, loading/error views, text widgets. Documented in `runbooks/no-compose/WIDGETS-CONTROLS.md` |
@@ -45,7 +45,7 @@ behaviour, BACK behaviour, dialogs and actions, built as Views/fragments in the 
 - **SHELL**: `MainActivity.kt`, `MainContent.kt`, `WholphinDreamService.kt` (screensaver as a View),
   `WholphinApplication.kt` (Compose bits), `ui/nav/*` (ApplicationContent, Backdrop, DestinationContent,
   NavDrawer, NavigationDrawerAndroid), `services/NavigationManager.kt` and `services/SetupNavigationManager.kt`
-  (observable back stacks without Navigation3), `ui/coachmark/*`, `ui/components/AppScreensaver.kt`,
+  (observable back stacks without Navigation3), `ui/components/AppScreensaver.kt`,
   `ui/setup/UpdatePrompt.kt`, `ui/setup/WhatsNewPrompt.kt`, `ui/components/RequestChipHost.kt`,
   `RequestNotificationCard.kt`, `RequestUiState.kt`, `ui/CoilConfig.kt` (becomes a Coil `SingletonImageLoader`
   set up for Views), `ui/CrossFadeFactory.kt`, `ui/util/*`, the Compose bits of `services/BackdropService.kt`,

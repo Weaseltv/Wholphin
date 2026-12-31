@@ -30,6 +30,7 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardStripView
 import com.github.damontecres.wholphin.leanback.widget.card.RowScrollMode
 import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.isPlayKeyUp
+import com.github.damontecres.wholphin.leanback.widget.card.jumpToPosition
 import com.github.damontecres.wholphin.leanback.widget.control.AppTabRow
 import com.github.damontecres.wholphin.leanback.widget.control.ErrorView
 import com.github.damontecres.wholphin.leanback.widget.control.LoadingPageView
@@ -610,17 +611,13 @@ class SeriesOverviewFragment : DetailPageFragment() {
         private fun showEpisode(target: Int) {
             pendingEpisode = target
             settleAttempts = 0
-            strip.selectedPosition = target
+            // The detail row's keep-visible mode only scrolls to cards already laid out.
+            // Align the new list around the episode before the first draw, even when Play has focus.
+            strip.jumpToPosition(target)
             strip.doOnNextLayout { strip.post { settleOnEpisode(target) } }
         }
 
-        /**
-         * Once the strip has laid out, check that [target] is on screen; until it is, select it again and check after the
-         * next layout. Leanback ignores a selection of the position the strip already has, even when the strip isn't
-         * showing it (GridLayoutManager.setSelection), and a selection made while the page is still settling can be laid
-         * out from the first episode. Both left Next Up episodes past the end of the row with the row at episode 1
-         * (owner's Alpha, 2026-12-06).
-         */
+        /** Recheck after layout in case focus moved to another card while the page was opening. */
         private fun settleOnEpisode(target: Int) {
             if (pendingEpisode != target) return
             val card = strip.findViewHolderForAdapterPosition(target)?.itemView
@@ -634,12 +631,13 @@ class SeriesOverviewFragment : DetailPageFragment() {
                 pendingEpisode = -1
                 return
             }
-            if (strip.selectedPosition == target && (strip.adapter?.itemCount ?: 0) > 1) {
-                // Another position first, so selecting the episode again lays the strip out around it
+            // Leanback ignores a repeated selection. Force a full layout around the target
+            // without moving focus to the neighboring card in between.
+            strip.requestLayout()
+            if (strip.selectedPosition == target && adapter.itemCount > 1) {
                 strip.selectedPosition = if (target > 0) target - 1 else target + 1
             }
-            strip.selectedPosition = target
-            strip.requestLayout()
+            strip.jumpToPosition(target)
             strip.doOnNextLayout { strip.post { settleOnEpisode(target) } }
         }
 

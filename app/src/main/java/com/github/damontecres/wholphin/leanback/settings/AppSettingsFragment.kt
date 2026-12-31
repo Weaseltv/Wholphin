@@ -44,7 +44,6 @@ import com.github.damontecres.wholphin.services.RequestStatusRepository
 import com.github.damontecres.wholphin.services.SeerrConnectionStatus
 import com.github.damontecres.wholphin.services.SeerrServerRepository
 import com.github.damontecres.wholphin.services.UpdateChecker
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.preferences.LocaleChoiceViewModel
 import com.github.damontecres.wholphin.ui.preferences.PreferenceGroup
@@ -72,7 +71,7 @@ import javax.inject.Inject
  * Settings (`Destination.Settings`) on Leanback Preference (no-Compose UI, 2026-11-22): every
  * [PreferenceScreenOption] (basic, advanced, ExoPlayer, MPV, skip segments, experimental), built from
  * the definitions in `preferences/AppPreference.kt` with the special rows the old `PreferencesContent` had: install
- * update, installed version (release notes; long press opens Debug), the tour, image cache, side menu pins, profile
+ * update, installed version (release notes; long press opens Debug), user guide, image cache, side menu pins, profile
  * protection and the kid-protection switch-off, sign-in, request notifications, Seerr, Quick Connect,
  * external player, interface language, experimental features and mpv.conf.
  *
@@ -93,8 +92,6 @@ class AppSettingsFragment : SettingsPageFragment() {
     @Inject lateinit var kidSessionGate: KidSessionGateImpl
 
     @Inject lateinit var requestStatus: RequestStatusRepository
-
-    @Inject lateinit var coachMarkTour: dagger.Lazy<CoachMarkTour>
 
     @Inject lateinit var userGuideLinkApi: dagger.Lazy<UserGuideLinkApi>
 
@@ -346,13 +343,13 @@ class AppSettingsFragment : SettingsPageFragment() {
                             .host ?: url
                     }
             }
-            basicGroup(R.string.coach_help)?.let { group ->
+            basicGroup(R.string.settings_help)?.let { group ->
                 val help = section(fragment, "hub.help", getString(group.title))
                 screen.addPreference(help)
                 group.preferences.forEachIndexed { index, pref ->
                     val row = binder.add(help, pref, "$HUB_HELP_ROW$index") { !hidden(pref) }
                     (row as? SettingsClickPreference)?.apply {
-                        hubIcon = if (pref == AppPreference.CoachMarkTour) SettingsIcons.TOUR else SettingsIcons.HELP
+                        hubIcon = SettingsIcons.HELP
                         summary = null
                     }
                 }
@@ -579,17 +576,6 @@ class AppSettingsFragment : SettingsPageFragment() {
                     title = getString(pref.title)
                     summary = pref.summary(ctx, null)
                     onClick = { userGuideUrl()?.let(::openUserGuide) }
-                }
-            }
-
-            AppPreference.CoachMarkTour -> {
-                SettingsClickPreference(ctx).apply {
-                    title = getString(pref.title)
-                    summary = pref.summary(ctx, null)
-                    onClick = {
-                        coachMarkTour.get().start()
-                        navigationManager.goToHome()
-                    }
                 }
             }
 

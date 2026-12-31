@@ -43,9 +43,6 @@ import com.github.damontecres.wholphin.leanback.theme.withAlpha
 import com.github.damontecres.wholphin.leanback.widget.card.AvatarImages
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
 import com.github.damontecres.wholphin.preferences.AppThemeColors
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkIds
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkRail
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkStep
 import com.github.damontecres.wholphin.ui.nav.HOME_INDEX
 import com.github.damontecres.wholphin.ui.nav.NavDrawerItem
 import com.github.damontecres.wholphin.ui.nav.SEARCH_INDEX
@@ -168,47 +165,6 @@ internal class SideMenuView(
     private val shadowPaint = Paint()
     private var shadowShaderWidth = 0f
 
-    /** The coach-mark tour's view of the menu, see [CoachMarkRail] */
-    val coachMarkRail: CoachMarkRail =
-        object : CoachMarkRail {
-            override fun has(step: CoachMarkStep): Boolean {
-                val m = model ?: return false
-                return when (step) {
-                    CoachMarkStep.MENU, CoachMarkStep.PROFILE, CoachMarkStep.SEARCH, CoachMarkStep.HOME -> true
-                    CoachMarkStep.WATCHLIST -> NavDrawerItem.Favorites in m.items
-                    CoachMarkStep.REQUESTS -> NavDrawerItem.Discover in m.items
-                    CoachMarkStep.LIBRARIES -> m.items.any { it is ServerNavDrawerItem }
-                    CoachMarkStep.SETTINGS -> !m.kidSession
-                    else -> false
-                }
-            }
-
-            override suspend fun bringIntoView(step: CoachMarkStep) {
-                val m = model ?: return
-                // The whole menu from the top, so profile, Search and Home all show as the menu steps begin
-                if (step == CoachMarkStep.MENU || step == CoachMarkStep.PROFILE) {
-                    if (scroll.scrollY != 0) scroll.smoothScrollTo(0, 0)
-                    return
-                }
-                val keys =
-                    when (step) {
-                        CoachMarkStep.SEARCH -> listOf(KEY_SEARCH)
-                        CoachMarkStep.HOME -> listOf(KEY_HOME)
-                        CoachMarkStep.WATCHLIST -> listOf(itemKey(NavDrawerItem.Favorites))
-                        CoachMarkStep.REQUESTS -> listOf(itemKey(NavDrawerItem.Discover))
-                        CoachMarkStep.LIBRARIES -> m.items.filterIsInstance<ServerNavDrawerItem>().map { itemKey(it) }
-                        CoachMarkStep.SETTINGS -> if (m.kidSession) emptyList() else listOf(KEY_SETTINGS)
-                        else -> emptyList()
-                    }
-                val views = keys.mapNotNull { rows[it] }
-                if (views.isEmpty()) return
-                val top = views.minOf { it.top }
-                val bottom = views.maxOf { it.bottom }
-                val inView = top >= scroll.scrollY && bottom <= scroll.scrollY + scroll.height
-                if (!inView) scroll.smoothScrollTo(0, top)
-            }
-        }
-
     init {
         clipChildren = false
         clipToPadding = false
@@ -293,10 +249,6 @@ internal class SideMenuView(
         // Rows don't grow when focused, so the room at both ends only has to cover their glow (RailGlowRoom)
         val glowRoom = if (neon) railGlowRoomPx() else 0
         scroll.setPadding(0, glowRoom, 0, glowRoom)
-        if (CoachMarkTargets.enabled) {
-            CoachMarkTargets.register(CoachMarkIds.MENU, column)
-            CoachMarkTargets.register(CoachMarkIds.PROFILE, profileRow)
-        }
     }
 
     private fun railGlowRoomPx(): Int {
@@ -338,8 +290,6 @@ internal class SideMenuView(
     /** Shows [model]; rows are reused by key so a focused row keeps focus */
     fun bind(model: SideMenuModel) {
         this.model = model
-        registerTarget(CoachMarkIds.MENU, column)
-        registerTarget(CoachMarkIds.PROFILE, profileRow)
         val keys = desiredKeys(model)
         if (keys != rowKeys) rebuildRows(model, keys)
         bindProfile(model)
@@ -383,7 +333,6 @@ internal class SideMenuView(
                 },
             )
         }
-        old.values.forEach { CoachMarkTargets.unregisterAll(it) }
         rowKeys = keys
         // A kid's rail has no Settings and pins nothing, so the list only needs its own height
         scroll.isFillViewport = !m.kidSession
@@ -412,7 +361,6 @@ internal class SideMenuView(
                         open = isOpen,
                     )
                     row.setOnClickListener { listener?.onSearchClick() }
-                    registerTarget(CoachMarkIds.SEARCH, row)
                 }
 
                 key == KEY_HOME -> {
@@ -424,7 +372,6 @@ internal class SideMenuView(
                         open = isOpen,
                     )
                     row.setOnClickListener { listener?.onHomeClick() }
-                    registerTarget(CoachMarkIds.HOME, row)
                 }
 
                 key == KEY_SETTINGS -> {
@@ -436,7 +383,6 @@ internal class SideMenuView(
                         open = isOpen,
                     )
                     row.setOnClickListener { listener?.onSettingsClick() }
-                    registerTarget(CoachMarkIds.SETTINGS, row)
                 }
 
                 key == KEY_MORE -> {
@@ -475,18 +421,10 @@ internal class SideMenuView(
                             badge = if (item is NavDrawerItem.Discover) m.badgeCount else 0,
                         )
                         row.setOnClickListener { listener?.onItemClick(i, item) }
-                        coachMarkId(item)?.let { registerTarget(it, row) }
                     }
                 }
             }
         }
-    }
-
-    private fun registerTarget(
-        id: String,
-        view: View,
-    ) {
-        if (CoachMarkTargets.enabled) CoachMarkTargets.register(id, view)
     }
 
     /**
@@ -638,15 +576,6 @@ internal class SideMenuView(
         private const val MORE_PREFIX = "more:"
 
         private fun itemKey(item: NavDrawerItem) = "item:" + item.id
-
-        /** What the coach-mark tour calls a pinned menu item; libraries are spotlit together */
-        private fun coachMarkId(item: NavDrawerItem): String? =
-            when (item) {
-                NavDrawerItem.Favorites -> CoachMarkIds.WATCHLIST
-                NavDrawerItem.Discover -> CoachMarkIds.REQUESTS
-                is ServerNavDrawerItem -> CoachMarkIds.LIBRARY_PREFIX + item.id
-                else -> null
-            }
     }
 }
 

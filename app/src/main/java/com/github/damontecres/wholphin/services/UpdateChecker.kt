@@ -133,7 +133,7 @@ class UpdateChecker
 
         /**
          * Returns a recently fetched release for [updateUrl] (e.g. from [maybePromptForUpdate]),
-         * avoiding a redundant GitHub API round-trip when the user accepts the update popup.
+         * avoiding a redundant GitHub API round-trip when the automatic update starts.
          */
         fun cachedLatestRelease(
             updateUrl: String,
@@ -154,13 +154,12 @@ class UpdateChecker
         val prompt: StateFlow<Release?> = _prompt
 
         /**
-         * WeaselFin: replaces upstream's toast. Checks for an update and, if there is one,
-         * offers it in a popup (see UpdatePrompt).
+         * Check for a newer release and queue its automatic update notice.
          *
          * Safe to call every time the app comes to the foreground. A release newer than the
-         * last one offered shows straight away; the same release shows again only after 12
-         * hours, so "Not now" means not now, and backing out of the system installer doesn't
-         * bounce straight back into the popup. Settings always shows "Install update".
+         * last one offered shows straight away. The same release waits 12 hours by default
+         * so backing out of the Android installer does not immediately restart the update.
+         * Settings still allows a manual retry.
          */
         suspend fun maybePromptForUpdate(updateUrl: String) {
             val pref = PreferenceManager.getDefaultSharedPreferences(context)
@@ -196,7 +195,7 @@ class UpdateChecker
             _prompt.value = latestRelease
         }
 
-        /** WeaselFin: closes the popup, whichever button was pressed. */
+        /** Clear the notice once the update page takes over. */
         fun dismissPrompt() {
             _prompt.value = null
         }

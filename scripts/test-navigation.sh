@@ -50,7 +50,6 @@ allprojects {
             'AppPreferencesSerializerTest',
             'ProfileImageCacheStartTest',
             'WhatsNewServiceTest',
-            'CoachMarkOverlayStartTest',
             'RequestActivityTest',
             'RequestsForegroundTest',
             'TitleProgressTest',

@@ -316,8 +316,8 @@ class RecommendedContentView(
         context: Context,
     ) : LinearLayout(context) {
         private val headerFit = FittedDetailHeaderLayout(context)
-        private val header = LibraryItemHeaderView(context)
         private val list = VerticalGridView(context)
+        private val header = LibraryItemHeaderView(context, cards = list)
         private val adapter = RowsAdapter()
         private var rows: List<HomeRowLoadingState> = emptyList()
         private var position = RowColumn(-1, -1)

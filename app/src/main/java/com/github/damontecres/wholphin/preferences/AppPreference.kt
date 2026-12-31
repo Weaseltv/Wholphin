@@ -718,13 +718,6 @@ sealed interface AppPreference<Pref, T> {
                 summary = R.string.user_guide_summary,
             )
 
-        /** Settings → Help: starts the coach-mark tour on Home */
-        val CoachMarkTour =
-            AppClickablePreference<AppPreferences>(
-                title = R.string.coach_settings_title,
-                summary = R.string.coach_settings_summary,
-            )
-
         val ClearImageCache =
             AppClickablePreference<AppPreferences>(
                 title = R.string.clear_image_cache,
@@ -1090,11 +1083,9 @@ val kidHiddenPreferences: Set<AppPreference<*, *>> =
 
 val basicPreferences =
     listOfNotNull(
-        // Help sits at the top, before Interface; the user guide is its first row
-        listOfNotNull(
-            AppPreference.UserGuide.takeIf { userGuideUrl() != null },
-            AppPreference.CoachMarkTour.takeIf { BuildConfig.COACH_MARK_TOUR_ENABLED },
-        ).takeIf { it.isNotEmpty() }?.let { PreferenceGroup(title = R.string.coach_help, preferences = it) },
+        userGuideUrl()?.let {
+            PreferenceGroup(title = R.string.settings_help, preferences = listOf(AppPreference.UserGuide))
+        },
         PreferenceGroup(
             title = R.string.ui_interface,
             preferences =

@@ -197,7 +197,6 @@ private class Trial(
             val vm = chooser()
             if (route == "chooser") return
             activity.whatsNewService.dismiss()
-            activity.coachMarkTour.end()
             vm.initiateQuickConnect(vm.server, null)
         }
         home(profile == "restricted")
@@ -242,7 +241,6 @@ private class Trial(
         val vm = chooser()
         if (mode == "prime") {
             activity.whatsNewService.dismiss()
-            activity.coachMarkTour.end()
             // Both accounts must be real saved chooser rows. Finish as the adult.
             vm.initiateQuickConnect(vm.server, null)
             home(true)

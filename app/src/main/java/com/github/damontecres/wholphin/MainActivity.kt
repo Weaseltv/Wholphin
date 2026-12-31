@@ -66,7 +66,6 @@ import com.github.damontecres.wholphin.services.WhatsNewService
 import com.github.damontecres.wholphin.services.hilt.AuthOkHttpClient
 import com.github.damontecres.wholphin.services.tvprovider.TvProviderSchedulerService
 import com.github.damontecres.wholphin.ui.CoilConfig
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.collectLatestIn
 import com.github.damontecres.wholphin.ui.components.isKidOrUnknown
 import com.github.damontecres.wholphin.ui.launchDefault
@@ -136,9 +135,6 @@ class MainActivity :
 
     @Inject
     lateinit var updateChecker: UpdateChecker
-
-    @Inject
-    lateinit var coachMarkTour: CoachMarkTour
 
     @Inject
     lateinit var whatsNewService: WhatsNewService
@@ -304,7 +300,6 @@ class MainActivity :
                     backdropService = backdropService,
                     updateChecker = updateChecker,
                     requestStatusRepository = requestStatusRepository,
-                    coachMarkTour = coachMarkTour,
                     whatsNewService = whatsNewService,
                     navDrawerService = navDrawerService,
                     homeSettingsService = homeSettingsService,
@@ -484,8 +479,6 @@ class MainActivity :
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) NavTiming.remoteAction()
         // Lists scroll steadily while an arrow key is held
         HeldKeys.onKeyEvent(event)
-        // The coach-mark tour takes the remote while it runs, so nothing moves underneath it
-        if (coachMarkTour.onKey(event)) return true
         // OK long-pressed by a phone remote app or adb arrives as one flagged event: open the long-click action
         if (injectedLongPress.onKey(event, currentFocus?.findFocus())) return true
         // Then the top page's own key handling (the old page-level onPreviewKeyEvent), then normal dispatch

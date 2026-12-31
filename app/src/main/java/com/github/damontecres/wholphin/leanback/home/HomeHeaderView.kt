@@ -27,6 +27,7 @@ import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.streamingProviderAccent
 import com.github.damontecres.wholphin.leanback.widget.card.CardImages
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
+import com.github.damontecres.wholphin.leanback.widget.text.PosterOverviewView
 import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
@@ -61,6 +62,7 @@ interface HomeRowsHeader {
 @SuppressLint("ViewConstructor")
 class HomeHeaderView(
     context: Context,
+    cards: View,
     var showLogo: Boolean,
     private val compactLogo: Boolean = false,
     private val compactDetails: Boolean = false,
@@ -86,7 +88,7 @@ class HomeHeaderView(
     private val details = FractionLinearLayout(context, if (neon) .92f else .6f)
     private val subtitle = AppCompatTextView(context)
     private val quickDetails = QuickDetailsView(context)
-    private val overview = AppCompatTextView(context)
+    private val overview = PosterOverviewView(context, cards)
     private val overviewSpacer = View(context)
     private var streaming: StreamingProviderHeaderView? = null
 
@@ -104,7 +106,6 @@ class HomeHeaderView(
         eyebrow.ellipsize = TextUtils.TruncateAt.END
         subtitle.maxLines = 1
         subtitle.ellipsize = TextUtils.TruncateAt.END
-        overview.ellipsize = TextUtils.TruncateAt.END
         if (compactDetails) {
             buildCompact()
         } else {
@@ -261,7 +262,7 @@ class HomeHeaderView(
             overview.maxLines = 1
             overview.applyTextStyle(NeonType.body())
             overview.setTextColor(0xFFFFFFFF.toInt())
-            overview.text = overviewText.orEmpty()
+            overview.bind(item?.id, overviewText)
             return
         }
 
@@ -275,7 +276,7 @@ class HomeHeaderView(
             overview.maxLines = if (twoLines) 2 else 3
             if (neon) overview.applyTextStyle(NeonType.body()) else overview.applyTextStyle(ControlTextStyle.of(TextRole.BODY_MEDIUM))
             overview.setTextColor(if (neon) 0xFFFFFFFF.toInt() else palette.onSurface)
-            overview.text = overviewText
+            overview.bind(item?.id, overviewText)
             (overview.layoutParams as LinearLayout.LayoutParams).topMargin = spacing
         } else {
             overview.visibility = GONE

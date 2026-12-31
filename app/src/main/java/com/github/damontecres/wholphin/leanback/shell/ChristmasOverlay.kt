@@ -22,7 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Fixed to the viewport, under the clock, notifications and tour. No focus, input or scrolling of its own. */
+/** Fixed to the viewport, under the clock and notifications. No focus, input or scrolling of its own. */
 @SuppressLint("ViewConstructor")
 internal class ChristmasOverlay(
     context: Context,

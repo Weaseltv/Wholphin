@@ -145,8 +145,8 @@ class LibraryGridView(
 ) : LinearLayout(context) {
     private val headerFrame = CollapsibleFrame(context)
     private val headerFit = FittedDetailHeaderLayout(context, reservedHeightDp = 0f)
-    val header = LibraryItemHeaderView(context)
     val grid = CardGridView(context)
+    val header = LibraryItemHeaderView(context, cards = grid)
     private val presenter = LibraryGridPresenter()
     private var options = ViewOptions()
     private var changesJob: Job? = null

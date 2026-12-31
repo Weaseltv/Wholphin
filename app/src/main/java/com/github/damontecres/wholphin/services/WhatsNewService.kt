@@ -85,8 +85,18 @@ private val notes1263 =
         "On shows with many seasons, the season buttons no longer slide over the side menu.",
     )
 
+private val notes1264 =
+    listOf(
+        "Home opens at the top after you install, update, or choose a profile.",
+        "Next Up & Continue Watching now opens with your episode in view.",
+        "Pause on a poster to read a long description as it scrolls up. Move away and back to read it again.",
+        "Future updates start automatically. Android may still ask you to confirm the installation.",
+        "We removed the in-app tour. You can still open the user guide from Settings.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.64" to notes1264,
         "1.2.63" to notes1263,
         "1.2.62" to notes1262,
         "1.2.61" to notes1261,
@@ -137,7 +147,6 @@ internal val WhatsNewNotes: Map<String, List<String>> =
                 "Home appears right away when you open WeaselPlex, then its rows update.",
                 "Your profiles show up right away when the app starts.",
                 "The Genres and Studios tabs stay as you left them when you switch tabs.",
-                "The WeaselPlex tour no longer starts by itself. Run it anytime from Settings → Help.",
             ),
         "1.2.48" to
             listOf(
@@ -164,19 +173,12 @@ internal val WhatsNewNotes: Map<String, List<String>> =
         // Owner 2026-11-04: v1.2.45 keeps v1.2.44's notes, since most viewers had not updated to v1.2.44 yet.
         "1.2.45" to notes1244,
         "1.2.44" to notes1244,
-        "1.2.43" to
-            listOf(
-                "New: a one-minute tour that shows you around Home, the side menu, your Watchlist, Requests and Settings.",
-                "Press OK to move on, BACK to go back, or Skip tour to leave.",
-                "Every account on your TV sees the tour once, including accounts you add later.",
-                "Watch it again anytime from Settings → Help → WeaselPlex tour.",
-            ),
     )
 
 /**
  * Shows What's New once after the app is updated. An install counts once: it is remembered by
  * the package's update time, so the next update (or Alpha install) shows it again. A fresh
- * install is not an update and shows nothing; new viewers get the tour instead.
+ * install shows nothing.
  */
 @Singleton
 class WhatsNewService

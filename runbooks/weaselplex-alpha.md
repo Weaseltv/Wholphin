@@ -59,39 +59,25 @@ Use ADB on the ThinkCentre (`justin-ThinkCentre-M73`) over the home network.
 Keep network debugging enabled on the Shield. The owner approves ADB
 authorization if prompted. Do not connect to the Shield over Tailscale.
 
-Run from the worktree containing the finished APK. The remote branch of this
-command transfers only the APK and removes the temporary copy on exit.
+Run from the worktree containing the finished APK. The helper uses the original
+APK on the ThinkCentre. From another worker it transfers only the APK and
+removes the temporary copy on exit.
 
 ```bash
 apk=app/build/outputs/apk/weaselfin/alpha/WeaselPlex-alpha-arm64-v8a.apk
-if [ "$(hostname)" = justin-ThinkCentre-M73 ]; then
-    export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
-    adb connect 192.168.0.24:5555 &&
-        adb -s 192.168.0.24:5555 install -r "$apk"
-else
-    ssh thinkcentre '
-        set -eu
-        test "$(hostname)" = justin-ThinkCentre-M73
-        export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
-        transfer=$(mktemp -d "$HOME/work/weaselplex-alpha.XXXXXXXX")
-        apk="$transfer/WeaselPlex-alpha-arm64-v8a.apk"
-        cleanup_alpha_transfer() {
-            rm -f -- "$apk"
-            rmdir -- "$transfer"
-        }
-        trap cleanup_alpha_transfer EXIT
-        cat > "$apk"
-        adb connect 192.168.0.24:5555
-        adb -s 192.168.0.24:5555 install -r "$apk"
-    ' < "$apk"
-fi
+./scripts/install-shield-alpha.sh "$apk"
 ```
+
+If ADB reports an authorization error, give the owner time to accept the
+debugging prompt. The helper waits **10 seconds** and retries the connection
+and in-place install once with the same APK. Do not pause for a reply before
+that retry. If it fails or a different error occurs, stop and report the
+problem. The owner resumes paused installs.
 
 When ADB returns **Success**, report the change and installation and hand the
 iteration back to the owner. Do not open the app, send remote input, inspect the
 launcher, take screenshots, query installed package metadata or test playback/
 D-pad behavior. Device diagnostics are only for actual connection/install errors.
-If the connection fails, stop and report it. The owner resumes paused installs.
 
 ## Optimized performance trials
 

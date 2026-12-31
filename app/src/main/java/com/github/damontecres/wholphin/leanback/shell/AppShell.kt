@@ -51,7 +51,6 @@ import com.github.damontecres.wholphin.services.SetupDestination
 import com.github.damontecres.wholphin.services.SetupNavigationManager
 import com.github.damontecres.wholphin.services.UpdateChecker
 import com.github.damontecres.wholphin.services.WhatsNewService
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.nav.HOME_INDEX
@@ -72,7 +71,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -83,7 +81,7 @@ import timber.log.Timber
  *
  * - setup layer: SetupDestination.Loading (spinner), the server list / profile chooser fragments
  *   (`leanback.setup.SetupScreens`), or the signed-in app layer, cross-fading over 700 ms like the old NavDisplay;
- * - app layer: backdrop, side menu, the pages ([NavHost]), the clock, request chips, the coach-mark tour.
+ * - app layer: backdrop, side menu, the pages ([NavHost]), the clock and request chips.
  *
  * The update and What's New popups are dialogs (their own windows). MainActivity creates one shell and forwards keys,
  * BACK and lifecycle; see `runbooks/no-compose/SHELL.md` for what screens get from it.
@@ -99,7 +97,6 @@ internal class AppShell(
         val backdropService: BackdropService,
         val updateChecker: UpdateChecker,
         val requestStatusRepository: RequestStatusRepository,
-        val coachMarkTour: CoachMarkTour,
         val whatsNewService: WhatsNewService,
         val navDrawerService: NavDrawerService,
         val homeSettingsService: HomeSettingsService,
@@ -113,7 +110,6 @@ internal class AppShell(
 
     private val context: Context = activity
     private val nav get() = deps.navigationManager
-    private val coachMarksEnabled = BuildConfig.COACH_MARK_TOUR_ENABLED
 
     // ---- Views ----
     val root = ShellRootLayout(context)
@@ -130,7 +126,6 @@ internal class AppShell(
     private var christmasPage: Destination? = null
     private var clockView: ClockView? = null
     private val chipLayer = FrameLayout(context)
-    private var coachOverlayView: CoachMarkOverlayView? = null
 
     private fun ensureMenu(): SideMenuView =
         menuView ?: SideMenuView(context).also { view ->
@@ -165,13 +160,6 @@ internal class AppShell(
                     Gravity.TOP or Gravity.END,
                 ),
             )
-        }
-
-    private fun ensureCoachOverlay(): CoachMarkOverlayView =
-        coachOverlayView ?: CoachMarkOverlayView(context, deps.coachMarkTour, deps.navigationManager).also { view ->
-            coachOverlayView = view
-            view.scope = activity.lifecycleScope
-            appLayer.addView(view, matchParent())
         }
 
     private fun ensureChristmas(): ChristmasOverlay? {
@@ -538,8 +526,6 @@ internal class AppShell(
         appScope = scope
         clearBackdrop()
         val menu = ensureMenu()
-        CoachMarkTargets.tour = deps.coachMarkTour.takeIf { coachMarksEnabled }
-        if (coachMarksEnabled) deps.coachMarkTour.rail = menu.coachMarkRail
         appLayer.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         fade(appLayer, true)
 
@@ -580,19 +566,14 @@ internal class AppShell(
 
         navHost.activate(nav.backStack.toList())
 
-        if (coachMarksEnabled) ensureCoachOverlay().start(scope)
         updatePrompt.start(scope)
-        val tourActive = if (coachMarksEnabled) deps.coachMarkTour.activeFlow else flowOf(false)
-        val kid = current.user.profileKind == ProfileKind.KID
-        // After an update: once, over Home, never for a kid profile or on top of the tour
-        whatsNew.start(scope, tourActive.map { it || kid })
+        if (current.user.profileKind != ProfileKind.KID) whatsNew.start(scope)
         chips =
             RequestChipHost(
                 host = chipLayer,
                 repository = deps.requestStatusRepository,
                 navigation = nav,
                 ownerRowId = current.user.rowId,
-                presentationBlocked = tourActive,
                 lifecycle = activity.lifecycle,
                 focusPage = { navHost.top?.let { navHost.focusTop(it, restoring = true, park = true) } },
             ).also { it.start(scope) }
@@ -611,12 +592,6 @@ internal class AppShell(
         chips = null
         updatePrompt.stop()
         whatsNew.stop()
-        if (coachMarksEnabled) {
-            coachOverlayView?.stop()
-            val rail = menuView?.coachMarkRail
-            if (rail != null && deps.coachMarkTour.rail === rail) deps.coachMarkTour.rail = null
-        }
-        CoachMarkTargets.tour = null
         appScope?.cancel()
         appScope = null
         menuViewModel = null

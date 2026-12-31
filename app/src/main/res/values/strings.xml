@@ -325,7 +325,7 @@
     <string name="kind_movie">Movie</string>
     <string name="kind_season">Season</string>
     <string name="kind_episode">Episode</string>
-    <string name="auto_check_for_updates">Automatically check for updates</string>
+    <string name="auto_check_for_updates">Automatically check for and install updates</string>
     <string name="auto_play_next_delay">Delay before playing next up</string>
     <string name="auto_play_next">Auto play next up</string>
     <string name="check_for_updates">Check for updates</string>
@@ -364,8 +364,7 @@
     <string name="skip_recap_behavior">Skip recap behavior</string>
     <string name="update_available">Update available</string>
     <string name="update_prompt_title">%1$s %2$s is available.</string>
-    <string name="update">Update</string>
-    <string name="not_now">Not now</string>
+    <string name="update_prompt_automatic">The update will start automatically.</string>
     <string name="update_url_summary">URL used to check for app updates</string>
     <string name="update_url">Update URL</string>
     <string name="font_size">Font size</string>
