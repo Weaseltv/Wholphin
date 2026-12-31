@@ -579,6 +579,7 @@ class TestMainActivityViewModel {
             assumeKidProfiles()
             setupMultiProfile()
             every { serverRepository.current } returns MutableStateFlow(currentUser)
+            every { profileChooserLock.carriesOnAfterExemptStop(any()) } returns true
 
             viewModel.appStart(null, fromBackground = true, exemptReturn = true)
             advanceUntilIdle()

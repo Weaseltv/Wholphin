@@ -126,6 +126,20 @@ class ProfileChooserLock
             if (!stoppedExempt) inBackground = true
         }
 
+        /**
+         * Whether the profile in use carries on when the app comes back from the external player or a transient activity.
+         * Asked on the stop, to keep its pages, and again on the return, to leave the profile screen out. With "Sign in
+         * automatically" off only the TV's one profile does, without a PIN: any other is picked again.
+         */
+        fun carriesOnAfterExemptStop(signInAutomatically: Boolean): Boolean =
+            signInAutomatically ||
+                (
+                    enabled && !multiProfile.value &&
+                        serverRepository.current.value
+                            ?.user
+                            ?.isProtected != true
+                )
+
         /** @return whether the coming restart returns from the external player or a transient activity */
         fun consumeExemptReturn(): Boolean {
             val value = stoppedExempt
