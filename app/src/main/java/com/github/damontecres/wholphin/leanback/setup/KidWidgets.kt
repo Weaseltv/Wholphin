@@ -336,7 +336,6 @@ internal class KidTileView(
     label: String?,
     sizeDp: Float = 150f,
     dashed: Boolean = false,
-    caption: String? = null,
     description: String? = label,
 ) : LinearLayout(context) {
     val surface = SetupSurface(context, kidTileStyle(dashed))
@@ -361,12 +360,6 @@ internal class KidTileView(
                     )
                 }
             }
-        caption?.let {
-            addView(
-                context.setupText(it, KidPalette.FAINT, Gravity.CENTER) { kidBody(13f) },
-                LayoutParams(context.dp(sizeDp + 24), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(14) },
-            )
-        }
         surface.onFocusVisual = { recolor(it) }
         recolor(false)
     }
@@ -379,28 +372,6 @@ internal class KidTileView(
                 else -> KidPalette.FAINT
             },
         )
-    }
-
-    fun setTileEnabled(enabled: Boolean) {
-        surface.isEnabled = enabled
-        recolor(surface.isFocused)
-    }
-}
-
-/** The thin "+" of an "add" tile (`KidPlus`) */
-internal class KidPlusView(
-    context: Context,
-    private val color: Int = KidPalette.MUTED,
-) : View(context) {
-    private val paint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeWidth = context.dpF(2.5f)
-            this.color = this@KidPlusView.color
-        }
-
-    override fun onDraw(canvas: Canvas) {
-        canvas.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), paint)
-        canvas.drawLine(0f, height / 2f, width.toFloat(), height / 2f, paint)
     }
 }
 

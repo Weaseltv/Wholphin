@@ -63,10 +63,6 @@ internal fun roleSpec(
     )
 }
 
-/** The slot's line height in sp, unchanged by a size override (`Text(fontSize = …)` without a new line height) */
-internal fun roleLineHeightSp(role: TextRole): Float =
-    if (AppTheme.useWeaselFonts) role.neonSp * role.neonLineHeight else role.stockLineHeightSp
-
 /** `NeonType` Exo 2 role (WeaselTV theme): size, weight, line height multiple, tracking in em */
 internal fun neonSpec(
     sizeSp: Float,

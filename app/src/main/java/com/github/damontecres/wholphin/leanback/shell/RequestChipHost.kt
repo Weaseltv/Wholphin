@@ -720,7 +720,6 @@ internal class RequestNotificationCardView(
             isFocusable = true
             isClickable = true
             gravity = Gravity.CENTER
-            maxLines = 1
             this@RequestNotificationCardView.label(this)
             background = box
             refresh()

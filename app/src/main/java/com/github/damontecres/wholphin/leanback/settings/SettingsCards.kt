@@ -297,13 +297,6 @@ internal object SettingsIcons {
         return loaded.mutate()
     }
 
-    /** A mutable copy of the icon [res], tinted [color] */
-    fun tinted(
-        context: Context,
-        res: Int,
-        color: Int,
-    ): Drawable? = drawable(context, res)?.also { it.setTint(color) }
-
     @Volatile
     private var crestResId: Int = -1
 

@@ -120,10 +120,6 @@ open class AppListItem
             overlineView.visibility = View.GONE
             supportingView.visibility = View.GONE
             addView(textColumn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            trailingSlot.addView(
-                trailingText,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-            )
             addView(
                 trailingSlot,
                 LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(8) },

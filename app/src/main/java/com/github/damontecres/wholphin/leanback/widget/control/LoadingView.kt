@@ -8,8 +8,6 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.os.Build
 import android.util.AttributeSet
-import android.view.Gravity
-import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ProgressBar

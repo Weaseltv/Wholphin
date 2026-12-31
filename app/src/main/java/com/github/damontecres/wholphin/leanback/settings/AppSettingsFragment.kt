@@ -247,7 +247,6 @@ class AppSettingsFragment : SettingsPageFragment() {
                     pageScope.launch(ExceptionHandler()) { preferenceDataStore.updateData { transform(it) } }
                 },
                 navigate = navigationManager::navigateTo,
-                onClickable = {},
                 hidden = ::hidden,
             )
         binder.special = { pref -> special(fragment, binder, pref) }

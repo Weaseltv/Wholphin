@@ -39,7 +39,6 @@ import com.github.damontecres.wholphin.ui.formatDuration
 import com.github.damontecres.wholphin.ui.roundSeconds
 import org.jellyfin.sdk.model.api.ImageType
 import java.util.UUID
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /*

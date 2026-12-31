@@ -40,8 +40,6 @@ internal class BackdropView(
     private val colors = DynamicColorView(context)
     private val image = BackdropImageView(context)
 
-    private var current: BackdropResult = BackdropResult.NONE
-    private var style: BackdropStyle = BackdropStyle.BACKDROP_DYNAMIC_COLOR
     private var loadedUrl: String? = null
     private var loaded = false
 
@@ -92,8 +90,6 @@ internal class BackdropView(
         backdrop: BackdropResult,
         backdropStyle: BackdropStyle,
     ) {
-        current = backdrop
-        style = backdropStyle
         val dynamic =
             backdrop.hasColors &&
                 (backdropStyle == BackdropStyle.BACKDROP_DYNAMIC_COLOR || backdropStyle == BackdropStyle.UNRECOGNIZED)
@@ -364,7 +360,6 @@ internal class BackdropView(
             }
             // ContentScale.Fit, Alignment.TopEnd
             val scale = minOf(vw / dw, vh / dh)
-            fitMatrix.reset()
             fitMatrix.setScale(scale, scale)
             val dx = if (layoutDirection == LAYOUT_DIRECTION_RTL) 0f else vw - dw * scale
             fitMatrix.postTranslate(dx, 0f)
