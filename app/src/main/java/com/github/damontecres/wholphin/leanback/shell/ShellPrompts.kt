@@ -329,6 +329,12 @@ internal class WhatsNewController(
     private var dialog: ShellDialog? = null
     private var job: Job? = null
 
+    // The glow extends a quarter of the icon size past each edge. Keep it inside the
+    // ImageView and the scrolling viewport, with the check centered on the first line.
+    private val checkSize = context.dp(17)
+    private val glowRoom = (checkSize + 3) / 4
+    private val textInset = glowRoom - context.dp(1.5f)
+
     fun start(
         scope: CoroutineScope,
         blocked: Flow<Boolean>,
@@ -364,6 +370,8 @@ internal class WhatsNewController(
         val column =
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                // The notes extend into the start padding to fit the checkmark glow.
+                clipToPadding = false
                 setPadding(context.dp(26), context.dp(27), context.dp(26), context.dp(25))
             }
         column.addView(
@@ -394,7 +402,7 @@ internal class WhatsNewController(
             list.addView(
                 bullet(note, yellow),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = context.dp(14)
+                    topMargin = context.dp(14) - textInset
                 },
             )
         }
@@ -413,7 +421,9 @@ internal class WhatsNewController(
             }
         column.addView(
             notes,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = -glowRoom
+            },
         )
         // As in the mockup: a dark fill and white OK; the yellow border and glow come from the button's own focus
         // style under the yellow accent
@@ -465,7 +475,6 @@ internal class WhatsNewController(
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.TOP
-                clipChildren = false
             }
         val icon =
             object : ImageView(context) {
@@ -473,7 +482,7 @@ internal class WhatsNewController(
 
                 override fun onDraw(canvas: Canvas) {
                     // The mockup's faint glow around each check
-                    val r = minOf(width, height) * .75f
+                    val r = checkSize * .75f
                     glow.shader =
                         RadialGradient(
                             width / 2f,
@@ -487,13 +496,12 @@ internal class WhatsNewController(
                     super.onDraw(canvas)
                 }
             }.apply {
+                setPadding(glowRoom, glowRoom, glowRoom, glowRoom)
                 setImageResource(R.drawable.lb_shell_ic_check_circle)
                 imageTintList = ColorStateList.valueOf(yellow)
             }
-        row.addView(
-            icon,
-            LinearLayout.LayoutParams(context.dp(17), context.dp(17)).apply { topMargin = context.dpF(1.5f).toInt() },
-        )
+        val size = checkSize + 2 * glowRoom
+        row.addView(icon, LinearLayout.LayoutParams(size, size))
         row.addView(
             TextView(context).apply {
                 this.text = text
@@ -501,7 +509,10 @@ internal class WhatsNewController(
                 if (AppTheme.isNeon) setLineHeightPx(context.spToPx(20f))
                 setTextColor(withAlpha(NeonColors.TEXT, .93f))
             },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(10) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = context.dp(10) - glowRoom
+                topMargin = textInset
+            },
         )
         return row
     }

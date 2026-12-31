@@ -214,7 +214,9 @@ class HomeFragment : DestinationFragment() {
         }
         if (state === homeState && rowsView != null && !deferredSubmitPending) return
         homeState = state
-        when (val loading = state.loadingState) {
+        val loading =
+            if (rowsView == null && state.waitingForTopRow()) LoadingState.Loading else state.loadingState
+        when (loading) {
             is LoadingState.Error -> {
                 deferredSubmitPending = false
                 show(STATE_ERROR) {
@@ -606,6 +608,16 @@ class HomeFragment : DestinationFragment() {
             return current.empty
         }
     }
+}
+
+/** Rows arrive in parallel. Keep the loading view until we know which row should get the first focus. */
+private fun HomeState.waitingForTopRow(): Boolean {
+    if (loadingState != LoadingState.Success || refreshState != LoadingState.Loading || settings.owner?.kid == true) return false
+    for (row in homeRows) {
+        if (!row.completed) return true
+        if (row is HomeRowLoadingState.Success && row.items.isNotEmpty()) return false
+    }
+    return false
 }
 
 /** Keep the adjacent service strip reachable with DOWN even before the post following first draw. */
