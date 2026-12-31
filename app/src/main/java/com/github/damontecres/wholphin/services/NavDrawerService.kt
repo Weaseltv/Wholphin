@@ -5,6 +5,7 @@ import androidx.annotation.VisibleForTesting
 import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.data.ServerPreferencesDao
 import com.github.damontecres.wholphin.data.ServerRepository
+import com.github.damontecres.wholphin.data.isIdentity
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.data.model.NavDrawerPinnedItem
 import com.github.damontecres.wholphin.data.model.NavPinType
@@ -82,7 +83,7 @@ class NavDrawerService
                 )
                 try {
                     if (user != null && userDto != null && user.id == userDto.id) {
-                        updateNavDrawer(user, userDto, discoverActive)
+                        loadNavDrawer(user, userDto, discoverActive)
                     } else {
                         _state.update { NavDrawerItemState() }
                     }
@@ -220,6 +221,27 @@ class NavDrawerService
                 showToast(context, "Couldn't save server library order; will retry on the next load")
             }
             return ordered
+        }
+
+        /**
+         * [updateNavDrawer], again if the session epoch went up during it. The epoch follows right after the user it is for
+         * ([ServerRepository.sessionEpoch]), so a read for a new user can start just before that and be dropped, and nothing
+         * else asks again. Only while [user] is still signed in: a session that ended is never read for with the
+         * credentials of the next one.
+         */
+        private suspend fun loadNavDrawer(
+            user: JellyfinUser,
+            userDto: UserDto,
+            discoverActive: Boolean,
+        ) {
+            while (true) {
+                try {
+                    return updateNavDrawer(user, userDto, discoverActive)
+                } catch (ex: Exception) {
+                    if (!ex.isStaleSession() || !serverRepository.current.value.isIdentity(user.serverId, user.id)) throw ex
+                    Timber.d("The session changed while reading the libraries, reading them again")
+                }
+            }
         }
 
         /**
