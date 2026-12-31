@@ -36,6 +36,8 @@ done; wait
   test run over two workers, or a separate thread or subagent on each worker.
 - Run one heavy job at a time per worker, under that worker's lock
   (`flock /tmp/thinkcentre-build.lock`). Only when every suitable worker is busy may a job wait.
+  Run the check above again right before you wait, and every five minutes while you wait: on
+  2026-12-31 a release build sat in a queue while the ThinkCentre was idle.
 - Move code through GitHub only: push the branch, then make a new worktree on the other worker.
   Never change one branch on two machines at once, and never copy credentials between machines.
 - Remove what you made on the other worker when you are done, and say in your report which worker
@@ -203,6 +205,23 @@ adb -s 192.168.0.24:5555 install -r "$apk"
   the app unopened for the owner.
 - If the connection fails, stop and report the problem. A paused install
   stays paused until the owner resumes it.
+
+### Fast releases: never repeat a check on the same code (added 2026-12-31)
+
+The owner needs a fix released the same day. Tests that already passed on identical code add
+waiting, not safety.
+
+- **Same code, same result.** Compare trees, not commits:
+  `git rev-parse <tested commit>^{tree} <release commit>^{tree}`. When both lines match, use the
+  earlier result and name it in your report. Run a check again only when the code, the tools or
+  the check itself changed, or when the earlier run failed or is incomplete.
+- **The pre-release check may run before the merge**, on the PR head. It counts for the merge commit when
+  the trees match. Its test files may be split over two workers when every file has a result.
+- **Do independent work at the same time**, on different workers: the signed build, the notes,
+  emulator checks, the guide.
+- **Report the time.** Every release report says how long it took from the owner's request to live, the
+  slowest step with its minutes, and how long it waited for a machine or another agent. If a
+  step repeated something or waited needlessly, fix the script or this file in the same task.
 
 ### Stable releases
 
