@@ -76,8 +76,18 @@ private val notes1262 =
         "Fixes for playback, Search, and the Requests list.",
     )
 
+private val notes1263 =
+    listOf(
+        "The regular WeaselPlex icon is back. If your home screen still shows the Christmas icon, restart your device.",
+        "Right after you choose a profile, the side menu shows your libraries and Search looks through them.",
+        "Changing audio or subtitles while you watch no longer leaves the video stuck.",
+        "Pressing Play on a playlist now plays its videos, starting with the first one.",
+        "On shows with many seasons, the season buttons no longer slide over the side menu.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.63" to notes1263,
         "1.2.62" to notes1262,
         "1.2.61" to notes1261,
         // v1.2.60 (Advanced Settings crash fix) shipped the same day as v1.2.59, so most viewers
