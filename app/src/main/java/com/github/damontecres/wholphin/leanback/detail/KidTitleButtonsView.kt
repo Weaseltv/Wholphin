@@ -60,7 +60,6 @@ class KidTitleButtonsView(
 ) : ActionButtonRow(context, spacingDp = 22f, glowRoomDp = 0f) {
     private var play: KidPlay? = null
     private var actions: List<KidAction> = emptyList()
-    private var onWatchlist = false
     private var keyPressed = false
 
     private val playButton = KidPlayButton(context, accent) { play?.let(onPlay) }
@@ -90,7 +89,6 @@ class KidTitleButtonsView(
     ) {
         val hadPlay = this.play != null
         this.play = play
-        this.onWatchlist = onWatchlist
         if (play != null) {
             playButton.bind(play)
             playButton.visibility = View.VISIBLE

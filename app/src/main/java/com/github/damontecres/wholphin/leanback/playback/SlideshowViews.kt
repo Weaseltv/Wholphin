@@ -2,7 +2,6 @@ package com.github.damontecres.wholphin.leanback.playback
 
 import android.app.Dialog
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint

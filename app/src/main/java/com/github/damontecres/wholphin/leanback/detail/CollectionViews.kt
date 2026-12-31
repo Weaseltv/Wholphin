@@ -11,8 +11,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.drawable.toBitmap
 import coil3.asDrawable
 import coil3.imageLoader
@@ -25,43 +23,29 @@ import com.github.damontecres.wholphin.data.filter.DefaultFilterOptions
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
-import com.github.damontecres.wholphin.leanback.theme.ControlBorder
 import com.github.damontecres.wholphin.leanback.theme.ControlColors
 import com.github.damontecres.wholphin.leanback.theme.ControlStyles
 import com.github.damontecres.wholphin.leanback.theme.ControlSurfaceStyle
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
-import com.github.damontecres.wholphin.leanback.theme.NeonSections
-import com.github.damontecres.wholphin.leanback.theme.NeonType
-import com.github.damontecres.wholphin.leanback.theme.PageStyle
-import com.github.damontecres.wholphin.leanback.theme.TextRole
-import com.github.damontecres.wholphin.leanback.theme.applyNeonEyebrow
-import com.github.damontecres.wholphin.leanback.theme.applyTextStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.provideNeonAccent
 import com.github.damontecres.wholphin.leanback.theme.streamingProviderAccent
 import com.github.damontecres.wholphin.leanback.theme.typeAccent
-import com.github.damontecres.wholphin.leanback.widget.card.CardImages
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton
 import com.github.damontecres.wholphin.leanback.widget.control.CircularProgressView
 import com.github.damontecres.wholphin.leanback.widget.text.GenreTextView
-import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
 import com.github.damontecres.wholphin.leanback.widget.text.OverviewTextView
 import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggles
-import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
 import com.github.damontecres.wholphin.leanback.widget.text.reportDetailActionHeight
 import com.github.damontecres.wholphin.preferences.UserPreferences
-import com.github.damontecres.wholphin.services.StreamingCollections
 import com.github.damontecres.wholphin.services.StreamingQuickList
 import com.github.damontecres.wholphin.ui.components.StreamingTypeFilters
 import com.github.damontecres.wholphin.ui.components.TypeFilterOption
-import com.github.damontecres.wholphin.ui.components.itemKindLabel
 import com.github.damontecres.wholphin.ui.data.MovieSortOptions
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.detail.collection.CollectionState
-import com.github.damontecres.wholphin.ui.isNotNullOrBlank
-import org.jellyfin.sdk.model.api.BaseItemKind
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -659,19 +643,6 @@ internal open class RestoringFocusColumn(
         return super.onRequestFocusInDescendants(direction, previouslyFocusedRect)
     }
 }
-
-/** Placeholder text view helper for collection pieces */
-internal fun plainText(
-    context: Context,
-    role: TextRole,
-): TextView =
-    AppCompatTextView(context).apply {
-        applyTextStyle(
-            com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
-                .of(role),
-        )
-        setTextColor(AppTheme.palette.onSurface)
-    }
 
 /** The height of a header box on other themes (`HeaderUtils.height`, plus its paddings) */
 internal fun ViewGroup.fixHeaderHeight(

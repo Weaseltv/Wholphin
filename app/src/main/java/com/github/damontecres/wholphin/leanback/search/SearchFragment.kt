@@ -28,8 +28,6 @@ import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.widget.card.BannerCardView
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardGridCallbacks
-import com.github.damontecres.wholphin.leanback.widget.card.CardGridConfig
-import com.github.damontecres.wholphin.leanback.widget.card.CardGridView
 import com.github.damontecres.wholphin.leanback.widget.card.CardImages
 import com.github.damontecres.wholphin.leanback.widget.card.CardPresenter
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
@@ -39,7 +37,6 @@ import com.github.damontecres.wholphin.leanback.widget.card.CardViewPool
 import com.github.damontecres.wholphin.leanback.widget.card.GridCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PersonCardView
 import com.github.damontecres.wholphin.leanback.widget.card.PlaceholderRowView
-import com.github.damontecres.wholphin.leanback.widget.card.RowTitleView
 import com.github.damontecres.wholphin.leanback.widget.card.SeasonCardView
 import com.github.damontecres.wholphin.leanback.widget.card.cardPresenter
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton
@@ -71,7 +68,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
 import timber.log.Timber

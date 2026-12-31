@@ -368,7 +368,6 @@ class FilterMenuController<F, O : FilterBy<F, *>>(
     ) {
         val menu = AppDropdownMenu(button, containerColor = AppTheme.palette.surfaceAtElevation(5f))
         var job: Job? = null
-        private var values: List<FilterValueOption>? = null
         private val removeRow: DropdownMenuItemView
         private val removeDivider: View
         private val valueRows = mutableListOf<Pair<FilterValueOption, DropdownMenuItemView>>()
@@ -424,7 +423,6 @@ class FilterMenuController<F, O : FilterBy<F, *>>(
                             emptyList()
                         }
                     if (nested !== this@NestedMenu) return@launch
-                    values = result
                     showValues(result)
                 }
         }

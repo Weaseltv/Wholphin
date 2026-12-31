@@ -101,7 +101,6 @@ class FolderContentView(
         set(value) {
             if (field != value) {
                 field = value
-                gridPresenter.watchlistLibraries = value
                 grid?.refresh()
             }
         }
@@ -111,7 +110,6 @@ class FolderContentView(
         set(value) {
             if (field != value) {
                 field = value
-                gridPresenter.resolvedLibraryIds = value
                 if (value.isNotEmpty()) grid?.refresh()
             }
         }
@@ -132,7 +130,6 @@ class FolderContentView(
     var pageStyle: PageStyle = PageStyle()
         set(value) {
             field = value
-            gridPresenter.pageStyle = value
             grid?.refresh()
         }
 
@@ -199,9 +196,6 @@ class FolderContentView(
 
     private inner class FolderGridPresenter : CardPresenter<BaseItem>() {
         var viewOptions: ViewOptions = ViewOptions()
-        var pageStyle: PageStyle = PageStyle()
-        var watchlistLibraries: List<Library>? = null
-        var resolvedLibraryIds: Map<UUID, UUID> = emptyMap()
 
         override fun create(
             parent: ViewGroup,
@@ -438,9 +432,6 @@ class FolderContentView(
         val g = grid ?: return
         val optionsChanged = gridPresenter.viewOptions != options
         gridPresenter.viewOptions = options
-        gridPresenter.pageStyle = pageStyle
-        gridPresenter.watchlistLibraries = watchlistLibraries
-        gridPresenter.resolvedLibraryIds = resolvedLibraryIds
         gridPage?.viewOptions = options
         updateDetailsHeader(options)
         val topPadding = if (neon) 24f else 16f

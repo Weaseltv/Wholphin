@@ -31,7 +31,6 @@ import com.github.damontecres.wholphin.leanback.theme.PageStyle
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyNeonEyebrow
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
-import com.github.damontecres.wholphin.leanback.theme.applyTextStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.dpF
 import com.github.damontecres.wholphin.leanback.theme.resolveNeonScope
@@ -116,7 +115,6 @@ class PlaylistDetailsFragment : DetailPageFragment() {
             onChooseVersion = { _, _ -> },
             onChooseTracks = {},
             onClearChosenStreams = {},
-            onClickRemoveFromNextUp = {},
             onRemoveFromPlaylist = viewModel::removeFromPlaylist,
         )
     }

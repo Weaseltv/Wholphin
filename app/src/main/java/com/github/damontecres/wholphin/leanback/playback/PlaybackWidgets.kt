@@ -49,7 +49,6 @@ internal object PlaybackColors {
     const val BLACK_25 = 0x40000000
     const val BLACK_50 = 0x80000000.toInt()
     const val BLACK_60 = 0x99000000.toInt()
-    const val BLACK_75 = 0xBF000000.toInt()
     const val GOLDEN_YELLOW = 0xFFDAB440.toInt()
 
     /** tv-material3 `surfaceColorAtElevation`: primary tinted over surface by the elevation */

@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.View
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -278,11 +277,4 @@ internal class DpadSeekOverlayView(
                 .start()
         }
     }
-}
-
-/** A plain view helper: hide a view without leaving it focusable */
-internal fun View.setShownNow(show: Boolean) {
-    animate().cancel()
-    alpha = 1f
-    visibility = if (show) View.VISIBLE else View.GONE
 }

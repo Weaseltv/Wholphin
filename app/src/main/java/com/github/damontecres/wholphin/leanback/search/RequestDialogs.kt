@@ -20,7 +20,6 @@ import com.github.damontecres.wholphin.leanback.theme.ControlStyles
 import com.github.damontecres.wholphin.leanback.theme.ControlSurfaceStyle
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
-import com.github.damontecres.wholphin.leanback.theme.applyTextStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.widget.card.AvailabilityIndicatorView
 import com.github.damontecres.wholphin.leanback.widget.control.AppButton

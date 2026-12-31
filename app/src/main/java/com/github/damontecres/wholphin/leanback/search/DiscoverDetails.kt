@@ -71,7 +71,6 @@ import java.util.Locale
 import java.util.UUID
 
 // Focus rows of the old detail pages (their `position`)
-internal const val DISCOVER_HEADER_ROW = 0
 internal const val DISCOVER_PEOPLE_ROW = 2
 internal const val DISCOVER_SIMILAR_ROW = 4
 internal const val DISCOVER_RECOMMENDED_ROW = 5

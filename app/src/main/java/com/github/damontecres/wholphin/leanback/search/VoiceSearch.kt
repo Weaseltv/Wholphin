@@ -103,7 +103,6 @@ internal class VoiceSearch(
             minimumWidth = context.dp(40)
             setGlyph(R.string.fa_microphone, sizeSp = BUTTON_ICON_FONT_SP, boxDp = 40f)
             contentDescription = context.getString(R.string.voice_search)
-            layoutParams = LinearLayout.LayoutParams(context.dp(40), context.dp(40))
             setOnClickListener { onClick() }
         }
 

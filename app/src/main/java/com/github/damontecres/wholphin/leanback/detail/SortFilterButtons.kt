@@ -294,7 +294,6 @@ class FilterButton(
         private val context = button.context
         private val menu = AppDropdownMenu(button, containerColor = AppTheme.palette.surfaceAtElevation(5f))
         private val valueRows = mutableListOf<Pair<DropdownMenuItemView, FilterValueOption>>()
-        private var values: List<FilterValueOption>? = null
         private val removeSlot = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         private val valuesSlot = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -324,7 +323,6 @@ class FilterButton(
             menu.show()
             fragment.viewLifecycleOwner.lifecycleScope.launch(ExceptionHandler()) {
                 val loaded = getPossibleValues(option)
-                values = loaded
                 showLoaded(loaded)
             }
         }

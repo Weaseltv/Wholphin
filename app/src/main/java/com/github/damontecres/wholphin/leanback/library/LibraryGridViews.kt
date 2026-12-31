@@ -29,7 +29,6 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeCardAppearance
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.ApprovedCollectionCardAppearanceView
-import com.github.damontecres.wholphin.leanback.theme.ControlColors
 import com.github.damontecres.wholphin.leanback.theme.ControlScales
 import com.github.damontecres.wholphin.leanback.theme.ControlStyles
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
