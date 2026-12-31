@@ -7,30 +7,46 @@
 - No production secrets in the repo.
 - Live TV and Music were deleted from this app on 2026-11-12 (v1.2.48): the owner will never use them. Leave them out of audits, plans and reviews, and if an upstream merge brings their code back, remove it again. Theme songs, music videos and playlists are kept.
 
-## Machines: work on the machine the thread was opened on (owner, 2026-10-12)
+## Machines: use every free worker, never queue (owner, 2026-12-30)
 
-The owner works on this project from four T3 machines and spreads threads between
-them to balance load: the VPS (`srv1160496`, `100.72.23.45`), the ThinkCentre
-(`justin-ThinkCentre-M73`, SSH alias `thinkcentre`, `100.87.100.109`), the
-OVH worker (`t3-ovh`, SSH alias `t3-ovh`, `100.115.38.48`; added 2026-10-31) and
-the owner's laptop (`dell-laptop`, SSH alias `dell-laptop`, `100.117.114.40`; added
-2026-12-29).
-None is the default. Follow these rules even when Notion is unavailable or has
-not been read.
+The owner pays for several workers to speed work up and never have queuing. Any thread may use any
+of them for any part of its job, without asking. This replaces the 2026-10-12 rule that kept a
+thread's work on the machine it was opened on. If an old branch, plan, runbook, Notion page or
+thread still says that, this section wins.
 
-- Edit, build and test on the machine the owner opened the thread on. Check
-  `hostname` if unsure. For Shield installs, send the finished APK to the
-  ThinkCentre and run ADB there as described below.
+| Worker (`hostname`) | SSH alias | Size | Use it for |
+|---|---|---|---|
+| `dell-laptop` (`100.117.114.40`) | `dell-laptop` | 12 CPUs, 12 GB | builds, tests, emulators |
+| `justin-ThinkCentre-M73` (`100.87.100.109`) | `thinkcentre` | 8 CPUs, 15 GB | builds, tests, emulators |
+| `t3-ovh` (`100.115.38.48`) | `t3-ovh` | 6 CPUs, 11 GB, small disk | builds, tests, emulators |
+| `srv1160496`, the T3 VPS (`100.72.23.45`) | `srv1160496` | 4 CPUs, 15 GB, no KVM | builds and tests, no emulators |
+
+- Before a heavy job (a full build, a test suite, an emulator), look at all four and start it on a
+  free one. Never wait for a busy machine's build lock while another suitable worker is free:
+
+```bash
+check='echo "$(hostname): load $(cut -d" " -f1 /proc/loadavg) of $(nproc) CPUs, $(free -g | awk "/^Mem/{print \$7}") GB memory free, $(df -h / | awk "END{print \$4}") disk free, build lock $(flock -n /tmp/thinkcentre-build.lock true && echo free || echo busy)"'
+bash -c "$check"
+for h in dell-laptop thinkcentre t3-ovh srv1160496; do
+  ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$h" "$check" 2>/dev/null || echo "$h: no answer (normal for the machine you are on)" &
+done; wait
+```
+
+- Split work that doesn't depend on each other: one branch's checks per worker, modules of a long
+  test run over two workers, or a separate thread or subagent on each worker.
+- Run one heavy job at a time per worker, under that worker's lock
+  (`flock /tmp/thinkcentre-build.lock`). Only when every suitable worker is busy may a job wait.
+- Move code through GitHub only: push the branch, then make a new worktree on the other worker.
+  Never change one branch on two machines at once, and never copy credentials between machines.
+- Remove what you made on the other worker when you are done, and say in your report which worker
+  ran what.
+- Rules that send a kind of job to a specific machine still apply: Shield installs go through the
+  ThinkCentre as described below, and release signing happens only where the key already is.
+- Never build or test on production (NC1).
 - Identify a machine by hostname, never by matching an IP address to
   documentation: addresses get reused. 135.148.43.25 was the old production
   server until 2026-10-27 and is now t3-ovh.
-- Never move a thread's work to another machine. That includes falling back
-  when a build or ADB connection fails, the machine is busy, or an old procedure
-  or Notion log names another machine. Stop and report instead. Move work only
-  when the owner says so for that task.
-- Routine cross-machine actions are the git refresh below and the finished
-  APK transfer and Shield install through the ThinkCentre. Keep the source
-  and build on the thread's machine.
+- Follow these rules even when Notion is unavailable or has not been read.
 
 ### Keep all four machines' code current
 
@@ -62,7 +78,7 @@ The owner's Windows PC is `desktop-gualr4f` (`100.72.194.48`) on the same
 Tailscale network. It has no SSH, so never try `ssh`/`scp`, and never send files
 as T3 thread attachments instead. When the owner asks for files on their PC
 (for example "save to `C:\Users\justi\Desktop\...`"), send them with Taildrop
-from the thread's machine:
+from any worker:
 
 ```bash
 tailscale file cp <file> [<file> ...] desktop-gualr4f:
@@ -117,7 +133,7 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
 - The no-launch/no-input/no-screen-capture rules under "Fast Alpha iteration" below are about the
   owner's own Alpha verification. They don't apply to guide work on this Shield.
 - Reach it only over ADB from the ThinkCentre (`ssh thinkcentre`, then
-  `adb -s 192.168.0.24:5555`), not over Tailscale. Build on the thread's machine and copy the APK
+  `adb -s 192.168.0.24:5555`), not over Tailscale. Build on any free worker and copy the APK
   to the ThinkCentre under `~/work/`.
 - The guide capture build (`scripts/build-alpha.sh --guide-capture`, which never sets
   `FLAG_SECURE`) is never published and never built as a release (Gradle refuses).
@@ -166,7 +182,7 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
 - Use the ThinkCentre (`justin-ThinkCentre-M73`) for all household Shield installs,
   including routine Alpha updates. Use the home network at `192.168.0.24:5555`.
   Do not use the Shield's Tailscale address.
-- Build on the thread's machine with `./scripts/build-alpha.sh` or reuse the
+- Build on any free worker with `./scripts/build-alpha.sh` or reuse the
   intended arm64 Alpha APK if already built. From another worker, copy only
   that APK under `~/work/` on `thinkcentre` and run the install there through SSH.
   On the ThinkCentre itself, use the original APK. See the
@@ -232,7 +248,7 @@ Guide: in `weaseltv-guides` (`~/work/weaseltv/weaseltv-guides`), run `tools/rele
   1. GitHub release `vX.Y.Z` exists with those asset names and is the repo **Latest** release.
   2. `curl -sI https://theweasel.tv/fin` redirects to that release's `WeaselFin-release.apk` (via `.../releases/latest/download/...`).
   3. In-app updater can see `vX.Y.Z` (plain title).
-- Do not use the removed GitHub Actions Create release workflow; build and sign on the thread's machine (VPS, ThinkCentre or t3-ovh, each with the release key and the WholphinExtensions / ffmpeg packages wired).
+- Do not use the removed GitHub Actions Create release workflow; build and sign on a free worker that has the key (VPS, ThinkCentre or t3-ovh, each with the release key and the WholphinExtensions / ffmpeg packages wired).
 - Do not tell the owner a "VPS website APK still needs refreshing" after a correct Latest GitHub publish — `/fin` already tracks Latest.
 
 ## Close builds when you finish: memory (owner, 2026-10-22)
