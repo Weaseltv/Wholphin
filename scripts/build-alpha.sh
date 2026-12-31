@@ -8,6 +8,7 @@ Usage: scripts/build-alpha.sh [--abi ABI] [--install ADB_SERIAL] [--guide-captur
 Build WeaselPlex Alpha for your Shield without tagging or publishing a release.
 Defaults to arm64-v8a. Supported ABIs: arm64-v8a, armeabi-v7a, x86_64.
 --install connects to a network ADB target and replaces the Alpha app.
+The household Shield uses the ThinkCentre and retries once after 10 seconds if authorization is pending.
 No tests, lint, device launch or visual checks are run.
 --optimized enables R8 and disables Android debugging for performance tests.
 The Alpha identity, signing key and settings stay the same.
@@ -61,7 +62,8 @@ if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" && -d "$HOME/Android/
     export ANDROID_HOME="$HOME/Android/Sdk"
 fi
 command -v python3 >/dev/null || { echo "python3 is required to read APK metadata" >&2; exit 1; }
-if [[ -n "$alpha_device" ]]; then
+shield_serial=192.168.0.24:5555
+if [[ -n "$alpha_device" && "$alpha_device" != "$shield_serial" ]]; then
     command -v adb >/dev/null || { echo "adb must be on PATH for --install" >&2; exit 1; }
 fi
 if [[ "$guide_capture" == true ]]; then
@@ -117,7 +119,9 @@ cp -- "$alpha_source" "$alpha_apk"
     git status --short
 } > "$alpha_apk.build.txt"
 printf '\nAlpha APK: %s\nBuild record: %s.build.txt\n' "$alpha_apk" "$alpha_apk"
-if [[ -n "$alpha_device" ]]; then
+if [[ "$alpha_device" == "$shield_serial" ]]; then
+    ./scripts/install-shield-alpha.sh "$alpha_apk"
+elif [[ -n "$alpha_device" ]]; then
     if [[ "$alpha_device" == *:* ]]; then
         adb connect "$alpha_device"
     fi

@@ -176,7 +176,7 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
   Keep failed samples out of timing comparisons. Do not switch builds or clear app
   data to try again against the same services.
 
-### Shield installs via the ThinkCentre (owner, 2026-12-13)
+### Shield installs via the ThinkCentre (owner, 2026-12-31)
 
 - Before installing from an existing thread, fetch and read the **Shield install**
   section of `git show origin/weaselfin:runbooks/weaselplex-alpha.md`. Use it
@@ -189,21 +189,18 @@ for. Taildrop files *from* the PC arrive with `tailscale file get <dir>`.
   that APK under `~/work/` on `thinkcentre` and run the install there through SSH.
   On the ThinkCentre itself, use the original APK. See the
   [Alpha runbook](runbooks/weaselplex-alpha.md#shield-install) for commands.
-- With `apk` set to the APK path on the ThinkCentre, run
-
-```bash
-export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
-adb connect 192.168.0.24:5555
-adb -s 192.168.0.24:5555 install -r "$apk"
-```
-
+- Run `./scripts/install-shield-alpha.sh "$apk"` from the worker with the finished APK.
+- If ADB reports that authorization is pending or the Shield is unauthorized,
+  **wait 10 seconds and retry automatically once** with the same APK. Give the
+  owner time to accept the prompt before pausing or asking them to resume.
+  This applies even when following older instructions without the retry.
 - Retain the shared Alpha debug signing key and install in place to preserve
   login and settings. Never uninstall or clear data to work around a signing
   mismatch. The owner approves ADB authorization if prompted.
 - Remove the temporary transfer copy after installation. Leave the original
   build in the worktree. For Alpha verification, stop at `Success` and leave
   the app unopened for the owner.
-- If the connection fails, stop and report the problem. A paused install
+- If the retry fails or a different connection error occurs, stop and report the problem. A paused install
   stays paused until the owner resumes it.
 
 ### Fast releases: never repeat a check on the same code (added 2026-12-31)
