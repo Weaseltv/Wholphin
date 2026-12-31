@@ -18,7 +18,7 @@ import java.time.LocalDate
 import java.time.Month
 import kotlin.math.min
 
-/** In-app artwork follows the device calendar. The launcher icon and banner belong to the installed APK. */
+/** In-app artwork only, following the device calendar. The launcher icon and banner stay the regular ones all year. */
 internal object Christmas {
     private const val SUPPORTED = BuildConfig.FLAVOR == "weaselfin"
     private val listeners = mutableSetOf<(Boolean) -> Unit>()
