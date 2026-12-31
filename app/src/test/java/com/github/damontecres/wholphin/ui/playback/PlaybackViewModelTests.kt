@@ -64,6 +64,7 @@ import io.mockk.verify
 import io.mockk.verifyOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -97,6 +98,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.ConnectException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -315,6 +317,7 @@ class PlaybackViewModelTests {
             .getCancellationException()
             .cause
             ?.let { throw it }
+        (viewModel.state.value.loading as? LoadingState.Error)?.exception?.let { throw it }
         return viewModel
     }
 
@@ -659,6 +662,49 @@ class PlaybackViewModelTests {
             val episode = BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.EPISODE)
             Assert.assertEquals(listOf(episode.id, next.id), queueFor(episode, listOf(episode, next)))
             Assert.assertEquals(listOf(movie.id, movie2.id), queueFor(movie, listOf(movie, movie2)))
+        }
+
+    /** Opens [destination] and lets it settle without throwing what its start failed with */
+    private fun TestScope.open(destination: Destination): PlaybackViewModel {
+        val viewModel = create(destination)
+        testScheduler.advanceUntilIdle()
+        return viewModel
+    }
+
+    @Test
+    fun `A video that can't be looked up shows the error and the next one plays`() =
+        runTest(testDispatcher) {
+            setupPreferences { }
+            val offline = ConnectException("offline")
+            coEvery { mockUserLibraryApi.getItem(movie.id) } throws offline
+            coEvery { mockUserLibraryApi.getItem(movie2.id) } returns successResponse(movie2)
+
+            val failed = open(Destination.Playback(movie.id, 0L)).state.value.loading
+            Assert.assertTrue("Still $failed", failed is LoadingState.Error)
+            Assert.assertEquals(offline, (failed as LoadingState.Error).exception)
+
+            Assert.assertEquals(LoadingState.Success, open(Destination.Playback(movie2.id, 0L)).state.value.loading)
+        }
+
+    @Test
+    fun `A failure to queue what comes next leaves the video playing`() =
+        runTest(testDispatcher) {
+            setupPreferences { }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+            coEvery { mockPlaylistCreator.createFrom(any(), any(), any(), any(), any(), any(), any()) } throws
+                ConnectException("offline")
+            Assert.assertEquals(LoadingState.Success, open(Destination.Playback(movie.id, 0L)).state.value.loading)
+        }
+
+    @Test
+    fun `Leaving while a video is looked up is not an error`() =
+        runTest(testDispatcher) {
+            setupPreferences { }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } coAnswers { awaitCancellation() }
+            val viewModel = open(Destination.Playback(movie.id, 0L))
+            viewModel.viewModelScope.cancel()
+            testScheduler.advanceUntilIdle()
+            Assert.assertFalse(viewModel.state.value.loading is LoadingState.Error)
         }
 
     @Test

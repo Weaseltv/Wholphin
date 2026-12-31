@@ -252,7 +252,15 @@ class PlaybackViewModel
                         keepScreenOnService.keepScreenOn(false)
                         disconnectPlayer()
                     }
-                    init()
+                    try {
+                        init()
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.e(ex, "Error starting playback of %s", destination)
+                        // A video that started plays on when only what comes after it couldn't be loaded
+                        _state.update { if (it.loading == LoadingState.Success) it else it.copy(loading = LoadingState.Error(ex)) }
+                    }
                 }
         }
 
