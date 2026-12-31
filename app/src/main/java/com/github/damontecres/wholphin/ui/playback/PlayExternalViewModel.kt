@@ -363,7 +363,7 @@ class PlayExternalViewModel
                 } catch (_: CancellationException) {
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error during external playback of %s", itemId)
-                    state.update { it.copy(loading = LoadingState.Error(ex)) }
+                    fail(LoadingState.Error(ex))
                 }
             }
         }
@@ -378,13 +378,22 @@ class PlayExternalViewModel
          */
         fun mayLaunch(): Boolean {
             if (kidContentGuard.isCurrent(playbackPermit)) return true
-            state.update { it.copy(loading = LoadingState.Error(context.getString(R.string.kid_content_playback_refused))) }
+            fail(LoadingState.Error(context.getString(R.string.kid_content_playback_refused)))
             return false
         }
 
         fun reportException(ex: Exception) {
             Timber.e(ex, "Error launching activity")
-            state.update { it.copy(loading = LoadingState.Error(ex)) }
+            fail(LoadingState.Error(ex))
+        }
+
+        /**
+         * The player isn't running any more, so the next video may start it. The error goes first: a page that sees a
+         * prepared video that wasn't launched launches it.
+         */
+        private fun fail(error: LoadingState.Error) {
+            state.update { it.copy(loading = error) }
+            launched.update { false }
         }
 
         companion object {
