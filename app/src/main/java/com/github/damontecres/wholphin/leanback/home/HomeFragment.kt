@@ -292,7 +292,7 @@ class HomeFragment : DestinationFragment() {
     ) {
         val theme = AppTheme.theme
         val rows = HomeRowsView(context)
-        val header = HomeHeaderView(context, showLogo = false)
+        val header = HomeHeaderView(context, cards = rows, showLogo = false)
     }
 
     /** The focused card while the rows were replaced by a loading or error page */

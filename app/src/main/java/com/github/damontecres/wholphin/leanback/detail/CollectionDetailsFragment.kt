@@ -433,6 +433,7 @@ class CollectionDetailsFragment : DetailPageFragment() {
             val header =
                 HomeHeaderView(
                     ctx,
+                    cards = contentBox,
                     showLogo = preferences.appPreferences.interfacePreferences.showLogos,
                     box =
                         HeaderDimens.HeaderBox(

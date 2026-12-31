@@ -489,6 +489,7 @@ class FolderContentView(
         val headerView =
             HomeHeaderView(
                 context,
+                cards = container,
                 showLogo = prefs.interfacePreferences.showLogos,
                 compactLogo = true,
                 compactDetails = neon,

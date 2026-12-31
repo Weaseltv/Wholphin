@@ -24,6 +24,7 @@ import com.github.damontecres.wholphin.leanback.theme.applyTextStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.streamingProviderAccent
 import com.github.damontecres.wholphin.leanback.widget.card.CardImages
+import com.github.damontecres.wholphin.leanback.widget.text.PosterOverviewView
 import com.github.damontecres.wholphin.leanback.widget.text.QuickDetailsView
 import com.github.damontecres.wholphin.leanback.widget.text.TitleOrLogoView
 import com.github.damontecres.wholphin.leanback.widget.text.logoUrlFor
@@ -83,9 +84,11 @@ internal open class FractionColumn(
  */
 class LibraryItemHeaderView(
     context: Context,
+    private val cards: View,
 ) : FrameLayout(context) {
     private class NormalViews(
         context: Context,
+        cards: View,
     ) {
         val root = FractionColumn(context)
         val eyebrow = TextView(context)
@@ -94,7 +97,7 @@ class LibraryItemHeaderView(
         val details = FractionColumn(context)
         val episodeName = episodeNameView(context)
         val quickDetails = QuickDetailsView(context)
-        val overview = TextView(context)
+        val overview = PosterOverviewView(context, cards)
         val overviewSpace = Space(context)
 
         init {
@@ -115,6 +118,7 @@ class LibraryItemHeaderView(
 
     private class CompactViews(
         context: Context,
+        cards: View,
     ) {
         val root = FractionColumn(context)
         val eyebrow = TextView(context)
@@ -123,7 +127,7 @@ class LibraryItemHeaderView(
         val title = TextView(context)
         val episode = episodeNameView(context)
         val quick = QuickDetailsView(context)
-        val overview = TextView(context)
+        val overview = PosterOverviewView(context, cards)
 
         init {
             // Compact: Column(spacing 2) { eyebrow; Row(spacing 12, 92 %) { logo / title; episode }; QuickDetails; overview (92 %) }
@@ -151,13 +155,13 @@ class LibraryItemHeaderView(
     }
 
     private fun ensureNormal(): NormalViews =
-        normalViews ?: NormalViews(context).also {
+        normalViews ?: NormalViews(context, cards).also {
             normalViews = it
             addView(it.root, LayoutParams(MATCH, WRAP))
         }
 
     private fun ensureCompact(): CompactViews =
-        compactViews ?: CompactViews(context).also {
+        compactViews ?: CompactViews(context, cards).also {
             compactViews = it
             addView(it.root, LayoutParams(MATCH, WRAP))
         }
@@ -262,8 +266,7 @@ class LibraryItemHeaderView(
             c.overview.applyTextStyle(NeonType.body())
             c.overview.setTextColor(0xFFFFFFFF.toInt())
             c.overview.maxLines = 1
-            c.overview.ellipsize = android.text.TextUtils.TruncateAt.END
-            c.overview.text = overviewText.orEmpty()
+            c.overview.bind(item?.id, overviewText)
             return
         }
         compactViews?.root?.visibility = GONE
@@ -295,8 +298,7 @@ class LibraryItemHeaderView(
             if (neon) n.overview.applyTextStyle(NeonType.body()) else n.overview.applyTextRole(TextRole.BODY_MEDIUM)
             n.overview.setTextColor(if (neon) 0xFFFFFFFF.toInt() else palette.onSurface)
             n.overview.maxLines = if (isEpisode) 2 else 3
-            n.overview.ellipsize = android.text.TextUtils.TruncateAt.END
-            n.overview.text = overviewText
+            n.overview.bind(item?.id, overviewText)
             val targetWidth = if (neon) MATCH else context.dp(400)
             val ovLp = n.overview.layoutParams as LinearLayout.LayoutParams
             if (ovLp.width != targetWidth) {
