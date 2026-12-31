@@ -85,8 +85,18 @@ private val notes1263 =
         "On shows with many seasons, the season buttons no longer slide over the side menu.",
     )
 
+private val notes1264 =
+    listOf(
+        "Home opens at the top after you install, update, or choose a profile.",
+        "Next Up & Continue Watching now opens with your episode in view.",
+        "Pause on a poster to read a long description as it scrolls up. Move away and back to read it again.",
+        "Future updates start automatically. Android may still ask you to confirm the installation.",
+        "We removed the in-app tour. You can still open the user guide from Settings.",
+    )
+
 internal val WhatsNewNotes: Map<String, List<String>> =
     mapOf(
+        "1.2.64" to notes1264,
         "1.2.63" to notes1263,
         "1.2.62" to notes1262,
         "1.2.61" to notes1261,
