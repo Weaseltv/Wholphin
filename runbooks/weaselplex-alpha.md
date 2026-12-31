@@ -32,7 +32,7 @@ explicitly requests them. Compilation and the helper's existing Alpha-package an
 native-dependency safeguards remain. Do not gate an Alpha install on a clean tree,
 commit, PR, merge or CI result. Track finalized changes afterward.
 
-Build on the machine the thread was opened on, from the branch containing
+Build on any free worker (see `AGENTS.md`), from the branch containing
 the change. Skip this step if the intended Alpha APK is already built.
 
 ```bash
