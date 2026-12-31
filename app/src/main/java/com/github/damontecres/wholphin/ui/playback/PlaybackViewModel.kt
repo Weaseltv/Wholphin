@@ -949,10 +949,13 @@ class PlaybackViewModel
                     // Kid content rules (review round 3): every stream (re)creation, whether first start, audio or subtitle
                     // change, quality change or retry, gets its own fresh permit, checked right before it is installed
                     val streamPermit = kidContentGuard.playbackPermit(api, item.id)
-                    withContext(WholphinDispatchers.Main) {
-                        player.stop()
-                        preloadManager.stop("stream-replaced", preloadOwner)
-                    }
+                    val playWhenReady =
+                        withContext(WholphinDispatchers.Main) {
+                            player.playWhenReady.also {
+                                player.stop()
+                                preloadManager.stop("stream-replaced", preloadOwner)
+                            }
+                        }
                     if (!kidContentGuard.isCurrent(streamPermit)) return@withContext
                     preloadManager.prepare(playback, mediaUrl, preferences.appPreferences, positionMs, preloadOwner)
                     withContext(WholphinDispatchers.Main) {
@@ -1045,6 +1048,10 @@ class PlaybackViewModel
                             player.addListener(it)
                             this@PlaybackViewModel.trackChangeListener = it
                         }
+                        // The stop above left the player idle: load the new stream, playing or paused as before. MpvPlayer
+                        // also paused when it stopped, which ExoPlayer doesn't.
+                        player.prepare()
+                        if (player is MpvPlayer) player.playWhenReady = playWhenReady
 
                         if (subtitleIndex != null) {
                             viewModelScope.launchIO { loadSubtitleDelay() }
