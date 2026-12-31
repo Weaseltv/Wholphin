@@ -115,7 +115,6 @@ class TrailerReturnTest {
                         backdropService = mockk(relaxed = true),
                         updateChecker = mockk(relaxed = true),
                         requestStatusRepository = mockk(relaxed = true),
-                        coachMarkTour = mockk(relaxed = true),
                         whatsNewService = mockk(relaxed = true),
                         navDrawerService = mockk(relaxed = true),
                         homeSettingsService = mockk(relaxed = true),

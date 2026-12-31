@@ -103,7 +103,6 @@ class HomeInteractionTest {
         every { home.requireContext() } returns activity
         every { home.preferences } returns UserPreferences(AppPreferences.getDefaultInstance(), null)
         ReflectionHelpers.setField(home, "viewModel\$delegate", lazyOf(model))
-        home.coachMarkTour = mockk(relaxed = true)
         home.isTopScreen = true
         root = home.onCreateView(activity.layoutInflater, null, null) as FrameLayout
         every { home.view } returns root

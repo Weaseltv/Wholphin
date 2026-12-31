@@ -32,7 +32,6 @@ import com.github.damontecres.wholphin.leanback.widget.text.enabledDisplayToggle
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
 import com.github.damontecres.wholphin.ui.components.ErrorViewModel
@@ -50,7 +49,6 @@ import com.github.damontecres.wholphin.util.RequestPager
 import dagger.hilt.android.AndroidEntryPoint
 import org.jellyfin.sdk.model.api.BaseItemKind
 import java.lang.ref.WeakReference
-import javax.inject.Inject
 
 /**
  * Home (no-Compose rewrite of ui/main/HomePage.kt): the loading page, the error page with Try again, a kids Home that
@@ -70,9 +68,6 @@ class HomeFragment : DestinationFragment() {
     private val viewModel: HomeViewModel by viewModels()
     private val playlistViewModel: AddPlaylistViewModel by viewModels()
     private val errorViewModel: ErrorViewModel by viewModels()
-
-    @Inject
-    lateinit var coachMarkTour: CoachMarkTour
 
     private lateinit var root: FrameLayout
     private var rowsView: HomeRowsView? = null
@@ -115,9 +110,6 @@ class HomeFragment : DestinationFragment() {
         shownVisit = viewModel.navigationManager.homeVisit
         viewModel.shown.renderWhileVisible { render(it) }
         preferencesFlow.collectWhileStarted { applyPreferences(it) }
-        coachMarkTour.pendingFlow.collectWhileStarted { if (it) rowsView?.checkTour() }
-        coachMarkTour.homeRowReadyFlow.collectWhileStarted { rowsView?.checkTour() }
-        coachMarkTour.homeToTopFlow.collectWhileStarted { if (it) rowsView?.onTourHomeToTop() }
     }
 
     override fun onStart() {
@@ -238,7 +230,7 @@ class HomeFragment : DestinationFragment() {
                     deferredSubmitPending = false
                     show(STATE_KID_EMPTY) { homeEmpty(keys != null) }
                 } else {
-                    val opening = rowsView?.isLaidOut != true && carriedPosition == null && keys == null && !coachMarkTour.pending
+                    val opening = rowsView?.isLaidOut != true && carriedPosition == null && keys == null
                     val rows = showRows()
                     rows.libraries = state.libraries
                     val all = state.homeRows
@@ -309,7 +301,6 @@ class HomeFragment : DestinationFragment() {
         rows.pageStyle = pageStyle
         rows.splitHomeTitles = true
         rows.showClock = prefs.interfacePreferences.showClock
-        rows.coachMarkTour = coachMarkTour
         rows.callbacks = Callbacks()
         rows.setHeader(
             opening.header.apply {

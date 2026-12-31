@@ -44,7 +44,6 @@ import com.github.damontecres.wholphin.util.Version
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -166,8 +165,8 @@ internal class ShellDialog(
     }
 }
 
-/** Shared by the automatic update notice and the tour. Only the controller can start an install. */
-internal fun updatePromptPanel(
+/** The button-free notice shown before an automatic update. */
+private fun updatePromptPanel(
     context: Context,
     version: Version,
 ): ShellPanel {
@@ -263,9 +262,8 @@ internal class UpdatePromptController(
 }
 
 /**
- * What's New once after an update, over Home (the old `WhatsNewPrompt`). It waits while the tour runs (or is about to),
- * while the update popup is up, and away from Home, then shows a moment (1 s) after Home settles so it doesn't flash
- * over a page that is still opening. Never for a kid profile.
+ * What's New shows once after an update, one second after Home settles with no update notice open.
+ * The shell only starts it for adult profiles.
  */
 internal class WhatsNewController(
     private val context: Context,
@@ -282,16 +280,13 @@ internal class WhatsNewController(
     private val glowRoom = (checkSize + 3) / 4
     private val textInset = glowRoom - context.dp(1.5f)
 
-    fun start(
-        scope: CoroutineScope,
-        blocked: Flow<Boolean>,
-    ) {
+    fun start(scope: CoroutineScope) {
         stop()
         val onHome = navigationManager.backStackFlow.map { it.lastOrNull() is Destination.Home }
         job =
             scope.launch {
-                combine(service.entry, updateChecker.prompt, onHome, blocked) { entry, prompt, home, block ->
-                    entry != null && home && !block && prompt == null
+                combine(service.entry, updateChecker.prompt, onHome) { entry, prompt, home ->
+                    entry != null && home && prompt == null
                 }.distinctUntilChanged()
                     .collectLatest { clear ->
                         if (clear) {

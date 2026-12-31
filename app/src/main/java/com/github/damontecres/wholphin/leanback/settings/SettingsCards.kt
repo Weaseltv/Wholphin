@@ -271,7 +271,6 @@ internal interface SettingsStandalone
 /** The stroke icons of the phone design (`res/drawable/lb_settings_ic_*.xml`, white, tinted in code) and the crest */
 internal object SettingsIcons {
     val HELP = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_help
-    val TOUR = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_play_circle
     val INTERFACE = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_tv
     val PLAYBACK = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_play
     val PROFILE = com.github.damontecres.wholphin.R.drawable.lb_settings_ic_person

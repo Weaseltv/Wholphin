@@ -11,7 +11,7 @@ adds what the shell does around your screens.
 | Layer | What |
 |---|---|
 | setup layer | `SetupDestination.Loading` (spinner), `ServerList` / `UserList` fragments from `leanback.setup.SetupScreens`, or the app layer; 700 ms cross-fades between them, like the old NavDisplay |
-| app layer (signed in) | `BackdropView`, `SideMenuView`, the pages (`NavHost`, container `R.id.lb_shell_pages`), the clock, request chips, the coach-mark tour overlay |
+| app layer (signed in) | `BackdropView`, `SideMenuView`, the pages (`NavHost`, container `R.id.lb_shell_pages`), the clock and request chips |
 | own windows | the update popup and What's New (`ShellPrompts.kt`) |
 
 The app layer exists only while the setup destination is `AppContent(current)`. Leaving it (profile chooser, server
@@ -91,22 +91,9 @@ shows until the next setup screen.
 - RIGHT from the menu calls your `onScreenFocus(restoring = true)`.
 - Up/Down/Left never leave the menu. BACK with More expanded collapses it.
 
-### Coach-mark tour (HOME)
-
-```kotlin
-CoachMarkTargets.register(CoachMarkIds.HOME_HEADER, headerView)   // once the header exists
-CoachMarkTargets.register(CoachMarkIds.HOME_ROW, rowView)         // the row focus is on; again when it changes
-CoachMarkTargets.unregisterAll(view)                              // when a view goes away
-```
-
-Inject `CoachMarkTour` (singleton): set `homeRowReady = true` once the starting row (Trending Movies) has focus, or
-when there is no such row, while `pendingFlow` is true; when `homeToTopFlow` turns true, go back to the top row and
-set `homeToTop = false`. The tour takes the remote itself while it runs (keys never reach your page). The menu's
-targets and scrolling are the shell's.
-
 ## 4. Keys and BACK
 
-- Key order: coach-mark tour → your `onPreviewKeyEvent(event)` (only while focus is inside your page, as Compose
+- Key order: your `onPreviewKeyEvent(event)` (only while focus is inside your page, as Compose
   preview handlers were) → normal View dispatch.
 - BACK: your `onBackPressed()` first (return true to consume an inner step). `OnBackPressedCallback`s you register
   with `viewLifecycleOwner` also run before the shell. Then the shell: More expanded → collapse it; on Home with the

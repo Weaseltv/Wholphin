@@ -16,8 +16,6 @@ import com.github.damontecres.wholphin.data.model.ApprovedHomeLayout
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
-import com.github.damontecres.wholphin.data.model.JustWatchHomeList
-import com.github.damontecres.wholphin.leanback.shell.CoachMarkTargets
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.PageStyle
@@ -38,8 +36,6 @@ import com.github.damontecres.wholphin.leanback.widget.text.focusClearancePx
 import com.github.damontecres.wholphin.services.HomeRowConfigDisplay
 import com.github.damontecres.wholphin.services.PerfFeatures
 import com.github.damontecres.wholphin.services.PerfTrace
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkIds
-import com.github.damontecres.wholphin.ui.coachmark.CoachMarkTour
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.main.KidRowFocus
 import com.github.damontecres.wholphin.ui.main.settings.Library
@@ -197,9 +193,6 @@ class HomeRowsView(
 
     lateinit var callbacks: HomeRowsCallbacks
 
-    /** The shell's coach-mark tour, when this flavor has one (Home only) */
-    var coachMarkTour: CoachMarkTour? = null
-
     /** The row being reordered (Streaming Services): its kicker says how, keys move the card */
     var reorder: HomeRowReorder? = null
         set(value) {
@@ -327,14 +320,12 @@ class HomeRowsView(
 
     /** Use [header] above the rows (default: none until set) */
     fun setHeader(header: HomeRowsHeader) {
-        this.header?.let { CoachMarkTargets.unregisterAll(it.view) }
         this.header = header
         headerFit.removeAllViews()
         headerFit.addView(header.view)
         (header as? HomeHeaderView)?.pageStyle = pageStyle
         headerBound = false
         bindHeader()
-        CoachMarkTargets.register(CoachMarkIds.HOME_HEADER, headerFit)
     }
 
     /**
@@ -410,7 +401,6 @@ class HomeRowsView(
         leaveEmptiedRow()
         bindHeader()
         takeFirstFocus()
-        checkTour()
     }
 
     /**
@@ -468,10 +458,7 @@ class HomeRowsView(
             firstFocused = true
             rowKeys?.let { kidRowFocus.onFocusedRow(first, it) }
             bindHeader()
-            if (oldRow != first) {
-                registerCoachRow()
-                column.requestLayout()
-            }
+            if (oldRow != first) column.requestLayout()
             focusRow(first, force = true)
             return
         }
@@ -595,7 +582,6 @@ class HomeRowsView(
         callbacks.onFocusPosition(newPosition)
         bindHeader()
         if (rowChanged) {
-            registerCoachRow()
             if (oldRow < 0 && newPosition.row == firstContent && !keyed) {
                 // First measure already computed the header budget for firstContent; onRowMeasured handles any delta.
             } else if (isInLayout || grid.isInLayout || column.isInLayout) {
@@ -754,64 +740,9 @@ class HomeRowsView(
         }
     }
 
-    // Coach-mark tour --------------------------------------------------------------------------------------------------
-
-    /** The view registered as the tour's HOME_ROW target */
-    private var coachRowTarget: View? = null
-
-    private fun registerCoachRow(holder: RowHolder? = rowViewAt(position.row)) {
-        if (!CoachMarkTargets.enabled || holder == null) return
-        val target = holder.cardRow?.strip ?: holder.placeholder ?: return
-        if (target === coachRowTarget) return
-        coachRowTarget?.let { CoachMarkTargets.unregister(CoachMarkIds.HOME_ROW, it) }
-        coachRowTarget = target
-        // The tour spotlights the focused row's posters, leaving room above them for its card
-        CoachMarkTargets.register(CoachMarkIds.HOME_ROW, target)
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        if (header != null) CoachMarkTargets.register(CoachMarkIds.HOME_HEADER, headerFit)
-        coachRowTarget?.let { CoachMarkTargets.register(CoachMarkIds.HOME_ROW, it) }
-    }
-
     override fun onDetachedFromWindow() {
         cancelServiceDwell()
-        CoachMarkTargets.unregister(CoachMarkIds.HOME_HEADER, headerFit)
-        coachRowTarget?.let { CoachMarkTargets.unregister(CoachMarkIds.HOME_ROW, it) }
         super.onDetachedFromWindow()
-    }
-
-    /**
-     * The WeaselPlex tour starts on Trending Movies, the same row for everyone: focus its first poster's row, so the
-     * details at the top match it too. Without that row, it starts on the focused row once the rows have loaded.
-     */
-    fun checkTour() {
-        val tour = coachMarkTour?.takeIf { CoachMarkTargets.enabled } ?: return
-        if (!tour.pending || tour.homeRowReady) return
-        // After Home's own first focus, which would otherwise take it back
-        if (!firstFocused && takeFocus) return
-        val chartRow =
-            rows.indexOfFirst {
-                hasContent(it) &&
-                    ((it as HomeRowLoadingState.Success).rowType as? HomeRowConfig.JustWatch)?.list == JustWatchHomeList.TRENDING_MOVIES
-            }
-        val loaded = rows.isNotEmpty() && rows.all { it.completed }
-        if (chartRow >= 0) {
-            focusRow(chartRow, force = true)
-            tour.homeRowReady = true
-        } else if (loaded) {
-            tour.homeRowReady = true
-        }
-    }
-
-    /** Once the tour is closed, Home goes back to its top row */
-    fun onTourHomeToTop() {
-        val tour = coachMarkTour ?: return
-        if (!tour.homeToTop) return
-        tour.homeToTop = false
-        val first = rows.indexOfFirst(::hasContent)
-        if (first >= 0) focusRow(first, force = true)
     }
 
     // Alignment --------------------------------------------------------------------------------------------------------
@@ -952,7 +883,7 @@ class HomeRowsView(
     ) : RecyclerView.ViewHolder(container) {
         val cardRow: CardRowView? = if (type == TYPE_CARDS) CardRowView(container.context) else null
         private val pending = if (type == TYPE_PENDING) PendingPosterRowView(container.context) else null
-        val placeholder: PlaceholderRowView? = if (type == TYPE_PLACEHOLDER) PlaceholderRowView(container.context) else null
+        private val placeholder: PlaceholderRowView? = if (type == TYPE_PLACEHOLDER) PlaceholderRowView(container.context) else null
         private var boundKey: Any? = null
 
         init {
@@ -1029,7 +960,6 @@ class HomeRowsView(
                     container.setPadding(0, 0, 0, 0)
                 }
             }
-            if (index == this@HomeRowsView.position.row) registerCoachRow(this)
         }
 
         private fun bindCards(
@@ -1155,11 +1085,6 @@ class HomeRowsView(
             saveSelection()
             cardRow?.strip?.adapter = null
             boundKey = null
-            val target = cardRow?.strip ?: placeholder
-            if (target != null && target === coachRowTarget) {
-                CoachMarkTargets.unregister(CoachMarkIds.HOME_ROW, target)
-                coachRowTarget = null
-            }
         }
     }
 

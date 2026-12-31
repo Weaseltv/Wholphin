@@ -73,8 +73,8 @@ real ready/failed/4K payload substitutions were not proven by that Test.
   the chip appears must not accidentally activate it. Several updates should
   batch rather than stack separate popups.
 - [ ] **Safe timing:** while an update is expected, try playback, a dialog,
-  typing in Search, the screensaver or the tour. Chips wait for safe browsing;
-  interrupting a visible chip must not silently lose that update.
+  typing in Search or the screensaver. Chips wait for safe browsing.
+  Interrupting a visible chip must not silently lose that update.
 - [ ] **Restart and wake:** dismiss an update, restart Alpha and confirm it
   does not replay. Let another tracked request finish while Alpha is closed;
   reopening should catch up. Sleep/wake and temporary internet loss should

@@ -8,7 +8,7 @@ Where things are (`app/src/main/java/com/github/damontecres/wholphin/leanback/`)
 
 | Package | What | Notes |
 |---|---|---|
-| `shell` | `MainActivity` content, `NavHost` (one fragment per back-stack entry), side menu, backdrop, setup layer, tour, update / What's New prompts, request chips, `ScreenFactory`, `DestinationFragment` | [SHELL.md](SHELL.md) |
+| `shell` | `MainActivity` content, `NavHost` (one fragment per back-stack entry), side menu, backdrop, setup layer, update / What's New prompts, request chips, `ScreenFactory`, `DestinationFragment` | [SHELL.md](SHELL.md) |
 | `theme` | `AppTheme`/`AppPalette` (all nine themes), `NeonColors`, `TextRole`, `Accents.kt` (`PageStyle`, section/type accents), Neon card and control recipes | |
 | `widget.card` | every card, `CardRowView`, `CardGridView`, image helpers, `clipToOwnHeight`, `requestSelectedFocus`, `AvatarImages` | [WIDGETS-CARDS.md](WIDGETS-CARDS.md) |
 | `widget.control`, `.dialog`, `.text` | buttons, tabs, inputs, dialogs, context menu, item info, loading/error, text widgets | [WIDGETS-CONTROLS.md](WIDGETS-CONTROLS.md) |

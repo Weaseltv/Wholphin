@@ -42,7 +42,6 @@ import com.github.damontecres.wholphin.ui.nav.Destination
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -55,7 +54,7 @@ private const val REQUEST_SUBMISSION_TIMEOUT_MILLIS = 6_000L
 /**
  * The request status chips (the old `RequestChipHost`): a nonmodal card in the bottom end corner when a request is
  * ready or has news, and a short "Request sent" confirmation. Never over playback, a dialog (the window loses
- * focus), text entry or the tour; a chip hidden by one of those is not used up.
+ * focus) or text entry. A hidden chip is not used up.
  *
  * The card takes focus when it appears (after 500 ms, so navigation settles), OK only counts 700 ms after it appeared,
  * BACK closes it, and it closes itself 10 seconds after the last button press. While it is up the remote stays on it:
@@ -67,7 +66,6 @@ internal class RequestChipHost(
     private val repository: RequestStatusRepository,
     private val navigation: NavigationManager,
     private val ownerRowId: Int,
-    private val presentationBlocked: Flow<Boolean>,
     private val lifecycle: Lifecycle,
     /** Gives focus back to the page when the view focused before the chip has gone */
     private val focusPage: () -> Unit,
@@ -78,7 +76,6 @@ internal class RequestChipHost(
     val environment = MutableStateFlow(0)
 
     private var state = RequestsState()
-    private var blocked = false
     private val progressHost = Any()
 
     // Per request scope
@@ -127,10 +124,9 @@ internal class RequestChipHost(
         coroutineScope = scope
         jobs +=
             scope.launch {
-                combine(repository.state, presentationBlocked, environment) { s, b, _ -> s to b }
-                    .collect { (s, b) ->
-                        state = s
-                        blocked = b
+                combine(repository.state, environment) { current, _ -> current }
+                    .collect { current ->
+                        state = current
                         evaluate()
                     }
             }
@@ -168,8 +164,7 @@ internal class RequestChipHost(
     private val chipFocused get() = card?.hasFocus() == true
 
     private fun pageSafe(): Boolean =
-        state.ownerRowId == ownerRowId && state.connected && windowFocused && resumed && !playback &&
-            !textInputActive && !blocked
+        state.ownerRowId == ownerRowId && state.connected && windowFocused && resumed && !playback && !textInputActive
 
     private fun candidates(): List<RequestEvent> {
         val deliveredKeys = state.notifications.delivered.mapTo(mutableSetOf()) { it.requestPresentationKey() }
