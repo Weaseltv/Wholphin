@@ -6,7 +6,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -96,8 +95,6 @@ private const val MAX_EPISODE_SETTLE_ATTEMPTS = 3
  */
 @AndroidEntryPoint
 class SeriesOverviewFragment : DetailPageFragment() {
-    private val destinationOverview get() = requireDestination<Destination.SeriesOverview>()
-
     private val viewModel: SeriesViewModel by viewModels(
         extrasProducer = {
             defaultViewModelCreationExtras.withCreationCallback<SeriesViewModel.Factory> {

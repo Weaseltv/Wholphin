@@ -408,8 +408,6 @@ internal class DiscoverFilterButton(
     private var options: List<DiscoverFilterBy<*>> = emptyList()
     private var current = DiscoverFilter()
     private var lastOpened: DiscoverFilterBy<*>? = null
-    private var menu: AppDropdownMenu? = null
-    private var nested: AppDropdownMenu? = null
 
     init {
         clipChildren = false
@@ -440,7 +438,6 @@ internal class DiscoverFilterButton(
     }
 
     private fun change(newFilter: DiscoverFilter) {
-        current = newFilter
         bind(options, newFilter)
         onFilterChange(newFilter)
     }
@@ -461,7 +458,6 @@ internal class DiscoverFilterButton(
 
     private fun showFilters() {
         val m = AppDropdownMenu(button, containerColor = AppTheme.palette.surfaceAtElevation(3f))
-        menu = m
         if (current.countFilters(options) > 0) {
             removeRow(m, R.string.remove_all_filters) {
                 change(current.delete(options))
@@ -484,13 +480,11 @@ internal class DiscoverFilterButton(
                         },
                 ) {
                     lastOpened = option
-                    m.onDismissRequest = null
                     m.dismiss()
                     showValues(option)
                 }
             if (option == target) focusRow = row
         }
-        m.onDismissRequest = { menu = null }
         m.show()
         focusRow?.requestFocus()
     }
@@ -499,7 +493,6 @@ internal class DiscoverFilterButton(
     private fun showValues(option: DiscoverFilterBy<*>) {
         val filterOption = option as DiscoverFilterBy<Any>
         val m = AppDropdownMenu(button, containerColor = AppTheme.palette.surfaceAtElevation(5f))
-        nested = m
         m.addView(
             TextView(context).apply {
                 setText(option.stringRes)
@@ -521,7 +514,6 @@ internal class DiscoverFilterButton(
         m.addView(holder)
         // Closing the values returns to the filter menu, on this filter
         m.onDismissRequest = {
-            nested = null
             showFilters()
         }
         m.show()

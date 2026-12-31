@@ -218,7 +218,6 @@ internal class RequestsQueueView(
         table.addView(list, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(table, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(statusText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(24) })
-        render()
     }
 
     private fun ensureEmptyView(): EmptyStateView =

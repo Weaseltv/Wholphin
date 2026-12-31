@@ -77,7 +77,6 @@ class HomeFragment : DestinationFragment() {
     private lateinit var root: FrameLayout
     private var rowsView: HomeRowsView? = null
     private var prepared: EmptyRows? = null
-    private var stateView: View? = null
     private var stateKind: Int = STATE_NONE
 
     /** The `homeVisit` Home was last shown under; a different one on return means "start at the top" */
@@ -188,7 +187,6 @@ class HomeFragment : DestinationFragment() {
         contextMenu = null
         menuAtEntry = null
         rowsView = null
-        stateView = null
         stateKind = STATE_NONE
         super.onDestroyView()
     }
@@ -279,7 +277,6 @@ class HomeFragment : DestinationFragment() {
         rowsView?.let { carriedPosition = it.position }
         rowsView = null
         val v = create()
-        stateView = v
         root.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         if (kind != STATE_LOADING) prepared = null
         if (PerfFeatures.home && kind == STATE_LOADING && carriedPosition == null && prepared == null) {
@@ -303,14 +300,12 @@ class HomeFragment : DestinationFragment() {
         rowsView?.let { if (stateKind == STATE_ROWS) return it }
         stateKind = STATE_ROWS
         root.removeAllViews()
-        stateView = null
         val prefs = preferences.appPreferences
         val opening = prepared?.takeIf { it.theme == AppTheme.theme } ?: EmptyRows(requireContext())
         prepared = null
         val rows = opening.rows
         rows.pageStyle = pageStyle
         rows.splitHomeTitles = true
-        rows.showViewMore = true
         rows.showClock = prefs.interfacePreferences.showClock
         rows.coachMarkTour = coachMarkTour
         rows.callbacks = Callbacks()

@@ -3,7 +3,6 @@ package com.github.damontecres.wholphin.leanback.detail
 import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
-import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -21,7 +20,6 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
 import com.github.damontecres.wholphin.leanback.search.observeTitles
 import com.github.damontecres.wholphin.leanback.shell.DestinationFragment
-import com.github.damontecres.wholphin.leanback.theme.AppFonts
 import com.github.damontecres.wholphin.leanback.theme.AppTheme
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
@@ -55,7 +53,6 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.MediaSourceInfo
 import java.util.UUID
 import javax.inject.Inject
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /*
@@ -754,14 +751,6 @@ internal fun detailText(
         if (maxLines != Int.MAX_VALUE) ellipsize = android.text.TextUtils.TruncateAt.END
     }
 
-/** Set a text size in sp keeping the typeface (Compose `fontSize = …` on a styled Text) */
-internal fun TextView.setSp(sp: Float) = setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-
-/** Font Awesome glyphs in a TextView */
-internal fun TextView.useIconFont() {
-    typeface = AppFonts.icons(context)
-}
-
 /**
  * Shows a pager-backed list ([com.github.damontecres.wholphin.util.RequestPager]) in a [CardRowView] with a
  * positional adapter that reads an item only when its card is bound (as the Compose `LazyRow` read only composed
@@ -790,9 +779,3 @@ internal fun CardRowView.showPaged(
         titleStartPaddingDp = style.title.titleStartPaddingDp ?: if (AppTheme.isNeon) padding.startDp else 8f,
     )
 }
-
-/** `max` of two ints, for layout math */
-internal fun maxOf2(
-    a: Int,
-    b: Int,
-): Int = max(a, b)

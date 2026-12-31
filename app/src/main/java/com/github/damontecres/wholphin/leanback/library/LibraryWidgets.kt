@@ -17,7 +17,6 @@ import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.annotation.StringRes
 import androidx.appcompat.widget.AppCompatTextView
 import com.github.damontecres.wholphin.R
@@ -30,7 +29,6 @@ import com.github.damontecres.wholphin.leanback.theme.ControlColors
 import com.github.damontecres.wholphin.leanback.theme.ControlScales
 import com.github.damontecres.wholphin.leanback.theme.ControlStyles
 import com.github.damontecres.wholphin.leanback.theme.ControlSurfaceStyle
-import com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
 import com.github.damontecres.wholphin.leanback.theme.NeonColors
 import com.github.damontecres.wholphin.leanback.theme.NeonGlowSpec
 import com.github.damontecres.wholphin.leanback.theme.NeonSizes
@@ -38,7 +36,6 @@ import com.github.damontecres.wholphin.leanback.theme.NeonType
 import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyNeonEyebrow
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
-import com.github.damontecres.wholphin.leanback.theme.applyTextStyle
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.typeAccent
 import com.github.damontecres.wholphin.leanback.theme.withAlpha
@@ -584,31 +581,3 @@ internal class BackgroundSpinnerView(
         }
     }
 }
-
-/** A plain text line in a text role and colour */
-internal fun textLine(
-    context: Context,
-    role: TextRole,
-    color: Int,
-    maxLines: Int = 1,
-): TextView =
-    AppCompatTextView(context).apply {
-        applyTextRole(role)
-        setTextColor(color)
-        this.maxLines = maxLines
-        ellipsize = TextUtils.TruncateAt.END
-    }
-
-/** A text line in a [ControlTextStyle] */
-internal fun styledLine(
-    context: Context,
-    style: ControlTextStyle,
-    color: Int,
-    maxLines: Int = 1,
-): TextView =
-    AppCompatTextView(context).apply {
-        applyTextStyle(style)
-        setTextColor(color)
-        this.maxLines = maxLines
-        ellipsize = TextUtils.TruncateAt.END
-    }

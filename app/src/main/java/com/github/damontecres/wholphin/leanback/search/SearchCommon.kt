@@ -29,7 +29,6 @@ import com.github.damontecres.wholphin.leanback.theme.TextRole
 import com.github.damontecres.wholphin.leanback.theme.applyTextRole
 import com.github.damontecres.wholphin.leanback.theme.dp
 import com.github.damontecres.wholphin.leanback.theme.resolveNeonScope
-import com.github.damontecres.wholphin.leanback.theme.withAlpha
 import com.github.damontecres.wholphin.leanback.widget.card.clipToOwnHeight
 import com.github.damontecres.wholphin.leanback.widget.card.jumpToPosition
 import com.github.damontecres.wholphin.leanback.widget.card.steadyWhenHeld
@@ -172,8 +171,6 @@ internal class SearchFieldController(
             if (!focused) setActive(false)
         }
     }
-
-    val text: String get() = box.text
 
     /** Set the text without reporting it as typed (a voice result, a restored query) */
     fun setText(value: String) {
@@ -378,7 +375,6 @@ internal class SearchSwitchView(
 
     init {
         isFocusable = false
-        layoutParams = ViewGroup.LayoutParams(context.dp(40), context.dp(24))
     }
 
     override fun onAttachedToWindow() {
@@ -438,14 +434,3 @@ internal class SearchSwitchView(
         canvas.drawCircle(cx, height / 2f, handle / 2f, paint)
     }
 }
-
-/** Text colour of a placeholder message: WeaselTV `mid`, else onBackground; errors in the error colour */
-internal fun placeholderMessageColor(isError: Boolean): Int =
-    when {
-        isError -> AppTheme.palette.error
-        AppTheme.isNeon -> NeonColors.MID
-        else -> AppTheme.palette.onBackground
-    }
-
-/** Translucent version of the WeaselTV text colour */
-internal fun neonTextAlpha(alpha: Float): Int = withAlpha(NeonColors.TEXT, alpha)

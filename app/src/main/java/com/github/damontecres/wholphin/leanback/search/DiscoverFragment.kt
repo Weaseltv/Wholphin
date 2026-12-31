@@ -108,8 +108,6 @@ class DiscoverFragment : DestinationFragment() {
                 topContentPaddingDp = 20f
                 bottomContentPaddingDp = 20f
                 setTabs(listOf(getString(R.string.activity)), 0)
-                selectedIndex = 0
-                onTabClick = { selectedIndex = 0 }
             }
         root.addView(
             tabs,

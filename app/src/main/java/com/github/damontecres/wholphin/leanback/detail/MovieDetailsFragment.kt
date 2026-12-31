@@ -8,7 +8,6 @@ import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.model.BaseItem
-import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.leanback.theme.CardDimens
 import com.github.damontecres.wholphin.leanback.theme.ControlTextStyle
@@ -20,7 +19,6 @@ import com.github.damontecres.wholphin.leanback.theme.provideNeonAccent
 import com.github.damontecres.wholphin.leanback.widget.card.CardCallbacks
 import com.github.damontecres.wholphin.leanback.widget.card.CardImages
 import com.github.damontecres.wholphin.leanback.widget.card.CardRowAdapter
-import com.github.damontecres.wholphin.leanback.widget.card.CardRowView
 import com.github.damontecres.wholphin.leanback.widget.text.FittedDetailHeaderLayout
 import com.github.damontecres.wholphin.leanback.widget.text.GenreTextView
 import com.github.damontecres.wholphin.leanback.widget.text.HeaderDimens
@@ -65,7 +63,6 @@ private const val MOVIE_ACTION_BAR_RESERVE_DP = 104f
  */
 internal const val KID_ROW_PEEK_DP = 96f
 
-private const val HEADER_ROW = 0
 private const val PEOPLE_ROW = 1
 private const val CHAPTER_ROW = 3
 private const val EXTRAS_ROW = 4

@@ -219,7 +219,6 @@ internal class FilterButton(
     /** The filter list is open (focus returns here when results reload) */
     var onShow: ((Boolean) -> Unit)? = null
     private var lastOpened: ItemFilterBy<*>? = null
-    private var mainOpen = false
 
     init {
         clipChildren = false
@@ -262,7 +261,6 @@ internal class FilterButton(
     }
 
     private fun showMain() {
-        mainOpen = true
         val menu = AppDropdownMenu(button)
         if (count > 0) {
             removeRow(menu, R.string.remove_all_filters) {
@@ -276,7 +274,6 @@ internal class FilterButton(
             val row =
                 menu.addItem(context.getString(option.stringRes)) {
                     lastOpened = option
-                    mainOpen = false
                     menu.onDismissRequest = null
                     menu.dismiss()
                     showNested(option)
@@ -285,7 +282,6 @@ internal class FilterButton(
             if (option == (lastOpened?.takeIf { it in options } ?: options.firstOrNull())) focusRow = row
         }
         menu.onDismissRequest = {
-            mainOpen = false
             onShow?.invoke(false)
         }
         menu.show()
