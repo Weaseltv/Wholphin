@@ -467,7 +467,8 @@ class PlaybackViewModel
                 playNextUp()
             }
 
-            if (!isPlaylist && explicitQueue.isEmpty()) {
+            // What follows a movie or an episode; the videos of a playlist or a collection are queued already
+            if (!isPlaylist && explicitQueue.isEmpty() && queriedItem.type.playable) {
                 val result = playlistCreator.createFrom(queriedItem)
                 if (result is PlaylistCreationResult.Success && result.playlist.items.isNotEmpty()) {
                     _state.update {

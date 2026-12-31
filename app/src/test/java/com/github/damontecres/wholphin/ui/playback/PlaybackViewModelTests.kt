@@ -79,6 +79,8 @@ import org.jellyfin.sdk.api.operations.UserLibraryApi
 import org.jellyfin.sdk.api.operations.VideosApi
 import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.UUID
+import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.MediaSegmentDtoQueryResult
 import org.jellyfin.sdk.model.api.MediaSegmentType
@@ -628,6 +630,36 @@ class PlaybackViewModelTests {
             )
         } returns PlaylistCreationResult.Success(playlistItems)
     }
+
+    /** The player's queue for [item], opened by its id alone (a deep link, Play On) */
+    private suspend fun TestScope.queueFor(
+        item: BaseItemDto,
+        queue: List<BaseItemDto>,
+    ): List<UUID> {
+        setupPreferences { }
+        coEvery { mockUserLibraryApi.getItem(item.id) } returns successResponse(item)
+        coEvery { mockPlaylistCreator.createFrom(item, any(), any(), any(), any(), any(), any()) } returns
+            PlaylistCreationResult.Success(Playlist.fromMedia(queue.map { BaseItem(it) }))
+        val viewModel = createViewModel(Destination.Playback(item.id, 0L))
+        Assert.assertEquals(LoadingState.Success, viewModel.state.value.loading)
+        return viewModel.state.value.playlist.items
+            .map { it.id }
+    }
+
+    @Test
+    fun `A playlist opened by its id plays each video once`() =
+        runTest(testDispatcher) {
+            Assert.assertEquals(listOf(movie.id, movie2.id), queueFor(playlist, listOf(movie, movie2)))
+        }
+
+    @Test
+    fun `A movie or an episode opened by its id still queues its next parts and episodes`() =
+        runTest(testDispatcher) {
+            val next = BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.EPISODE)
+            val episode = BaseItemDto(id = UUID.randomUUID(), type = BaseItemKind.EPISODE)
+            Assert.assertEquals(listOf(episode.id, next.id), queueFor(episode, listOf(episode, next)))
+            Assert.assertEquals(listOf(movie.id, movie2.id), queueFor(movie, listOf(movie, movie2)))
+        }
 
     @Test
     fun `Play next up`() =
